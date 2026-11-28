@@ -14,6 +14,7 @@ import {
   MIN_SAMPLE,
   percent,
   sentimentHref,
+  heatTitle,
   visibleLabel,
   type LayerView,
 } from "./sentiment-model";
@@ -107,13 +108,13 @@ export function HeatCardView({ media, crowd, now }: { media: Layer<MarketMedia>;
     <Card title="輿論熱度" sub={`媒體報導與股板討論的關注度；${DISCLAIMER}`} className="today-card today-heat">
       <div className={`heat-grid${single ? " single" : ""}`}>
         <HeatList
-          title="媒體報導最多"
+          title={heatTitle("媒體報導最多", media.view.phase === "ready" ? media.view.data : null, now)}
           layer={media}
           label="媒體報導載入中"
           render={(data) => <MediaRows rows={data.most_covered ?? []} />}
         />
         <HeatList
-          title="股板討論最多"
+          title={heatTitle("股板討論最多", crowd.view.phase === "ready" ? crowd.view.data : null, now)}
           layer={crowd}
           label="股板討論載入中"
           render={(data) => <CrowdRows rows={data.most_discussed ?? []} />}

@@ -20,6 +20,7 @@ import {
   sourceHost,
   toneShares,
   visibleLabel,
+  windowLabel,
 } from "./sentiment-model";
 import { bothUnavailable, useStockSentiment, type Layer } from "./use-sentiment";
 
@@ -28,7 +29,8 @@ type Props = { now: Date | null };
 export function MediaBody({ data, now }: { data: StockMedia } & Props) {
   const today = data.today;
   const windowed = data.window;
-  const line = attentionLine(today?.count, data.attention);
+  const label = windowLabel(today, data.as_of, now);
+  const line = attentionLine(today?.count, data.attention, label);
   const through = dataThroughLabel(data.data_through, now);
   const headlines = (data.headlines ?? []).slice(0, 8);
   const coverage = data.coverage ? COVERAGE_NOTE[data.coverage] : null;
@@ -37,7 +39,7 @@ export function MediaBody({ data, now }: { data: StockMedia } & Props) {
   return (
     <>
       <div className="sent-metrics">
-        <Metric label="今日則數" value={countText(today?.count)} hint={today?.sources != null ? `${today.sources} 個來源` : null} />
+        <Metric label={`${label}則數`} value={countText(today?.count)} hint={today?.sources != null ? `${today.sources} 個來源` : null} />
         <Metric label="近 7 日則數" value={countText(windowed?.count)} hint={windowed?.sources != null ? `${windowed.sources} 個來源` : null} />
       </div>
       <p className="sent-attention">
@@ -79,7 +81,8 @@ export function MediaBody({ data, now }: { data: StockMedia } & Props) {
 export function CrowdBody({ data, now }: { data: StockCrowd } & Props) {
   const today = data.today;
   const windowed = data.window;
-  const line = attentionLine(today?.posts, data.attention);
+  const label = windowLabel(today, data.as_of, now);
+  const line = attentionLine(today?.posts, data.attention, label);
   const through = dataThroughLabel(data.data_through, now);
   const mood = moodShares(windowed);
   const moodLabel = mood.enough ? visibleLabel(data.mood?.label, data.mood?.sample ?? mood.total) : null;
@@ -88,7 +91,7 @@ export function CrowdBody({ data, now }: { data: StockCrowd } & Props) {
     <>
       <p className="sent-source">來源：PTT 股板</p>
       <div className="sent-metrics">
-        <Metric label="今日討論篇數" value={countText(today?.posts)} />
+        <Metric label={`${label}討論篇數`} value={countText(today?.posts)} />
         <Metric label="近 7 日篇數" value={countText(windowed?.posts)} />
       </div>
       <p className="sent-attention">

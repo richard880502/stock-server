@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from media_support import FakeLLM, Transport, make_service, seeded_repo
+from media_support import FakeLLM, Transport, feeds_started, make_service, seeded_repo
 
 from quant_signal.adapters.rest.main import app, get_repository
 from quant_signal.adapters.rest.security import Principal, require_principal
@@ -100,6 +100,7 @@ def daily(symbol: str, day: date, count: int, bull=0, neu=0, bear=0, *, sources=
 
 async def seeded_media():
     repo = await seeded_repo()
+    await feeds_started(repo, datetime(2026, 10, 1, 2, tzinfo=UTC))
     rows = []
     day = AS_OF - timedelta(days=30)
     while day <= AS_OF:
@@ -135,13 +136,15 @@ async def test_stock_media_attention_window_and_history_shapes() -> None:
 
 async def test_attention_baseline_ignores_days_before_collection_began() -> None:
     repo = await seeded_repo()
-    # collection began three trading days ago: only 3 baseline days exist, so level is unknown
+    # the feeds first answered on Tuesday morning: Tuesday was only partly collected, so only
+    # Wednesday and Thursday are baseline days and the level is unknown
+    await feeds_started(repo, datetime(2026, 11, 24, 1, tzinfo=UTC))
     rows = [daily("2330.TW", AS_OF - timedelta(days=n), 5) for n in (0, 1, 2, 3)]
     await repo.append_news_daily(rows)
     media = await MediaService(repo).stock("2330.TW", as_of=AS_OF)
-    assert media.attention.baseline_days == 3 and media.attention.level == "unknown"
-    assert media.attention.z is None
-    assert media.notice and "5 個交易日" in media.notice
+    assert media.attention.baseline_days == 2 and media.attention.level == "unknown"
+    assert media.attention.z is None and media.attention.baseline_kind == "all"
+    assert media.notice and "5 天" in media.notice
 
 
 async def test_an_unknown_or_uncovered_symbol_is_a_200_with_a_notice() -> None:
@@ -260,9 +263,21 @@ def test_stock_route_matches_the_contract(client) -> None:
         "neutral",
         "bearish",
         "unclassified",
+        "window_hours",
+        "window_start",
     }
+    # a past as_of: the calendar day, 00:00 Taipei = 16:00Z the day before
+    assert body["today"]["window_hours"] == 24
+    assert body["today"]["window_start"].startswith("2026-11-26T16:00")
     assert {"days", "count", "sources", "bullish", "neutral", "bearish"} <= set(body["window"])
-    assert set(body["attention"]) == {"z", "baseline_mean", "baseline_days", "level"}
+    assert set(body["attention"]) == {
+        "z",
+        "baseline_mean",
+        "baseline_days",
+        "level",
+        "baseline_kind",
+    }
+    assert body["attention"]["baseline_kind"] == "trading"
     assert set(body["tone"]) == {"balance", "label", "sample"}
     assert set(body["history"][0]) == {"date", "count", "bullish", "neutral", "bearish"}
     assert body["as_of"] == "2026-11-27" and len(body["history"]) == 10
@@ -280,6 +295,8 @@ def test_market_route_matches_the_contract(client) -> None:
     assert set(body) == {
         "as_of",
         "data_through",
+        "window_hours",
+        "window_start",
         "most_covered",
         "most_bullish",
         "most_bearish",
@@ -303,7 +320,14 @@ def test_market_route_matches_the_contract(client) -> None:
         "rss:news.ltn.com.tw",
         "rss:tw.yahoo.com",
     }
-    assert set(body["feeds"][0]) == {"source", "last_fetched_at", "items_24h", "ok"}
+    assert set(body["feeds"][0]) == {
+        "source",
+        "last_fetched_at",
+        "items_24h",
+        "ok",
+        "error_streak",
+        "retry_after",
+    }
     assert client.get("/api/v1/market/media?limit=0").status_code == 422
 
 

@@ -17,32 +17,41 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from quant_signal.application.news_matching import match_symbols
+from quant_signal.application.news_matching import NameIndex, clean_company_name
 from quant_signal.application.ports import QuantRepository
 
 MAX_SYMBOLS_PER_POST = 3
 _MMDD = re.compile(r"(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])")
 
 
-def _clean_name(raw: str | None) -> str:
-    name = unicodedata.normalize("NFKC", raw or "").strip().replace("*", "")
-    return re.sub(r"-?KY$", "", name)
+class PostMatcher:
+    """The two indexes the board rules need, built once per run (not once per title): codes
+    only (blank names switch name matching off), and codes plus names."""
+
+    def __init__(self, names: dict[str, str]) -> None:
+        self.names = names
+        self._codes = NameIndex(dict.fromkeys(names, ""), aliases={})
+        self._full = NameIndex(names)
+
+    def match(self, title: str) -> list[str]:
+        """Listed symbols a post title is about (possibly none); see the module docstring."""
+        text = unicodedata.normalize("NFKC", title)
+        found = sorted(self._codes.match(title))
+        date_like = {
+            symbol
+            for symbol in found
+            if _MMDD.fullmatch(symbol.split(".")[0])
+            and not ((name := clean_company_name(self.names.get(symbol))) and name in text)
+        }
+        by_code = [symbol for symbol in found if symbol not in date_like]
+        matched = by_code or [s for s in sorted(self._full.match(title)) if s not in date_like]
+        return matched if len(matched) <= MAX_SYMBOLS_PER_POST else []
 
 
 def match_post_symbols(title: str, names: dict[str, str]) -> list[str]:
-    """Listed symbols a post title is about (possibly none); see the module docstring."""
-    text = unicodedata.normalize("NFKC", title)
-    # Blank names switch name matching off, leaving only the code rules of match_symbols.
-    found = match_symbols(title, dict.fromkeys(names, ""), aliases={})
-    date_like = {
-        symbol
-        for symbol in found
-        if _MMDD.fullmatch(symbol.split(".")[0])
-        and not (_clean_name(names.get(symbol)) and _clean_name(names.get(symbol)) in text)
-    }
-    by_code = [symbol for symbol in found if symbol not in date_like]
-    matched = by_code or [s for s in match_symbols(title, names) if s not in date_like]
-    return matched if len(matched) <= MAX_SYMBOLS_PER_POST else []
+    """One-off convenience: builds the indexes for a single title (use ``PostMatcher`` in
+    loops)."""
+    return PostMatcher(names).match(title)
 
 
 async def load_market_names(repository: QuantRepository) -> dict[str, str]:

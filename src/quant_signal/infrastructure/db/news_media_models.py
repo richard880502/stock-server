@@ -59,6 +59,10 @@ class NewsFeedItemRow(Base):
     # When this system first held the row; every as-of read filters on it.
     available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     classified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Missing/invalid model answers for this headline; at 3 the backlog query skips the row.
+    classify_failures: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
 
 
 class NewsDailyRow(Base):
@@ -93,3 +97,8 @@ class NewsFeedStateRow(Base):
     last_modified: Mapped[str | None] = mapped_column(String(64))
     requests_day: Mapped[date | None] = mapped_column(Date)
     requests_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    first_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_streak: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    retry_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

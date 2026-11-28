@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -155,6 +155,7 @@ class SocialRepositoryMixin:
             SocialPostRow.post_date,
             SocialPostRow.category,
             SocialPostRow.is_reply,
+            SocialPostRow.posted_at,
         ).where(
             SocialPostRow.post_date >= start,
             SocialPostRow.post_date <= end,
@@ -189,6 +190,7 @@ class SocialRepositoryMixin:
                     category=row.category,
                     is_reply=row.is_reply,
                     symbols=sorted(symbols.get(row.post_id, [])),
+                    posted_at=row.posted_at,
                     net_pushes=figures.net_pushes,
                     pushes=figures.pushes,
                     boos=figures.boos,
@@ -251,6 +253,15 @@ class SocialRepositoryMixin:
             blocked=row.blocked,
             note=row.note,
         )
+
+    async def social_first_ok_run(self, before: datetime | None = None) -> datetime | None:
+        """When the first successful run finished (known before ``before``)."""
+        statement = select(func.min(SocialRunRow.finished_at)).where(
+            SocialRunRow.source == SOURCE, SocialRunRow.ok.is_(True)
+        )
+        if before is not None:
+            statement = statement.where(SocialRunRow.finished_at <= before)
+        return (await self.session.execute(statement)).scalar_one_or_none()
 
     async def social_blocked_until(self) -> datetime | None:
         statement = select(SocialStateRow.blocked_until).where(SocialStateRow.source == SOURCE)

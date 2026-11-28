@@ -7,14 +7,19 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import delete, func, literal, literal_column, select
+from sqlalchemy import delete, func, literal, literal_column, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from quant_signal.application.news_matching import headline_hash
 from quant_signal.domain.media import FeedNewsItem, FeedState, MediaRawRow, NewsDaily
 from quant_signal.infrastructure.db.etf_models import EtfDailyRow
-from quant_signal.infrastructure.db.models import InstrumentRow, MarketStockDayRow, NewsItemRow
+from quant_signal.infrastructure.db.models import (
+    FetchCoverageRow,
+    InstrumentRow,
+    MarketStockDayRow,
+    NewsItemRow,
+)
 from quant_signal.infrastructure.db.news_media_models import (
     NewsDailyRow,
     NewsFeedItemRow,
@@ -25,6 +30,9 @@ _NM_CHUNK = 500
 _NM_NAME_LOOKBACK_DAYS = 10
 _NM_FEED_FIELDS = tuple(FeedNewsItem.model_fields)
 _NM_DAILY_FIELDS = tuple(NewsDaily.model_fields)
+# ``fetch_coverage`` keys of the per-company search slots (``application/news_job.py``).
+_NM_SEARCH_SOURCE = "news_sync"
+_NM_SEARCH_DATASET = "symbol_news"
 
 
 def _nm_state(row: NewsFeedStateRow) -> FeedState:
@@ -79,12 +87,20 @@ class NewsMediaRepositoryMixin:
         ).where(cls.headline_hash.in_(sorted(set(hashes))), cls.available_at >= since)
         return [tuple(row) for row in (await self.session.execute(statement)).all()]  # type: ignore[misc]
 
-    async def feed_news_unclassified(self, since: datetime, limit: int) -> list[FeedNewsItem]:
-        """One row per unlabelled headline hash, oldest first, published at or after ``since``."""
+    async def feed_news_unclassified(
+        self, since: datetime, limit: int, max_failures: int = 3
+    ) -> list[FeedNewsItem]:
+        """One row per unlabelled headline hash, oldest first, published at or after ``since``,
+        skipping headlines given up on (``classify_failures >= max_failures``) in SQL so the
+        ``limit`` only ever counts rows that may still be tried."""
         cls = NewsFeedItemRow
         first = (
             select(func.min(cls.id).label("first_id"))
-            .where(cls.sentiment_label.is_(None), cls.published_at >= since)
+            .where(
+                cls.sentiment_label.is_(None),
+                cls.published_at >= since,
+                cls.classify_failures < max_failures,
+            )
             .group_by(cls.headline_hash)
             .subquery()
         )
@@ -98,6 +114,37 @@ class NewsMediaRepositoryMixin:
         return [
             FeedNewsItem.model_validate({n: getattr(r, n) for n in _NM_FEED_FIELDS}) for r in rows
         ]
+
+    async def note_feed_classify_failures(self, hashes: list[str]) -> None:
+        """One more missing/invalid model answer for every unlabelled row of these hashes."""
+        if not hashes:
+            return
+        cls = NewsFeedItemRow
+        await self.session.execute(
+            update(cls)
+            .where(cls.headline_hash.in_(sorted(set(hashes))), cls.sentiment_label.is_(None))
+            .values(classify_failures=cls.classify_failures + 1)
+        )
+        await self.session.commit()
+
+    async def note_news_item_classify_failures(self, keys: list[tuple[str, str, str]]) -> None:
+        """The same for search-path rows, keyed ``(symbol, url, source)``."""
+        if not keys:
+            return
+        cls = NewsItemRow
+        for symbol, url, source in sorted(set(keys)):
+            instrument = select(InstrumentRow.id).where(InstrumentRow.symbol == symbol.upper())
+            await self.session.execute(
+                update(cls)
+                .where(
+                    cls.instrument_id.in_(instrument),
+                    cls.url == url,
+                    cls.source == source,
+                    cls.sentiment_label.is_(None),
+                )
+                .values(classify_failures=cls.classify_failures + 1)
+            )
+        await self.session.commit()
 
     async def feed_symbols_for_hashes(self, hashes: list[str]) -> dict[str, list[str]]:
         """Matched symbols per headline hash, in first-seen order (the classifier's subject)."""
@@ -135,14 +182,21 @@ class NewsMediaRepositoryMixin:
         await self.session.commit()
         return changed
 
-    async def news_items_unclassified(self, since: datetime, limit: int) -> list:
-        """Search-path rows with no label, oldest first, across symbols (classifier backlog)."""
+    async def news_items_unclassified(
+        self, since: datetime, limit: int, max_failures: int = 3
+    ) -> list:
+        """Search-path rows with no label, oldest first, across symbols (classifier backlog);
+        rows given up on are skipped in SQL."""
         from quant_signal.domain.models import NewsItem
 
         statement = (
             select(NewsItemRow, InstrumentRow.symbol)
             .join(InstrumentRow, NewsItemRow.instrument_id == InstrumentRow.id)
-            .where(NewsItemRow.sentiment_label.is_(None), NewsItemRow.published_at >= since)
+            .where(
+                NewsItemRow.sentiment_label.is_(None),
+                NewsItemRow.published_at >= since,
+                NewsItemRow.classify_failures < max_failures,
+            )
             .order_by(NewsItemRow.published_at, NewsItemRow.id)
             .limit(limit)
         )
@@ -310,6 +364,45 @@ class NewsMediaRepositoryMixin:
         )
         return list((await self.session.execute(statement)).scalars().all())
 
+    async def news_feed_first_ok(self, before: datetime) -> datetime | None:
+        """The first successful whole-feed poll known before ``before`` (search state excluded)."""
+        cls = NewsFeedStateRow
+        statement = select(func.min(cls.first_ok_at)).where(
+            cls.first_ok_at < before, ~cls.url.like("search:%")
+        )
+        return (await self.session.execute(statement)).scalar_one_or_none()
+
+    async def news_search_started(
+        self, before: datetime, symbols: list[str] | None = None
+    ) -> dict[str, datetime]:
+        """Per symbol, the first per-company search slot known before ``before``: the earliest
+        recorded slot or, for rows older than the slot records, the earliest stored row."""
+        wanted = sorted({s.upper() for s in symbols}) if symbols is not None else None
+        slots = (
+            select(FetchCoverageRow.symbol, func.min(FetchCoverageRow.fetched_at))
+            .where(
+                FetchCoverageRow.source == _NM_SEARCH_SOURCE,
+                FetchCoverageRow.dataset == _NM_SEARCH_DATASET,
+                FetchCoverageRow.fetched_at < before,
+            )
+            .group_by(FetchCoverageRow.symbol)
+        )
+        rows = (
+            select(InstrumentRow.symbol, func.min(NewsItemRow.available_at))
+            .join(InstrumentRow, NewsItemRow.instrument_id == InstrumentRow.id)
+            .where(NewsItemRow.available_at < before)
+            .group_by(InstrumentRow.symbol)
+        )
+        if wanted is not None:
+            slots = slots.where(FetchCoverageRow.symbol.in_(wanted))
+            rows = rows.where(InstrumentRow.symbol.in_(wanted))
+        out: dict[str, datetime] = {}
+        for statement in (slots, rows):
+            for symbol, moment in (await self.session.execute(statement)).all():
+                if moment is not None and (symbol not in out or moment < out[symbol]):
+                    out[symbol] = moment
+        return out
+
     # --- feed state, universe names, retention ------------------------------------------
 
     async def feed_states(self) -> list[FeedState]:
@@ -354,12 +447,12 @@ class NewsMediaRepositoryMixin:
         return names
 
     async def purge_news_before(self, before: datetime) -> dict[str, int]:
-        """Delete raw headlines published before ``before`` (daily aggregates stay)."""
+        """Delete whole-feed headlines published before ``before`` (daily aggregates stay).
+
+        The pre-existing per-company ``news_items`` table is left alone: news history and
+        backtests read it, and it never had a retention."""
         feed = await self.session.execute(
             delete(NewsFeedItemRow).where(NewsFeedItemRow.published_at < before)
         )
-        search = await self.session.execute(
-            delete(NewsItemRow).where(NewsItemRow.published_at < before)
-        )
         await self.session.commit()
-        return {"news_feed_items": feed.rowcount or 0, "news_items": search.rowcount or 0}
+        return {"news_feed_items": feed.rowcount or 0}

@@ -173,3 +173,26 @@ async def test_service_reads_the_same_numbers_from_postgres(sessions) -> None:
         crowd = await CrowdService(repo).stock(symbol, as_of=day)
         assert (crowd.today.posts, crowd.today.pushes, crowd.today.boos) == (2, 12, 4)
         assert crowd.categories == {"標的": 2} and crowd.mood.label == "推多於噓"
+
+
+async def test_views_carry_the_post_time_and_the_first_successful_run(sessions) -> None:
+    symbol = f"ZZ{uuid4().hex[:8].upper()}.TW"
+    day = date(2031, 3, 5)
+    seen = datetime(2031, 3, 5, 12, tzinfo=UTC)
+    async with sessions() as session:
+        repo = PostgresQuantRepository(session)
+        await repo.add_social_posts([post(uuid4().hex[:16], day, seen, symbol)])
+        [view] = await repo.social_post_views(day, day, seen, symbol)
+        assert view.posted_at == datetime(2031, 3, 5, 2, tzinfo=UTC)
+        for hours, ok in ((1, False), (2, True), (30, True)):
+            await repo.record_social_run(
+                SocialRun(
+                    slot=f"2031-03-05@{hours:02d}:00"[:16],
+                    started_at=seen + timedelta(hours=hours),
+                    finished_at=seen + timedelta(hours=hours, minutes=1),
+                    ok=ok,
+                )
+            )
+        first = await repo.social_first_ok_run(seen + timedelta(days=5))
+        assert first == seen + timedelta(hours=2, minutes=1)
+        assert await repo.social_first_ok_run(seen + timedelta(hours=1, minutes=30)) is None

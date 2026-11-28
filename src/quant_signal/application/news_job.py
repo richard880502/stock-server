@@ -13,7 +13,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -47,6 +47,8 @@ class NewsRunReport:
     feed_rows: int = 0
     blocked: bool = False
     symbols: list[str] = field(default_factory=list)
+    # (symbol, Taipei day) of every row written or labelled: the daily aggregates to rebuild.
+    touched: set[tuple[str, date]] = field(default_factory=set)
 
 
 def latest_due_slot(news_time: str, now: datetime) -> str | None:
@@ -110,9 +112,14 @@ async def run_news_slot(
 
     async with open_repo() as repo:
         prior = next((s for s in await repo.feed_states() if s.url == SEARCH_STATE_URL), None)
-        if prior is not None and prior.blocked_until is not None and prior.blocked_until > now:
+        google_blocked = (
+            prior is not None and prior.blocked_until is not None and prior.blocked_until > now
+        )
+        if google_blocked and service.searxng_provider is None:
             report.blocked = True
             return report
+        # Google is backing off but SearXNG is not: the slot runs on SearXNG alone.
+        service.skip_google = google_blocked
         scope = await news_scope(repo, max_symbols=max_symbols)
         done = {
             symbol
@@ -190,6 +197,21 @@ async def run_news_slot(
         report.synced += 1
         report.rows += rows
         report.symbols.append(symbol)
+    report.touched = set(service.touched)
+    if service.google_refused is not None and not report.blocked:
+        # Google refused while SearXNG carried the slot: Google alone backs off.
+        report.blocked = True
+        async with open_repo() as repo:
+            await repo.save_feed_state(
+                FeedState(
+                    url=SEARCH_STATE_URL,
+                    source="google_news_rss",
+                    last_attempt_at=now,
+                    last_status="blocked",
+                    last_http=service.google_refused,
+                    blocked_until=now + timedelta(hours=backoff_hours),
+                )
+            )
     if report.synced or report.failed:
         logger.info(
             "news slot %s: %s synced (%s rows, %s from feeds), %s failed, %s already done",

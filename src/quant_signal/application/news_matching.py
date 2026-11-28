@@ -28,9 +28,10 @@ _PREFIX_MEDIA = re.compile(rf"^[^\s:：]{{0,12}}(?:{_MEDIA_WORDS})\s*[:：]\s*")
 _INVISIBLE = re.compile("[​-‏‪-‮⁠-⁩﻿]")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
 
-# Units that follow a bare number that is a quantity, not a stock code.
-_CODE_BAD_NEXT = "張檔倍季%點元億萬年月日"
-_CODE_BAD_PREV = "$"
+# Units that follow a bare number that is a quantity, not a stock code; 期/屆/號/次 make it an
+# ordinal ("第2330期", "2330號"), as does a 第 before it.
+_CODE_BAD_NEXT = "張檔倍季%點元億萬年月日期屆號次"
+_CODE_BAD_PREV = "$第"
 _RANGE_CHARS = "/~"
 
 # Two-character names are ordinary words ("大成", "中華"); they need extra evidence.
@@ -88,8 +89,35 @@ DISTINCTIVE_SHORT_NAMES = frozenset(
     "華擎 光寶 台達".split()
 )
 
-# Short names headlines use for a company, mapped to the full symbol.
-ALIASES: dict[str, str] = {"台積": "2330.TW"}
+# Names headlines use for a company that are not its listed short name, mapped to the symbol.
+# Matching is longest-first over listed names and aliases together, so a company's full name
+# here always beats a shorter listed name it contains (台塑石化 is 台塑化, not 台塑; 中鋼碳素 is
+# 中碳, not 中鋼; 長榮海運 is 長榮 even outside a finance context).
+ALIASES: dict[str, str] = {
+    "台積": "2330.TW",
+    "台塑石化": "6505.TW",
+    "中鋼碳素": "1723.TW",
+    "中鋼結構": "2013.TW",
+    "裕隆日產": "2227.TW",
+    "長榮海運": "2603.TW",
+    "長榮航空": "2618.TW",
+    "長榮鋼鐵": "2211.TW",
+    # in DISTINCTIVE_SHORT_NAMES but not a listed short name (光寶科, 台達電): without an alias
+    # they matched nothing; 台達化 (1309) is longer and still wins its own text
+    "光寶": "2301.TW",
+    "台達": "2308.TW",
+}
+
+# A name may carry digits or Latin letters (元大台灣50, 大鵬科CLMX) as long as it has two
+# Chinese characters; names that are Latin only (TPK, GIS) are too ambiguous to match as text.
+_NAME_OK = re.compile(f"^(?=(?:[^{CJK}]*[{CJK}]){{2}})[{CJK}A-Za-z0-9&]+$")
+_NAME_SUFFIX = re.compile(r"-?KY創?$|-創$")
+
+
+def clean_company_name(raw: str | None) -> str:
+    """A listed short name as text would write it: NFKC, no ``*``, no -KY / -創 board tags."""
+    name = unicodedata.normalize("NFKC", raw or "").strip().replace("*", "")
+    return _NAME_SUFFIX.sub("", name).strip()
 
 
 def clean_text(text: str, *, limit: int | None = None) -> str:
@@ -124,7 +152,17 @@ def headline_hash(headline: str) -> str:
     return hashlib.sha1(headline_key(headline).encode()).hexdigest()
 
 
-_CODE_TOKEN = re.compile(r"(?<![\d.])\d{4,6}(?!\d|\.\d)")
+_CODE_TOKEN = re.compile(r"(?<![\d.])(\d{4,6})([A-Za-z]?)(?!\d|\.\d)")
+_CODE_SHAPE = re.compile(r"^\d{4,6}[A-Z]?$")
+
+
+def _ascii_alnum(char: str) -> str:
+    """``"d"`` for an ASCII digit, ``"a"`` for an ASCII letter, ``""`` otherwise."""
+    if char.isascii() and char.isdigit():
+        return "d"
+    if char.isascii() and char.isalpha():
+        return "a"
+    return ""
 
 
 def _code_ok(text: str, start: int, end: int) -> bool:
@@ -181,14 +219,13 @@ class NameIndex:
         self.symbols = frozenset(names)
         self._codes: dict[str, list[str]] = {}
         for symbol in names:
-            code = symbol.split(".")[0]
-            if code.isdigit() and 4 <= len(code) <= 6:
+            code = symbol.split(".")[0].upper()
+            if _CODE_SHAPE.match(code):  # 2330, 00878, 00632R
                 self._codes.setdefault(code, []).append(symbol)
         by_name: dict[str, list[str]] = {}
         for symbol, raw_name in names.items():
-            name = unicodedata.normalize("NFKC", raw_name or "").strip().replace("*", "")
-            name = re.sub(r"-?KY$", "", name)
-            if _CJK_RUN.match(name):
+            name = clean_company_name(raw_name)
+            if _CJK_RUN.match(name) or _NAME_OK.match(name):
                 by_name.setdefault(name, []).append(symbol)
         for alias, symbol in (ALIASES if aliases is None else aliases).items():
             by_name.setdefault(alias, [])
@@ -203,8 +240,17 @@ class NameIndex:
         position: dict[str, int] = {}
         code_present: set[str] = set()
         for token in _CODE_TOKEN.finditer(text):
-            symbols = self._codes.get(token.group())
-            if symbols and _code_ok(text, token.start(), token.end()):
+            digits, letter = token.group(1), token.group(2)
+            symbols = None
+            end = token.start() + len(digits)
+            # 00632R: a lettered ETF code, unless the letter starts a word ("2330ADR")
+            if letter and not _ascii_alnum(text[token.end() : token.end() + 1]):
+                symbols = self._codes.get(digits + letter.upper())
+                if symbols:
+                    end = token.end()
+            if not symbols:
+                symbols = self._codes.get(digits)
+            if symbols and _code_ok(text, token.start(), end):
                 for symbol in symbols:
                     code_present.add(symbol)
                     position.setdefault(symbol, token.start())
@@ -217,6 +263,12 @@ class NameIndex:
             while (index := masked.find(name, start)) >= 0:
                 end = index + len(name)
                 start = end
+                # 元大台灣50 inside 元大台灣500, CLMX inside CLMXA: not this name
+                tail, head = _ascii_alnum(name[-1]), _ascii_alnum(name[0])
+                if (tail and _ascii_alnum(text[end : end + 1]) == tail) or (
+                    head and index > 0 and _ascii_alnum(text[index - 1]) == head
+                ):
+                    continue
                 if (
                     len(name) == 2
                     and name not in DISTINCTIVE_SHORT_NAMES

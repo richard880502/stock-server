@@ -125,6 +125,38 @@ describe("stock section", () => {
   });
 });
 
+describe("the window label", () => {
+  const sundayOneAm = new Date("2026-11-28T17:00:00Z"); // Sun 29 Nov 01:00 Taipei
+  const rolling = { window_hours: 24, window_start: "2026-11-27T17:00:00Z" };
+  it("today's stock cards say 近 24 小時, a past date says 當日", () => {
+    const today = html(
+      <StockSentimentView
+        media={ready({ ...media, as_of: "2026-11-29", today: { ...media.today, ...rolling } })}
+        crowd={ready({ ...crowd, as_of: "2026-11-29", today: { ...crowd.today, ...rolling } })}
+        now={sundayOneAm}
+      />,
+    );
+    expect(today).toContain("近 24 小時則數");
+    expect(today).toContain("近 24 小時討論篇數");
+    expect(today).not.toContain("今日");
+    const past = html(
+      <StockSentimentView media={ready({ ...media, as_of: "2026-11-27", today: { ...media.today, ...rolling } })} crowd={unavailable()} now={sundayOneAm} />,
+    );
+    expect(past).toContain("當日則數");
+  });
+  it("the home card labels both lists", () => {
+    const out = html(
+      <HeatCardView
+        media={ready({ as_of: "2026-11-29", window_hours: 24, most_covered: [] })}
+        crowd={ready({ as_of: "2026-11-29", window_hours: 24, most_discussed: [] })}
+        now={sundayOneAm}
+      />,
+    );
+    expect(out).toContain("媒體報導最多（近 24 小時）");
+    expect(out).toContain("股板討論最多（近 24 小時）");
+  });
+});
+
 describe("home heat card", () => {
   const m: MarketMedia = {
     data_through: "2026-11-29T11:00:00Z",

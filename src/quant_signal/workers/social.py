@@ -11,7 +11,13 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 
-from quant_signal.application.social_job import SocialConfig, latest_due_slot, run_social_slot
+from quant_signal.application.social_job import (
+    OpenRepo,
+    SocialConfig,
+    SocialRetention,
+    latest_due_slot,
+    run_social_slot,
+)
 from quant_signal.infrastructure.providers.ptt import PttClient
 from quant_signal.settings import get_settings
 from quant_signal.workers.news import repository_scope
@@ -31,16 +37,28 @@ def config_from_settings(settings) -> SocialConfig:
     )
 
 
-async def tick(finished: set[str]) -> None:
+async def tick(
+    finished: set[str],
+    retention: SocialRetention | None = None,
+    *,
+    open_repo: OpenRepo = repository_scope,
+    now: datetime | None = None,
+) -> None:
     settings = get_settings()
+    config = config_from_settings(settings)
+    now = now or datetime.now(UTC)
+    if retention is not None:
+        # before the enabled check: titles are purged even with the layer switched off
+        try:
+            await retention.maybe_purge(open_repo, config, now)
+        except Exception:
+            logger.exception("social ptt retention failed")
     if not settings.social_ptt_enabled:
         return
-    config = config_from_settings(settings)
-    now = datetime.now(UTC)
     slot = latest_due_slot(config.times, now)
     if slot is None or slot in finished:
         return
-    report = await run_social_slot(repository_scope, lambda gate: PttClient(gate), config, now=now)
+    report = await run_social_slot(open_repo, lambda gate: PttClient(gate), config, now=now)
     if report.finished:
         finished.add(slot)
         for old in [key for key in finished if key[:10] != slot[:10]]:
@@ -49,9 +67,10 @@ async def tick(finished: set[str]) -> None:
 
 async def run_forever() -> None:
     finished: set[str] = set()
+    retention = SocialRetention()
     while True:
         try:
-            await tick(finished)
+            await tick(finished, retention)
         except asyncio.CancelledError:
             raise
         except Exception:

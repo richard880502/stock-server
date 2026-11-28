@@ -413,6 +413,10 @@ class NewsItemRow(Base):
     # When the sentiment label was written (NULL: unclassified, or labelled at retrieval).
     classified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # Missing/invalid model answers for this row (0030); at 3 the catch-up skips it.
+    classify_failures: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
 
 
 class FetchCoverageRow(Base):

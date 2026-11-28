@@ -14,6 +14,12 @@ from pydantic import BaseModel, Field
 
 Label = Literal["bullish", "neutral", "bearish"]
 AttentionLevel = Literal["high", "normal", "low", "unknown"]
+# Which covered days the attention baseline was built from: the same kind of day as the
+# current window (trading / non-trading), or every covered day when fewer than 5 of that kind.
+BaselineKind = Literal["trading", "non_trading", "all"]
+# The current window of a ``today`` block is always 24 hours long: the trailing 24 hours up to
+# now when ``as_of`` is today (Taipei), else the calendar day 00:00-24:00 Taipei.
+WINDOW_HOURS = 24
 ToneLabel = Literal["偏多", "中性", "偏空"]
 Coverage = Literal["feeds", "search", "none"]
 
@@ -37,6 +43,8 @@ class FeedNewsItem(BaseModel):
     sentiment_score: float | None = Field(default=None, ge=-1, le=1)
     available_at: datetime
     classified_at: datetime | None = None
+    # Missing/invalid model answers so far; at ``MAX_CLASSIFY_FAILURES`` the row is left alone.
+    classify_failures: int = Field(default=0, ge=0)
 
 
 class MediaRawRow(BaseModel):
@@ -103,6 +111,11 @@ class FeedState(BaseModel):
     last_modified: str | None = None
     requests_day: date | None = None
     requests_count: int = 0
+    # First successful poll ever (coverage of the whole-feed path begins here).
+    first_ok_at: datetime | None = None
+    # Consecutive failed/refused polls and the earliest next attempt they allow.
+    error_streak: int = 0
+    retry_after: datetime | None = None
 
 
 # --- read API -----------------------------------------------------------------------------
@@ -115,6 +128,8 @@ class MediaToday(BaseModel):
     neutral: int = 0
     bearish: int = 0
     unclassified: int = 0
+    window_hours: int = WINDOW_HOURS
+    window_start: datetime | None = None
 
 
 class MediaWindow(BaseModel):
@@ -132,6 +147,7 @@ class MediaAttention(BaseModel):
     baseline_mean: float | None = None
     baseline_days: int = 0
     level: AttentionLevel = "unknown"
+    baseline_kind: BaselineKind | None = None
 
 
 class MediaTone(BaseModel):
@@ -188,11 +204,18 @@ class FeedHealth(BaseModel):
     last_fetched_at: datetime | None = None
     items_24h: int = 0
     ok: bool = False
+    # Consecutive failed/refused polls and when the next attempt is allowed (escalating
+    # backoff, capped at a day); 0 / null while the feed is healthy.
+    error_streak: int = 0
+    retry_after: datetime | None = None
 
 
 class MarketMedia(BaseModel):
     as_of: date
     data_through: datetime | None = None
+    # The window ``most_covered`` counts over (see ``WINDOW_HOURS``).
+    window_hours: int = WINDOW_HOURS
+    window_start: datetime | None = None
     most_covered: list[MarketMediaRow] = Field(default_factory=list)
     most_bullish: list[MarketMediaRow] = Field(default_factory=list)
     most_bearish: list[MarketMediaRow] = Field(default_factory=list)

@@ -27,7 +27,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from quant_signal.application.social_matching import load_market_names, match_post_symbols
+from quant_signal.application.social_matching import PostMatcher, load_market_names
 from quant_signal.domain.social import SocialObservation, SocialPost, SocialRun
 from quant_signal.infrastructure.providers.ptt import (
     PttBlocked,
@@ -226,8 +226,6 @@ async def run_social_slot(
                 note=(report.note or "")[:200] or None,
             )
         )
-        retention = timedelta(days=config.title_retention_days)
-        await repo.purge_social_text(finished - retention, finished - FETCH_KEY_RETENTION)
     log = logger.warning if report.blocked else logger.info
     log(
         "social ptt slot %s: pages=%s new=%s matched=%s pushes_read=%s requests=%s blocked=%s%s",
@@ -243,6 +241,28 @@ async def run_social_slot(
     return report
 
 
+class SocialRetention:
+    """Clears stored titles after ``title_retention_days`` and post file names after 3 days,
+    once per Taipei day. It runs on its own schedule from the worker's tick, whether or not the
+    reader is enabled, blocked or has anything due: switching the layer off must not keep
+    third-party titles forever."""
+
+    def __init__(self) -> None:
+        self.purged_on: date | None = None
+
+    async def maybe_purge(self, open_repo: OpenRepo, config: SocialConfig, now: datetime) -> int:
+        today = now.astimezone(TAIPEI).date()
+        if self.purged_on == today:
+            return 0
+        retention = timedelta(days=config.title_retention_days)
+        async with open_repo() as repo:
+            cleared = await repo.purge_social_text(now - retention, now - FETCH_KEY_RETENTION)
+        self.purged_on = today
+        if cleared:
+            logger.info("social ptt retention: %s titles cleared", cleared)
+        return cleared
+
+
 async def _read_index(
     open_repo: OpenRepo,
     client: Any,
@@ -251,6 +271,7 @@ async def _read_index(
     report: SocialRunReport,
     stamp: _Stamps,
 ) -> None:
+    matcher = PostMatcher(names)  # both indexes once per run, not per title
     path: str | None = None
     while report.pages < config.max_pages:
         page = await client.fetch_index(path)
@@ -275,7 +296,7 @@ async def _read_index(
                             )
                         )
                     continue
-                symbols = match_post_symbols(row.title, names)
+                symbols = matcher.match(row.title)
                 fresh.append(
                     SocialPost(
                         post_id=row.post_id,

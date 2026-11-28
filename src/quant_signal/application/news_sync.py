@@ -5,7 +5,7 @@ import math
 import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -41,6 +41,9 @@ RECLASSIFY_WINDOW = timedelta(days=7)
 # than that are not ingested (this is a current-news feed, not a history backfill).
 HASH_DEDUPE_WINDOW = timedelta(days=7)
 DEDUPE_LOOKBACK = timedelta(days=30)
+# The owner's SearXNG is asked first; with at least this many usable results the Google News
+# query for that symbol is skipped in that slot (Google rate-limits the search path).
+SEARXNG_ENOUGH = 5
 
 NEWS_CLASSIFICATION_PROMPT = """你是一位新聞情緒分類員。
 你會收到一支股票代號與一份新聞標題清單（最多 20 則），每則標題有隨機的 id。
@@ -176,6 +179,13 @@ class NewsSentimentSyncService:
         self.searxng_provider = searxng_provider
         self.feed_provider = feed_provider
         self._stack: AsyncExitStack | None = None
+        # Every (symbol, Taipei day of publication) this service wrote a row or a label for,
+        # so the caller rebuilds the same daily aggregates the media cycle does.
+        self.touched: set[tuple[str, date]] = set()
+        # Set by the slot runner while Google News is backing off after a 403/429: SearXNG
+        # is still asked, Google is not.
+        self.skip_google = False
+        self.google_refused: int | None = None
 
     async def __aenter__(self) -> NewsSentimentSyncService:
         stack = AsyncExitStack()
@@ -317,7 +327,11 @@ class NewsSentimentSyncService:
         if not items:
             return 0
         async with self._repo() as repo:
-            return await repo.upsert_news_items(items)
+            written = await repo.upsert_news_items(items)
+        self.touched.update(
+            (item.symbol.upper(), item.published_at.astimezone(TAIPEI).date()) for item in items
+        )
+        return written
 
     async def _market_names(self) -> dict[str, str]:
         async with self._repo() as repo:
@@ -334,24 +348,35 @@ class NewsSentimentSyncService:
         return symbol
 
     async def _fetch_all(self, query: str) -> list[RawHeadline]:
-        """Query every source; only a total failure raises (a partial one is logged).
+        """SearXNG first, Google News only when SearXNG is absent, failed or returned fewer than
+        ``SEARXNG_ENOUGH`` usable results; only a total failure raises (a partial one is logged).
 
         A 403/429 from a source raises ``NewsSourceBlocked`` instead, so the caller stops
         hammering a site that already said no.
         """
-        sources: list[Any] = [self.rss_provider]
+        sources: list[Any] = []
         if self.searxng_provider is not None:
             sources.append(self.searxng_provider)
+        if not self.skip_google or not sources:
+            sources.append(self.rss_provider)
         raw: list[RawHeadline] = []
         failures = 0
         blocked: int | None = None
         for source in sources:
+            if source is self.rss_provider and source is not sources[0]:
+                usable = sum(1 for item in raw if clean_text(item.headline) and _http_url(item.url))
+                if usable >= SEARXNG_ENOUGH:
+                    break  # SearXNG answered well enough: spare Google this query
             try:
                 raw.extend(await source.fetch(query))
             except httpx.HTTPStatusError as error:
                 failures += 1
                 if error.response.status_code in (403, 429):
                     blocked = error.response.status_code
+                    if source is self.rss_provider:
+                        # remembered by the slot runner; Google is not asked again this slot
+                        self.google_refused = blocked
+                        self.skip_google = True
                 logger.warning(
                     "%s fetch for %s answered HTTP %s",
                     type(source).__name__,
@@ -372,6 +397,26 @@ class NewsSentimentSyncService:
         return await classify_headlines(self.llm_client, symbol, headlines)
 
 
+async def classify_headlines_strict(
+    llm_client: LLMClassifier, symbol: str, headlines: list[str]
+) -> list[Verdict | None]:
+    """One call for headlines about one symbol; ``None`` where the answer for that id was
+    missing or invalid. A failure of the whole call (transport, unparseable reply) *raises*,
+    so a caller can tell an outage from a bad answer."""
+    if not headlines:
+        return []
+    keys = _batch_keys(len(headlines))
+    payload = {
+        "symbol": symbol,
+        "headlines": [
+            {"id": key, "headline": clean_text(text, limit=HEADLINE_LIMIT)}
+            for key, text in zip(keys, headlines, strict=True)
+        ],
+    }
+    result = await llm_client.complete_json(NEWS_CLASSIFICATION_PROMPT, payload)
+    return parse_classification(result, keys)
+
+
 async def classify_headlines(
     llm_client: LLMClassifier | None, symbol: str, headlines: list[str]
 ) -> list[Verdict | None]:
@@ -381,17 +426,8 @@ async def classify_headlines(
         return []
     if llm_client is None:
         return [None] * len(headlines)
-    keys = _batch_keys(len(headlines))
-    payload = {
-        "symbol": symbol,
-        "headlines": [
-            {"id": key, "headline": clean_text(text, limit=HEADLINE_LIMIT)}
-            for key, text in zip(keys, headlines, strict=True)
-        ],
-    }
     try:
-        result = await llm_client.complete_json(NEWS_CLASSIFICATION_PROMPT, payload)
+        return await classify_headlines_strict(llm_client, symbol, headlines)
     except Exception:
         logger.exception("batched sentiment classification failed for %s", symbol)
         return [None] * len(headlines)
-    return parse_classification(result, keys)

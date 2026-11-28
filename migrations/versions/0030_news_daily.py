@@ -26,6 +26,9 @@ def upgrade():
         sa.Column("sentiment_score", sa.Float),
         sa.Column("available_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("classified_at", sa.DateTime(timezone=True)),
+        # model answers for this headline that were missing or invalid (never a whole-call
+        # outage): at 3 the row is left alone, and the backlog query skips it in SQL
+        sa.Column("classify_failures", sa.Integer, nullable=False, server_default="0"),
         sa.UniqueConstraint("symbol", "url", "source", name="uq_news_feed_item"),
     )
     op.create_index(
@@ -77,10 +80,21 @@ def upgrade():
         sa.Column("last_modified", sa.String(64)),
         sa.Column("requests_day", sa.Date),
         sa.Column("requests_count", sa.Integer, nullable=False),
+        # first successful poll ever: media baselines only count full days after it
+        sa.Column("first_ok_at", sa.DateTime(timezone=True)),
+        # consecutive failed or refused polls, and the earliest next attempt they allow
+        sa.Column("error_streak", sa.Integer, nullable=False, server_default="0"),
+        sa.Column("retry_after", sa.DateTime(timezone=True)),
+    )
+    # the search-path rows get the same give-up counter as the feed rows
+    op.add_column(
+        "news_items",
+        sa.Column("classify_failures", sa.Integer, nullable=False, server_default="0"),
     )
 
 
 def downgrade():
+    op.drop_column("news_items", "classify_failures")
     op.drop_table("news_feed_state")
     op.drop_index("ix_news_daily_day_available", table_name="news_daily")
     op.drop_table("news_daily")

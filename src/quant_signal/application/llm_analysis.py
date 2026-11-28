@@ -76,7 +76,8 @@ NEWS_GUARD = """
 - 新聞與量化證據衝突時，必須明確指出衝突並降低信心與結論強度。
 - 沒有新聞時，在 limitations（風險審查則寫在 summary）說明「無可用新聞」，絕不可自行編造新聞。
 - 可用 news_items 的 id（如 news:ab12cd34）放進 evidence_refs 引用單則新聞。
-- media_attention 只有數字：今日與 7 日的標題則數與媒體家數、相對該股自身近 20 個交易日的關注度
+- media_attention 只有數字：近 window_hours 小時（today_ 開頭；分析當天為截至資料時間的近 24 小時，
+  否則為該日）與 7 日的標題則數與媒體家數、相對該股自身已收集日（同為交易日或非交易日）的關注度
   （attention_z、attention_level）、已分類標題的語氣平衡與樣本數；它代表關注度與語氣，
   不是買賣訊號，權重低於量化證據與官方事件，不得單獨作為方向或提高信心的依據。
   tone_sample 不足 5（沒有 tone_balance）時不得談語氣；attention_level 為 unknown 時

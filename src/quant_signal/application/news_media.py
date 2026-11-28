@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -31,6 +32,7 @@ from zoneinfo import ZoneInfo
 
 from quant_signal.application.news_feeds import (
     after_attempt,
+    charge_attempt,
     plan_polls,
     resolve_feeds,
 )
@@ -46,13 +48,14 @@ from quant_signal.application.news_sync import (
     LLMClassifier,
     NewsSentimentSyncService,
     _batch_keys,
-    classify_headlines,
+    classify_headlines_strict,
     parse_classification,
 )
 from quant_signal.domain.media import (
     HEADLINE_MAX_CHARS,
     MAX_SYMBOLS_PER_HEADLINE,
     FeedNewsItem,
+    FeedState,
     MediaRawRow,
     NewsDaily,
 )
@@ -73,9 +76,14 @@ HASH_DEDUPE_WINDOW = timedelta(days=7)
 MAX_AGE = timedelta(days=30)
 NAMES_TTL = timedelta(hours=6)
 FEED_SPACING_SECONDS = 2.5
-# A headline that failed to classify this many times in this process is left alone, so one
-# poisoned row cannot keep the oldest-first queue (and the token budget) stuck on itself.
+# A headline whose own answer was missing or invalid this many times is left alone (counted
+# in ``classify_failures``, skipped in SQL), so one poisoned row cannot keep the oldest-first
+# queue stuck on itself. A failed *call* is never counted against its rows.
 MAX_CLASSIFY_FAILURES = 3
+# While the model is unreachable the whole catch-up waits 1, 2, 4 ... minutes, at most an hour
+# (in this process: a restart simply tries again).
+MODEL_RETRY_FIRST = timedelta(minutes=1)
+MODEL_RETRY_MAX = timedelta(hours=1)
 
 FEED_CLASSIFICATION_PROMPT = """你是一位新聞情緒分類員。
 你會收到一份新聞標題清單（最多 20 則），每則有隨機的 id、標題 headline，以及
@@ -92,6 +100,17 @@ FEED_CLASSIFICATION_PROMPT = """你是一位新聞情緒分類員。
 5. 只輸出符合下列結構的 JSON，不要 Markdown、不要理由：
 {"results": [{"id": "a1b2c3", "label": "bullish|neutral|bearish", "score": 0.0}]}
 """
+
+
+@dataclass
+class _Chunk:
+    """Rows sent to the model in one call: feed rows (``subjects``: matched symbols per
+    headline hash) or the search-path rows of one ``symbol``."""
+
+    kind: str
+    rows: list[Any]
+    subjects: dict[str, list[str]]
+    symbol: str | None = None
 
 
 @dataclass
@@ -183,7 +202,12 @@ class MediaIngestService:
         self._index: NameIndex | None = None
         self._names: dict[str, str] = {}
         self._index_at: datetime | None = None
-        self._failures: dict[str, int] = {}
+        self._model_retry_at: datetime | None = None
+        self._model_outages = 0
+        self._rng = random.Random()
+        # Feeds requested by this process, so a state that could not be saved never turns
+        # into a request every minute.
+        self._attempted: dict[str, datetime] = {}
         self._purged_on: date | None = None
         self._backfilled = False
 
@@ -245,7 +269,12 @@ class MediaIngestService:
         specs = resolve_feeds(self.settings)
         async with self._repo() as repo:
             states = await repo.feed_states()
-        due = plan_polls(specs, states, now, self.settings)
+        interval = timedelta(minutes=self.settings.news_feed_poll_minutes)
+        due = [
+            spec
+            for spec in plan_polls(specs, states, now, self.settings)
+            if spec.url not in self._attempted or now - self._attempted[spec.url] >= interval
+        ]
         report.requests_today = sum(
             s.requests_count for s in states if s.requests_day == taipei_day(now)
         )
@@ -257,14 +286,17 @@ class MediaIngestService:
         for number, spec in enumerate(due):
             if number:
                 await self._sleep(FEED_SPACING_SECONDS)
-            state = by_url.get(spec.url)
+            # the request is charged (budget, attempt time) before it is made
+            state = charge_attempt(by_url.get(spec.url), spec, now)
+            self._attempted[spec.url] = now
+            await self._save_state(state)
             report.polled += 1
             report.requests_today += 1
             items: list[RawHeadline] = []
             http: int | None = None
             status = "ok"
-            etag = state.etag if state else None
-            modified = state.last_modified if state else None
+            etag = state.etag
+            modified = state.last_modified
             try:
                 poll = await self.provider.poll(
                     spec.url,
@@ -306,14 +338,23 @@ class MediaIngestService:
                 etag=etag,
                 last_modified=modified,
                 backoff=backoff,
+                interval=interval,
+                charged=True,
             )
             by_url[spec.url] = new_state
-            async with self._repo() as repo:
-                await repo.save_feed_state(new_state)
+            await self._save_state(new_state)
             raw.extend(items)
         report.parsed = len(raw)
         if raw:
             await self._store(raw, now, report, touched)
+
+    async def _save_state(self, state: FeedState) -> None:
+        try:
+            async with self._repo() as repo:
+                await repo.save_feed_state(state)
+        except Exception:
+            # the in-process attempt record still spaces the next request by the interval
+            logger.exception("could not save the poll state of %s", state.url)
 
     async def _name_index(self, now: datetime) -> NameIndex:
         if self._index is None or self._index_at is None or now - self._index_at > NAMES_TTL:
@@ -412,20 +453,20 @@ class MediaIngestService:
     ) -> None:
         if self.llm_client is None:
             return
+        if self._model_retry_at is not None and now < self._model_retry_at:
+            report.notes.append("model unreachable: catch-up backing off")
+            return
         settings = self.settings
         run_rows = settings.news_classify_run_rows
         since = now - timedelta(days=settings.news_retention_days)
         async with self._repo() as repo:
-            feed_rows = await repo.feed_news_unclassified(since, run_rows + 40)
-            search_rows = await repo.news_items_unclassified(since, run_rows + 40)
-        feed_rows = [
-            r for r in feed_rows if self._failures.get(r.headline_hash, 0) < MAX_CLASSIFY_FAILURES
-        ]
-        search_rows = [
-            r
-            for r in search_rows
-            if self._failures.get(self._search_key(r), 0) < MAX_CLASSIFY_FAILURES
-        ]
+            # given-up rows are excluded in SQL, so the limit only counts rows still eligible
+            feed_rows = await repo.feed_news_unclassified(
+                since, run_rows + 40, MAX_CLASSIFY_FAILURES
+            )
+            search_rows = await repo.news_items_unclassified(
+                since, run_rows + 40, MAX_CLASSIFY_FAILURES
+            )
         report.backlog_after = len(feed_rows) + len(search_rows)
         if not report.backlog_after:
             return
@@ -442,99 +483,206 @@ class MediaIngestService:
         )[:budget]
         feed_batch = [entry[2] for entry in merged if entry[1] == "feed"]
         search_batch = [entry[2] for entry in merged if entry[1] == "search"]
-        done = 0
+        # The prompt names companies, not codes: the names must be loaded even when no feed
+        # was stored in this process yet (a night-time catch-up after a restart).
+        await self._name_index(now)
+        size = MAX_BATCH
+        chunks: list[_Chunk] = []
         if feed_batch:
-            done += await self._classify_feed_rows(feed_batch, now, touched)
-        if search_batch:
-            done += await self._classify_search_rows(search_batch, now, touched)
+            async with self._repo() as repo:
+                subjects = await repo.feed_symbols_for_hashes([r.headline_hash for r in feed_batch])
+            for offset in range(0, len(feed_batch), size):
+                chunks.append(_Chunk("feed", feed_batch[offset : offset + size], subjects))
+        by_symbol: dict[str, list[NewsItem]] = {}
+        for item in search_batch:
+            by_symbol.setdefault(item.symbol, []).append(item)
+        for symbol, items in by_symbol.items():
+            for offset in range(0, len(items), size):
+                chunks.append(_Chunk("search", items[offset : offset + size], {}, symbol))
+        done = await self._run_chunks(chunks, now, report, touched)
         report.classified = done
         report.backlog_after = max(report.backlog_after - done, 0)
 
-    @staticmethod
-    def _search_key(item: NewsItem) -> str:
-        return f"search:{item.symbol}:{item.url}"
-
-    async def _classify_feed_rows(
-        self, rows: list[FeedNewsItem], now: datetime, touched: set[tuple[str, date]]
+    async def _run_chunks(
+        self,
+        chunks: list[_Chunk],
+        now: datetime,
+        report: MediaRunReport,
+        touched: set[tuple[str, date]],
     ) -> int:
-        async with self._repo() as repo:
-            symbols_by_hash = await repo.feed_symbols_for_hashes([r.headline_hash for r in rows])
+        """Classify ``chunks``, telling an outage from a poisoned batch.
+
+        A failure of a whole call (exception) never counts against its rows. Until a call of
+        this run has succeeded the model may simply be down, so after the first such failure
+        one randomly chosen *other* headline is sent alone as a probe: if that fails too the
+        model is treated as unreachable and the whole catch-up backs off (1, 2, 4 ... 60
+        minutes, two calls per attempt); if it succeeds the model is up. Once the model is up,
+        a chunk that failed as a whole (exception, or no valid answer at all) is split in
+        halves until the bad headline is alone, so one poisoned headline cannot sink the
+        others; only a headline whose own answer is missing or invalid gets a failure counted.
+        """
         done = 0
-        for offset in range(0, len(rows), MAX_BATCH):
-            chunk = rows[offset : offset + MAX_BATCH]
-            keys = _batch_keys(len(chunk))
-            payload = {
-                "headlines": [
-                    {
-                        "id": key,
-                        "about": [
-                            self._names.get(symbol, symbol)
-                            for symbol in symbols_by_hash.get(row.headline_hash, [row.symbol])[:3]
-                        ],
-                        "headline": clean_text(row.headline, limit=HEADLINE_LIMIT),
-                    }
-                    for key, row in zip(keys, chunk, strict=True)
-                ]
-            }
+        model_up = False
+        outage = False
+        for index, chunk in enumerate(chunks):
+            if not chunk.rows:
+                continue  # its only row became the probe
             try:
-                result = await self.llm_client.complete_json(  # type: ignore[union-attr]
-                    FEED_CLASSIFICATION_PROMPT, payload
+                verdicts = await self._call(chunk)
+            except Exception as error:
+                logger.warning(
+                    "news classification call failed (%s rows): %s", len(chunk.rows), error
                 )
-            except Exception:
-                logger.exception("news feed classification failed")
-                for row in chunk:
-                    self._failures[row.headline_hash] = self._failures.get(row.headline_hash, 0) + 1
-                break  # the model is unreachable or refusing: try again next run
-            verdicts = parse_classification(result, keys)
-            labels: dict[str, tuple[str, float]] = {}
-            for row, verdict in zip(chunk, verdicts, strict=True):
-                if verdict is None:
-                    self._failures[row.headline_hash] = self._failures.get(row.headline_hash, 0) + 1
-                else:
-                    labels[row.headline_hash] = verdict
-            if labels:
-                async with self._repo() as repo:
-                    changed = await repo.label_feed_news(labels, now)
-                done += len(labels)
-                for symbol, published in changed:
-                    touched.add((symbol, taipei_day(published)))
+                if not model_up:
+                    probe = self._take_probe(chunks[index + 1 :], chunk)
+                    if probe is None:
+                        if getattr(chunk.rows[0], "classify_failures", 0) > 0:
+                            # alone, and it already failed while the model was answering
+                            # others: a poisoned headline, not an outage
+                            await self._note_failures(chunk, chunk.rows)
+                            continue
+                        outage = True
+                        break
+                    try:
+                        probe_verdicts = await self._call(probe)
+                    except Exception:
+                        outage = True
+                        break
+                    model_up = True
+                    done += await self._apply(probe, probe_verdicts, now, touched)
+                if chunk.rows:
+                    done += await self._split(chunk, now, touched)
+                continue
+            model_up = True
+            done += await self._apply(chunk, verdicts, now, touched)
+        if outage:
+            self._model_outages += 1
+            delay = min(MODEL_RETRY_FIRST * 2 ** (self._model_outages - 1), MODEL_RETRY_MAX)
+            self._model_retry_at = now + delay
+            report.notes.append(f"model unreachable: catch-up paused {delay}")
+            logger.warning("news classification: model unreachable, catch-up paused for %s", delay)
+        else:
+            self._model_outages = 0
+            self._model_retry_at = None
         return done
 
-    async def _classify_search_rows(
-        self, rows: list[NewsItem], now: datetime, touched: set[tuple[str, date]]
+    def _take_probe(self, later: list[_Chunk], failed: _Chunk) -> _Chunk | None:
+        """Remove one random headline from a later chunk (or, failing that, from the failed
+        chunk itself when it has more than one) and return it as a one-row chunk."""
+        pool = [chunk for chunk in later if chunk.rows]
+        if not pool:
+            if len(failed.rows) < 2:
+                return None
+            pool = [failed]
+        source = self._rng.choice(pool)
+        row = source.rows.pop(self._rng.randrange(len(source.rows)))
+        return _Chunk(source.kind, [row], source.subjects, source.symbol)
+
+    async def _call(self, chunk: _Chunk) -> list[tuple[str, float] | None]:
+        """One model call for a chunk; raises when the call as a whole failed."""
+        if chunk.kind == "search":
+            return await classify_headlines_strict(
+                self.llm_client,  # type: ignore[arg-type]
+                chunk.symbol or "",
+                [item.headline for item in chunk.rows],
+            )
+        keys = _batch_keys(len(chunk.rows))
+        payload = {
+            "headlines": [
+                {
+                    "id": key,
+                    "about": [
+                        self._names.get(symbol, symbol)
+                        for symbol in chunk.subjects.get(row.headline_hash, [row.symbol])[:3]
+                    ],
+                    "headline": clean_text(row.headline, limit=HEADLINE_LIMIT),
+                }
+                for key, row in zip(keys, chunk.rows, strict=True)
+            ]
+        }
+        result = await self.llm_client.complete_json(  # type: ignore[union-attr]
+            FEED_CLASSIFICATION_PROMPT, payload
+        )
+        return parse_classification(result, keys)
+
+    async def _apply(
+        self,
+        chunk: _Chunk,
+        verdicts: list[tuple[str, float] | None],
+        now: datetime,
+        touched: set[tuple[str, date]],
     ) -> int:
+        if len(chunk.rows) > 1 and not any(verdicts):
+            return await self._split(chunk, now, touched)  # the batch failed as a whole
+        return await self._store_verdicts(chunk, verdicts, now, touched)
+
+    async def _split(self, chunk: _Chunk, now: datetime, touched: set[tuple[str, date]]) -> int:
+        """The model is up but this chunk failed as a whole: halves, down to one headline."""
+        if len(chunk.rows) == 1:
+            await self._note_failures(chunk, chunk.rows)
+            return 0
+        middle = len(chunk.rows) // 2
         done = 0
-        by_symbol: dict[str, list[NewsItem]] = {}
-        for item in rows:
-            by_symbol.setdefault(item.symbol, []).append(item)
-        for symbol, items in by_symbol.items():
-            for offset in range(0, len(items), MAX_BATCH):
-                chunk = items[offset : offset + MAX_BATCH]
-                verdicts = await classify_headlines(
-                    self.llm_client, symbol, [item.headline for item in chunk]
-                )
-                labelled: list[NewsItem] = []
-                for item, verdict in zip(chunk, verdicts, strict=True):
-                    if verdict is None:
-                        key = self._search_key(item)
-                        self._failures[key] = self._failures.get(key, 0) + 1
-                        continue
-                    labelled.append(
-                        item.model_copy(
-                            update={
-                                "sentiment_label": verdict[0],
-                                "sentiment_score": verdict[1],
-                                "classified_at": now,
-                            }
-                        )
-                    )
-                if labelled:
-                    async with self._repo() as repo:
-                        await repo.upsert_news_items(labelled)
-                    done += len(labelled)
-                    for item in labelled:
-                        touched.add((item.symbol, taipei_day(item.published_at)))
+        for half in (chunk.rows[:middle], chunk.rows[middle:]):
+            part = _Chunk(chunk.kind, half, chunk.subjects, chunk.symbol)
+            try:
+                verdicts = await self._call(part)
+            except Exception:
+                done += await self._split(part, now, touched)
+                continue
+            done += await self._apply(part, verdicts, now, touched)
         return done
+
+    async def _note_failures(self, chunk: _Chunk, rows: list[Any]) -> None:
+        async with self._repo() as repo:
+            if chunk.kind == "feed":
+                await repo.note_feed_classify_failures([row.headline_hash for row in rows])
+            else:
+                await repo.note_news_item_classify_failures(
+                    [(row.symbol, row.url, row.source) for row in rows]
+                )
+
+    async def _store_verdicts(
+        self,
+        chunk: _Chunk,
+        verdicts: list[tuple[str, float] | None],
+        now: datetime,
+        touched: set[tuple[str, date]],
+    ) -> int:
+        missing = [row for row, verdict in zip(chunk.rows, verdicts, strict=True) if not verdict]
+        if missing:
+            await self._note_failures(chunk, missing)
+        if chunk.kind == "feed":
+            labels = {
+                row.headline_hash: verdict
+                for row, verdict in zip(chunk.rows, verdicts, strict=True)
+                if verdict is not None
+            }
+            if not labels:
+                return 0
+            async with self._repo() as repo:
+                changed = await repo.label_feed_news(labels, now)
+            for symbol, published in changed:
+                touched.add((symbol, taipei_day(published)))
+            return len(labels)
+        labelled = [
+            item.model_copy(
+                update={
+                    "sentiment_label": verdict[0],
+                    "sentiment_score": verdict[1],
+                    "classified_at": now,
+                }
+            )
+            for item, verdict in zip(chunk.rows, verdicts, strict=True)
+            if verdict is not None
+        ]
+        if not labelled:
+            return 0
+        async with self._repo() as repo:
+            await repo.upsert_news_items(labelled)
+        for item in labelled:
+            touched.add((item.symbol, taipei_day(item.published_at)))
+        return len(labelled)
 
     # --- aggregates ------------------------------------------------------------------------
 

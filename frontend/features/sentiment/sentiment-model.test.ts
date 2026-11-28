@@ -4,6 +4,7 @@ import {
   categoryChips,
   divergenceLine,
   headlineLabel,
+  heatTitle,
   historyBars,
   historySummary,
   levelFromZ,
@@ -13,8 +14,10 @@ import {
   safeUrl,
   sentimentHref,
   sourceHost,
+  taipeiDate,
   toneShares,
   visibleLabel,
+  windowLabel,
 } from "./sentiment-model";
 
 describe("level labels", () => {
@@ -150,5 +153,34 @@ describe("time, links, labels", () => {
   });
   it("links to the sentiment anchor", () => {
     expect(sentimentHref("2330.TW")).toBe("/stock/2330.TW#sentiment");
+  });
+});
+
+describe("the current window's label", () => {
+  // 2026-11-28T17:00Z is Sunday 29 Nov 01:00 in Taipei (still Saturday in UTC)
+  const sundayOneAm = new Date("2026-11-28T17:00:00Z");
+  it("dates are Taipei calendar dates whatever the viewer's zone", () => {
+    expect(taipeiDate(sundayOneAm)).toBe("2026-11-29");
+    expect(taipeiDate(new Date("2026-11-29T15:59:59Z"))).toBe("2026-11-29");
+    expect(taipeiDate(new Date("2026-11-29T16:00:00Z"))).toBe("2026-11-30");
+  });
+  it("近 24 小時 only for today's as_of with a server that sends window_hours", () => {
+    const block = { window_hours: 24, window_start: "2026-11-27T17:00:00Z" };
+    expect(windowLabel(block, "2026-11-29", sundayOneAm)).toBe("近 24 小時");
+    expect(windowLabel(block, "2026-11-28", sundayOneAm)).toBe("當日");
+    expect(windowLabel({}, "2026-11-29", sundayOneAm)).toBe("當日"); // an older API
+    expect(windowLabel(null, "2026-11-29", sundayOneAm)).toBe("當日");
+    expect(windowLabel(block, null, sundayOneAm)).toBe("當日");
+    expect(windowLabel(block, "2026-11-29", null)).toBe("當日");
+  });
+  it("home list titles carry the window once loaded", () => {
+    expect(heatTitle("媒體報導最多", { window_hours: 24, as_of: "2026-11-29" }, sundayOneAm)).toBe("媒體報導最多（近 24 小時）");
+    expect(heatTitle("股板討論最多", { as_of: "2026-11-29" }, sundayOneAm)).toBe("股板討論最多（當日）");
+    expect(heatTitle("媒體報導最多", null, sundayOneAm)).toBe("媒體報導最多");
+  });
+  it("a zero count is said in words with the window's own name", () => {
+    expect(attentionLine(0, { baseline_mean: 3.1 }, "近 24 小時")).toBe("近 24 小時尚無；平常每日約 3.1");
+    expect(attentionLine(0, { baseline_mean: null })).toBe("當日尚無");
+    expect(attentionLine(0, { baseline_mean: 3 }, "當日")).not.toMatch(/今日|0 倍/);
   });
 });

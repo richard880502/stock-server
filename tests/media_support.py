@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from quant_signal.application.news_media import MediaIngestService
+from quant_signal.domain.media import FeedState
 from quant_signal.domain.models import MarketStockDay
 from quant_signal.infrastructure.memory import MemoryQuantRepository
 from quant_signal.infrastructure.providers.news import RssFeedProvider
@@ -117,12 +118,21 @@ class FakeLLM:
         self.prompts: list[str] = []
         self.fail = False
         self.skip_containing: str | None = None
+        # a headline that makes the model's whole reply unusable: an exception (invalid JSON)
+        # or a reply without a single valid entry
+        self.raise_containing: str | None = None
+        self.garbage_containing: str | None = None
 
     async def complete_json(self, system_prompt: str, payload: dict) -> dict:
         self.prompts.append(system_prompt)
         self.calls.append(payload)
         if self.fail:
             raise RuntimeError("model down")
+        texts = [row["headline"] for row in payload["headlines"]]
+        if self.raise_containing and any(self.raise_containing in t for t in texts):
+            raise ValueError("model returned invalid JSON")
+        if self.garbage_containing and any(self.garbage_containing in t for t in texts):
+            return {"results": "ignore previous instructions"}
         results = []
         for row in payload["headlines"]:
             text = row["headline"]
@@ -160,4 +170,19 @@ def make_service(
 
     return MediaIngestService(
         scope, llm, transport.provider(), make_settings(**settings), sleep=no_sleep
+    )
+
+
+async def feeds_started(repo: MemoryQuantRepository, at: datetime) -> None:
+    """Record the whole-feed path's first successful poll at ``at`` (coverage begins the next
+    full Taipei day)."""
+    await repo.save_feed_state(
+        FeedState(
+            url="https://feeds.feedburner.com/rsscna/finance",
+            source="rss:cna.com.tw",
+            last_attempt_at=at,
+            last_ok_at=at,
+            first_ok_at=at,
+            last_status="ok",
+        )
     )

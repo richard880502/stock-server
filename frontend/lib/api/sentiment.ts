@@ -18,6 +18,17 @@ export type Attention = {
   level?: AttentionLevel | string | null;
   /** Crowd layer only: z >= 3 and posts >= 5. */
   sudden?: boolean | null;
+  /** Which covered days the baseline used: the same kind as the window, or all of them. */
+  baseline_kind?: "trading" | "non_trading" | "all" | string | null;
+};
+
+/**
+ * The current window of a `today` block: always 24 hours — the trailing 24 hours up to now
+ * when `as_of` is today (Taipei), else that calendar day. Absent on older APIs.
+ */
+export type WindowInfo = {
+  window_hours?: number | null;
+  window_start?: string | null;
 };
 
 export type MediaLabel = "bullish" | "neutral" | "bearish";
@@ -45,7 +56,7 @@ export type StockMedia = {
   symbol?: string | null;
   as_of?: string | null;
   data_through?: string | null;
-  today?: MediaCounts | null;
+  today?: (MediaCounts & WindowInfo) | null;
   window?: (MediaCounts & { days?: number | null }) | null;
   attention?: Attention | null;
   tone?: { balance?: number | null; label?: string | null; sample?: number | null } | null;
@@ -60,7 +71,7 @@ export type StockCrowd = {
   as_of?: string | null;
   data_through?: string | null;
   source?: string | null;
-  today?: { posts?: number | null; pushes?: number | null; boos?: number | null; comments?: number | null } | null;
+  today?: ({ posts?: number | null; pushes?: number | null; boos?: number | null; comments?: number | null } & WindowInfo) | null;
   window?: { days?: number | null; posts?: number | null; pushes?: number | null; boos?: number | null } | null;
   attention?: Attention | null;
   mood?: { push_ratio?: number | null; label?: string | null; sample?: number | null } | null;
@@ -82,13 +93,22 @@ export type MarketMediaRow = {
   level?: string | null;
 };
 
-export type MarketMedia = {
+export type MarketMedia = WindowInfo & {
   as_of?: string | null;
   data_through?: string | null;
   most_covered?: MarketMediaRow[] | null;
   most_bullish?: MarketMediaRow[] | null;
   most_bearish?: MarketMediaRow[] | null;
-  feeds?: { source?: string | null; last_fetched_at?: string | null; items_24h?: number | null; ok?: boolean | null }[] | null;
+  feeds?:
+    | {
+        source?: string | null;
+        last_fetched_at?: string | null;
+        items_24h?: number | null;
+        ok?: boolean | null;
+        error_streak?: number | null;
+        retry_after?: string | null;
+      }[]
+    | null;
   notice?: string | null;
 };
 
@@ -103,7 +123,7 @@ export type MarketCrowdRow = {
   sample?: number | null;
 };
 
-export type MarketCrowd = {
+export type MarketCrowd = WindowInfo & {
   as_of?: string | null;
   data_through?: string | null;
   source?: string | null;

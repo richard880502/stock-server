@@ -5,7 +5,7 @@ import html
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree
@@ -331,11 +331,39 @@ class GoogleNewsRssProvider:
         return parse_feed(text, source=GOOGLE_NEWS_SOURCE, fetched_at=datetime.now(UTC))
 
 
+SEARXNG_MAX_AGE = timedelta(days=30)
+
+
+def searxng_published(value: object, fetched_at: datetime) -> datetime:
+    """A SearXNG result's own ``publishedDate`` when it is present and plausible (an ISO
+    string with or without a zone - naive means UTC - or epoch seconds; not after the fetch
+    and not older than 30 days), else the fetch time."""
+    moment: datetime | None = None
+    try:
+        if isinstance(value, bool):
+            moment = None
+        elif isinstance(value, (int, float)):
+            moment = datetime.fromtimestamp(float(value), UTC)
+        elif isinstance(value, str) and value.strip():
+            text = value.strip()
+            if re.fullmatch(r"\d{9,11}(\.\d+)?", text):
+                moment = datetime.fromtimestamp(float(text), UTC)
+            else:
+                moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+                if moment.tzinfo is None:
+                    moment = moment.replace(tzinfo=UTC)
+    except (ValueError, OverflowError, OSError):
+        moment = None
+    if moment is None or moment > fetched_at or fetched_at - moment > SEARXNG_MAX_AGE:
+        return fetched_at
+    return moment.astimezone(UTC)
+
+
 class SearxNgNewsProvider:
     """Queries a self-hosted SearxNG instance through the authenticated
-    ``searxng-proxy`` service. General web/news results usually carry no
-    trustworthy historical publish date, so every result is stamped with the
-    fetch time — useful for *current* sentiment only, never for backfill."""
+    ``searxng-proxy`` service. News engines usually report a ``publishedDate``; it is used
+    when plausible (``searxng_published``), otherwise the result is stamped with the fetch
+    time. ``available_at`` is always the fetch time (set by the caller)."""
 
     def __init__(
         self,
@@ -356,7 +384,7 @@ class SearxNgNewsProvider:
         if self._owned_client:
             await self.client.aclose()
 
-    async def fetch(self, query: str) -> list[RawHeadline]:
+    async def fetch(self, query: str, *, fetched_at: datetime | None = None) -> list[RawHeadline]:
         text = await read_limited(
             self.client,
             f"{self.base_url}/search",
@@ -364,9 +392,12 @@ class SearxNgNewsProvider:
             headers={"Authorization": f"Bearer {self.api_key}"},
         )
         payload = json.loads(text)
-        fetched_at = datetime.now(UTC)
+        fetched_at = fetched_at or datetime.now(UTC)
         headlines: list[RawHeadline] = []
-        for result in payload.get("results", [])[:MAX_FEED_ITEMS]:
+        results = payload.get("results", []) if isinstance(payload, dict) else []
+        for result in results[:MAX_FEED_ITEMS]:
+            if not isinstance(result, dict):
+                continue
             title = str(result.get("title") or "").strip()
             url = str(result.get("url") or "").strip()
             if not title or not url:
@@ -376,7 +407,7 @@ class SearxNgNewsProvider:
                     headline=title,
                     url=url,
                     source=SEARXNG_SOURCE,
-                    published_at=fetched_at,
+                    published_at=searxng_published(result.get("publishedDate"), fetched_at),
                 )
             )
         return headlines

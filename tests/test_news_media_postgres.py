@@ -284,9 +284,9 @@ async def test_a_full_cycle_runs_on_postgres_and_as_of_reads_hold(sessions) -> N
     report = await service.run_cycle(NOW)
     assert report.stored == 1 and report.classified == 1 and report.revisions >= 1
     async with sessions() as session:
-        media = await MediaService(PostgresQuantRepository(session)).stock(
-            symbol, as_of=date(2026, 11, 29), days=7
-        )
+        media = await MediaService(
+            PostgresQuantRepository(session), now=NOW + timedelta(hours=1)
+        ).stock(symbol, as_of=date(2026, 11, 29), days=7)
         assert media.today.count == 1 and media.today.bullish == 1 and media.coverage == "feeds"
         assert [h.label for h in media.headlines] == ["bullish"]
         saturday = await MediaService(PostgresQuantRepository(session)).stock(
@@ -331,3 +331,63 @@ async def test_market_read_is_fast_at_a_realistic_row_count(sessions) -> None:
         started = time.perf_counter()
         await MediaService(repo).stock("ZZ00007.TW", as_of=AS_OF, days=30)
         assert time.perf_counter() - started < 1.0
+
+
+async def test_classify_failures_coverage_starts_and_a_purge_that_spares_news_items(
+    sessions,
+) -> None:
+    symbol = f"ZZ{uuid4().hex[:6].upper()}.TW"
+    async with sessions() as session:
+        repo = PostgresQuantRepository(session)
+        await session.execute(
+            text("INSERT INTO instruments (id, symbol, name, market) VALUES (:i, :s, 'ZZ', 'TW')"),
+            {"i": uuid4(), "s": symbol},
+        )
+        await session.commit()
+        await repo.upsert_feed_news([feed_item(symbol, n) for n in range(4)])
+        since = datetime(2026, 11, 1, tzinfo=UTC)
+        for _ in range(3):
+            await repo.note_feed_classify_failures(["zz0000", "zz0001"])
+        await repo.note_feed_classify_failures(["zz0002"])
+        backlog = [r for r in await repo.feed_news_unclassified(since, 2) if r.symbol == symbol]
+        # the two given-up rows are skipped in SQL, so the limit of 2 still finds 2 and 3
+        assert [r.headline_hash for r in backlog] == ["zz0002", "zz0003"]
+        assert backlog[0].classify_failures == 1
+        old = datetime(2026, 1, 5, 2, tzinfo=UTC)
+        item = NewsItem(
+            symbol=symbol,
+            headline="測試舊新聞",
+            url="https://zz.test/old-search",
+            source="google_news_rss",
+            published_at=old,
+            retrieved_at=old,
+            available_at=old,
+        )
+        await repo.upsert_news_items([item])
+        for _ in range(3):
+            await repo.note_news_item_classify_failures([(symbol, item.url, item.source)])
+        assert all(
+            i.url != item.url
+            for i in await repo.news_items_unclassified(datetime(2026, 1, 1, tzinfo=UTC), 500)
+        )
+        started = await repo.news_search_started(datetime(2027, 1, 1, tzinfo=UTC), [symbol])
+        assert started == {symbol: old}
+        assert await repo.news_search_started(old, [symbol]) == {}
+        first = datetime(2026, 11, 20, 2, tzinfo=UTC)
+        await repo.save_feed_state(
+            FeedState(
+                url="https://zz.test/first.xml",
+                source="rss:zz.test",
+                first_ok_at=first,
+                error_streak=2,
+                retry_after=first + timedelta(hours=1),
+            )
+        )
+        found = await repo.news_feed_first_ok(first + timedelta(seconds=1))
+        assert found is not None and found <= first
+        assert [s for s in await repo.feed_states() if s.url.endswith("first.xml")][
+            0
+        ].error_streak == 2
+        removed = await repo.purge_news_before(datetime(2026, 12, 1, tzinfo=UTC))
+        assert set(removed) == {"news_feed_items"}
+        assert [i.url for i in await repo.list_news_items(symbol)] == [item.url]

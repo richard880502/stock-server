@@ -27,6 +27,9 @@ class MemoryNewsMediaMixin:
     def _nm_states(self) -> dict[str, FeedState]:
         return self.__dict__.setdefault("_nm_feed_states", {})
 
+    def _nm_search_failures(self) -> dict[tuple[str, str, str], int]:
+        return self.__dict__.setdefault("_nm_search_failure_counts", {})
+
     async def upsert_feed_news(self, items: list[FeedNewsItem]) -> int:
         store, written = self._nm_feed(), 0
         for item in items:
@@ -56,13 +59,17 @@ class MemoryNewsMediaMixin:
             if i.headline_hash in wanted and i.available_at >= since
         ]
 
-    async def feed_news_unclassified(self, since: datetime, limit: int) -> list[FeedNewsItem]:
+    async def feed_news_unclassified(
+        self, since: datetime, limit: int, max_failures: int = 3
+    ) -> list[FeedNewsItem]:
         seen: set[str] = set()
         rows = sorted(
             (
                 i
                 for i in self._nm_feed().values()
-                if i.sentiment_label is None and i.published_at >= since
+                if i.sentiment_label is None
+                and i.published_at >= since
+                and i.classify_failures < max_failures
             ),
             key=lambda i: i.published_at,
         )
@@ -72,6 +79,20 @@ class MemoryNewsMediaMixin:
                 seen.add(item.headline_hash)
                 out.append(item)
         return out[:limit]
+
+    async def note_feed_classify_failures(self, hashes: list[str]) -> None:
+        wanted, store = set(hashes), self._nm_feed()
+        for key, item in list(store.items()):
+            if item.headline_hash in wanted and item.sentiment_label is None:
+                store[key] = item.model_copy(
+                    update={"classify_failures": item.classify_failures + 1}
+                )
+
+    async def note_news_item_classify_failures(self, keys: list[tuple[str, str, str]]) -> None:
+        failures = self._nm_search_failures()
+        for symbol, url, source in set(keys):
+            key = (symbol.upper(), url, source)
+            failures[key] = failures.get(key, 0) + 1
 
     async def feed_symbols_for_hashes(self, hashes: list[str]) -> dict[str, list[str]]:
         wanted = set(hashes)
@@ -100,12 +121,17 @@ class MemoryNewsMediaMixin:
                 changed.append((item.symbol, item.published_at))
         return changed
 
-    async def news_items_unclassified(self, since: datetime, limit: int) -> list[NewsItem]:
+    async def news_items_unclassified(
+        self, since: datetime, limit: int, max_failures: int = 3
+    ) -> list[NewsItem]:
+        failures = self._nm_search_failures()
         rows = [
             item
             for items in self.news_items.values()  # type: ignore[attr-defined]
             for item in items
-            if item.sentiment_label is None and item.published_at >= since
+            if item.sentiment_label is None
+            and item.published_at >= since
+            and failures.get((item.symbol.upper(), item.url, item.source), 0) < max_failures
         ]
         return sorted(rows, key=lambda item: item.published_at)[:limit]
 
@@ -223,6 +249,37 @@ class MemoryNewsMediaMixin:
             }
         )
 
+    async def news_feed_first_ok(self, before: datetime) -> datetime | None:
+        moments = [
+            s.first_ok_at
+            for s in self._nm_states().values()
+            if s.first_ok_at is not None
+            and s.first_ok_at < before
+            and not s.url.startswith("search:")
+        ]
+        return min(moments, default=None)
+
+    async def news_search_started(
+        self, before: datetime, symbols: list[str] | None = None
+    ) -> dict[str, datetime]:
+        wanted = {s.upper() for s in symbols} if symbols is not None else None
+        out: dict[str, datetime] = {}
+
+        def note(symbol: str, moment: datetime | None) -> None:
+            symbol = symbol.upper()
+            if moment is None or moment >= before or (wanted is not None and symbol not in wanted):
+                return
+            if symbol not in out or moment < out[symbol]:
+                out[symbol] = moment
+
+        for (source, dataset, symbol, _), entry in self.fetch_coverage.items():  # type: ignore[attr-defined]
+            if source == "news_sync" and dataset == "symbol_news":
+                note(symbol, entry.fetched_at)
+        for symbol, items in self.news_items.items():  # type: ignore[attr-defined]
+            for item in items:
+                note(symbol, item.available_at or item.retrieved_at)
+        return out
+
     async def feed_states(self) -> list[FeedState]:
         return list(self._nm_states().values())
 
@@ -254,9 +311,4 @@ class MemoryNewsMediaMixin:
         stale = [k for k, i in feed.items() if i.published_at < before]
         for key in stale:
             del feed[key]
-        removed = 0
-        for symbol, items in self.news_items.items():  # type: ignore[attr-defined]
-            kept = [i for i in items if i.published_at >= before]
-            removed += len(items) - len(kept)
-            self.news_items[symbol] = kept  # type: ignore[attr-defined]
-        return {"news_feed_items": len(stale), "news_items": removed}
+        return {"news_feed_items": len(stale)}

@@ -66,6 +66,7 @@ class SocialPostView(BaseModel):
     category: str
     is_reply: bool
     symbols: list[str]
+    posted_at: datetime | None = None
     net_pushes: int | None = None
     pushes: int | None = None
     boos: int | None = None
@@ -105,6 +106,10 @@ class CrowdToday(BaseModel):
     pushes: int = 0
     boos: int = 0
     comments: int = 0
+    # Always 24 hours: the trailing 24 hours up to now when ``as_of`` is today (Taipei),
+    # else the calendar day.
+    window_hours: int = 24
+    window_start: datetime | None = None
 
 
 class CrowdWindow(BaseModel):
@@ -120,6 +125,7 @@ class CrowdAttention(BaseModel):
     baseline_days: int = 0
     level: Level = "unknown"
     sudden: bool = False
+    baseline_kind: Literal["trading", "non_trading", "all"] | None = None
 
 
 class CrowdMood(BaseModel):
@@ -170,6 +176,8 @@ class CrowdTotals(BaseModel):
 class MarketCrowd(BaseModel):
     as_of: date
     data_through: datetime | None = None
+    window_hours: int = 24
+    window_start: datetime | None = None
     source: str = SOURCE
     most_discussed: list[CrowdRow] = Field(default_factory=list)
     sudden: list[CrowdRow] = Field(default_factory=list)

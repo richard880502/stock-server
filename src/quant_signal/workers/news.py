@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 
 from quant_signal.application.llm_analysis import _anthropic_client, create_llm_client
 from quant_signal.application.news_feeds import in_blackout
-from quant_signal.application.news_job import latest_due_slot, run_news_slot
+from quant_signal.application.news_job import NewsRunReport, latest_due_slot, run_news_slot
 from quant_signal.application.news_media import MediaIngestService
 from quant_signal.application.news_sync import NewsSentimentSyncService
 from quant_signal.infrastructure.db import PostgresQuantRepository, session_factory
@@ -74,13 +74,13 @@ def build_news_service(
     )
 
 
-async def search_tick(attempts: dict[tuple[str, str], int]) -> None:
+async def search_tick(attempts: dict[tuple[str, str], int]) -> NewsRunReport | None:
     settings = get_settings()
     if latest_due_slot(settings.news_sync_time, datetime.now(UTC)) is None:
-        return  # nothing due yet today: do not even build HTTP clients
+        return None  # nothing due yet today: do not even build HTTP clients
     # One scope per run: HTTP clients live for the whole tick and are closed at its end.
     async with build_news_service(settings, with_feeds=False) as service:
-        await run_news_slot(
+        return await run_news_slot(
             repository_scope,
             service,
             news_time=settings.news_sync_time,
@@ -97,7 +97,10 @@ async def tick(attempts: dict[tuple[str, str], int], media: MediaIngestService) 
     if in_blackout(now):
         return
     await media.run_cycle(now)
-    await search_tick(attempts)
+    report = await search_tick(attempts)
+    if report is not None and report.touched:
+        # the search slot labels inline: its days get the same aggregate rebuild as the feeds
+        await media.rebuild_daily(report.touched, datetime.now(UTC))
 
 
 async def run_forever() -> None:

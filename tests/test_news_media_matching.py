@@ -140,3 +140,66 @@ def test_source_key_unifies_an_outlet_seen_through_google_and_its_feed() -> None
     assert source_key("google_news_rss", "台積電法說會 - 自由時報") == "rss:news.ltn.com.tw"
     assert source_key("google_news_rss", "台積電法說會 - 經濟日報") == "gn:經濟日報"
     assert source_key("google_news_rss", "台積電法說會") == "google_news_rss"
+
+
+# --- reviewed false positives and misses ---------------------------------------------------------
+
+LETTERED = {
+    "00632R.TW": "元大台灣50反1",
+    "00679B.TWO": "元大美債20年",
+    "00631L.TW": "元大台灣50正2",
+}
+
+
+@pytest.fixture(scope="module")
+def full_index() -> NameIndex:
+    return NameIndex({**UNIVERSE, **ETFS, **LETTERED})
+
+
+@pytest.mark.parametrize(
+    ("headline", "expected"),
+    [
+        # a company's full name beats the shorter listed name it contains
+        ("台塑石化麥寮廠", ["6505.TW"]),
+        ("中鋼碳素營收", ["1723.TW"]),
+        ("中鋼結構得標", ["2013.TW"]),
+        ("裕隆日產新車熱賣", ["2227.TW"]),
+        ("長榮海運漲停", ["2603.TW"]),
+        ("長榮航空 開航", ["2618.TW"]),
+        ("長榮鋼鐵 擴廠", ["2211.TW"]),
+        # the short forms themselves still work
+        ("台塑集團董事長出席活動", ["1301.TW"]),
+        ("中鋼盤價調升", ["2002.TW"]),
+        ("裕隆 股價", ["2201.TW"]),
+        # curated distinctive names that were not listed names and matched nothing
+        ("光寶擴產", ["2301.TW"]),
+        ("台達宣布擴產", ["2308.TW"]),
+        ("台達化 營收", ["1309.TW"]),
+        # innovation-board names carry a -創 tag in the listing
+        ("華德動能營收", ["2237.TW"]),
+    ],
+)
+def test_longest_name_or_alias_wins(full_index, headline, expected) -> None:
+    assert full_index.match(headline) == expected
+
+
+@pytest.mark.parametrize(
+    "headline",
+    ["第2330期", "2330期開獎", "第2317屆", "2454號", "2330次", "大樂透第2330期 頭獎"],
+)
+def test_ordinal_neighbours_rule_out_a_bare_code(full_index, headline) -> None:
+    assert full_index.match(headline) == []
+
+
+def test_lettered_etf_codes_and_names_with_digits(full_index) -> None:
+    assert full_index.match("00632R 成交爆量") == ["00632R.TW"]
+    assert full_index.match("00679B配息") == ["00679B.TWO"]
+    assert full_index.match("00631L大漲") == ["00631L.TW"]
+    assert full_index.match("元大台灣50 受益人創高") == ["0050.TW"]
+    assert full_index.match("元大台灣50反1 成交") == ["00632R.TW"]  # the longer name wins
+    assert full_index.match("元大台灣500 指數") == []  # not the 50 ETF
+    assert full_index.match("2330ADR 夜盤") == ["2330.TW"]  # a letter word is not a code suffix
+
+
+def test_a_lettered_code_outside_the_index_falls_back_to_the_digits(full_index) -> None:
+    assert full_index.match("2330R 測試") == ["2330.TW"]

@@ -12,7 +12,7 @@ from quant_signal.application.news_media import (
     aggregate_day,
 )
 from quant_signal.application.news_media_queries import MediaService
-from quant_signal.domain.media import MAX_SYMBOLS_PER_HEADLINE, MediaRawRow
+from quant_signal.domain.media import MAX_SYMBOLS_PER_HEADLINE, FeedNewsItem, MediaRawRow
 from quant_signal.domain.models import Instrument, NewsItem
 
 CNA = "https://feeds.feedburner.com/rsscna/finance"
@@ -371,7 +371,7 @@ async def test_a_label_written_later_is_a_new_revision_visible_only_after_it() -
     transport = three_feeds({CNA: rss([("台積電法說會創高", "https://cna.test/1", day)])})
     await make_service(repo, transport, None).run_cycle(datetime(2026, 11, 27, 8, tzinfo=UTC))
     await make_service(repo, Transport({}), llm).run_cycle(datetime(2026, 11, 29, 4, tzinfo=UTC))
-    media = MediaService(repo)
+    media = MediaService(repo, now=datetime(2026, 11, 29, 5, tzinfo=UTC))
     friday = await media.stock("2330.TW", as_of=date(2026, 11, 27), days=7)
     assert (friday.today.bullish, friday.today.unclassified) == (0, 1)
     sunday = await media.stock("2330.TW", as_of=date(2026, 11, 29), days=7)
@@ -442,8 +442,20 @@ async def test_retention_deletes_raw_headlines_but_keeps_the_aggregates() -> Non
             )
         ]  # type: ignore[list-item]
     )
+    old_feed_row = FeedNewsItem(
+        symbol="2330.TW",
+        headline="台積電很久以前的快訊",
+        headline_hash="old",
+        url="https://cna.test/old",
+        source="rss:cna.com.tw",
+        published_at=ancient,
+        available_at=ancient,
+    )
+    await repo.upsert_feed_news([old_feed_row])
     report = await service.run_cycle(NOW)
-    assert report.purged == 1 and (await repo.list_news_items("2330.TW")) == []
+    # only the new whole-feed table has a retention; the pre-existing per-company news_items
+    # (read by news history and backtests) is never purged
+    assert report.purged == 1 and len(await repo.list_news_items("2330.TW")) == 1
     assert len(repo._nm_feed()) == 1
     assert any(r.day == ancient.date() for r in repo._nm_daily().values())
     assert (await service.run_cycle(NOW + timedelta(hours=1))).purged == 0  # once a day

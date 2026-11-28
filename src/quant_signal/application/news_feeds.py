@@ -24,6 +24,13 @@ TAIPEI = ZoneInfo("Asia/Taipei")
 # sharing this process needs the event loop and the upstream is busiest.
 BLACKOUTS = ((time(8, 55), time(9, 10)), (time(13, 20), time(13, 40)))
 SEARCH_STATE_URL = "search:google_news_rss"
+# Column widths of ``news_feed_state.etag`` / ``last_modified``: a longer validator is dropped
+# (the next poll is simply unconditional) instead of failing the state write.
+ETAG_MAX = 200
+LAST_MODIFIED_MAX = 64
+# A feed that keeps failing is retried after 1, 2, 4 ... poll intervals, never less often
+# than once a day.
+MAX_RETRY_DELAY = timedelta(days=1)
 # Human-readable publisher names for the default feeds, keyed by publisher host.
 PUBLISHER_NAMES = {
     "cna.com.tw": "中央社",
@@ -116,10 +123,35 @@ def plan_polls(
                 continue
             if state.last_attempt_at is not None and now - state.last_attempt_at < interval:
                 continue
+            if state.retry_after is not None and state.retry_after > now:
+                continue
         if len(due) >= budget:
             break
         due.append(spec)
     return due
+
+
+def _validator(value: str | None, limit: int) -> str | None:
+    return value if value is not None and len(value) <= limit else None
+
+
+def charge_attempt(state: FeedState | None, spec: FeedSpec, now: datetime) -> FeedState:
+    """The state *before* a request: the request is counted against today's budget and the
+    attempt time is set, so it is saved before the network is touched and a failure after it
+    (even failing to save the outcome) can never turn into a poll every minute."""
+    today = now.astimezone(TAIPEI).date()
+    prior = state or FeedState(url=spec.url, source=spec.source)
+    count = prior.requests_count + 1 if prior.requests_day == today else 1
+    return prior.model_copy(
+        update={
+            "source": spec.source,
+            "last_attempt_at": now.astimezone(UTC),
+            "requests_day": today,
+            "requests_count": count,
+            "etag": _validator(prior.etag, ETAG_MAX),
+            "last_modified": _validator(prior.last_modified, LAST_MODIFIED_MAX),
+        }
+    )
 
 
 def after_attempt(
@@ -133,26 +165,42 @@ def after_attempt(
     etag: str | None,
     last_modified: str | None,
     backoff: timedelta,
+    interval: timedelta = timedelta(minutes=30),
+    charged: bool = False,
 ) -> FeedState:
-    """The state after one request: counts it against today's budget, remembers validators
-    on success and sets ``blocked_until`` on a refusal."""
-    today = now.astimezone(TAIPEI).date()
+    """The state after one request: counts it against today's budget (unless
+    ``charge_attempt`` already did), remembers validators on success (dropping any too long
+    to store) and backs off on failure: a refusal for ``backoff``, any other failure for one
+    poll ``interval``, both doubling with every consecutive failure up to a day."""
     prior = state or FeedState(url=spec.url, source=spec.source)
-    count = prior.requests_count + 1 if prior.requests_day == today else 1
+    if not charged:
+        prior = charge_attempt(prior, spec, now)
     ok = status in ("ok", "not_modified")
+    streak = 0 if ok else prior.error_streak + 1
+    retry_after: datetime | None = None
+    blocked_until: datetime | None = None
+    if status == "blocked":
+        delay = min(backoff * 2 ** (streak - 1), max(backoff, MAX_RETRY_DELAY))
+        blocked_until = retry_after = now + delay
+    elif not ok:
+        retry_after = now + min(interval * 2 ** (streak - 1), MAX_RETRY_DELAY)
+    stamp = now.astimezone(UTC)
     return prior.model_copy(
         update={
             "source": spec.source,
-            "last_attempt_at": now.astimezone(UTC),
-            "last_ok_at": now.astimezone(UTC) if ok else prior.last_ok_at,
+            "last_attempt_at": stamp,
+            "last_ok_at": stamp if ok else prior.last_ok_at,
+            "first_ok_at": prior.first_ok_at or (stamp if ok else None),
             "last_status": status,
             "last_http": http,
             "last_items": items if ok else prior.last_items,
-            "blocked_until": (now + backoff) if status == "blocked" else None,
-            "etag": etag if ok else prior.etag,
-            "last_modified": last_modified if ok else prior.last_modified,
-            "requests_day": today,
-            "requests_count": count,
+            "blocked_until": blocked_until,
+            "error_streak": streak,
+            "retry_after": retry_after,
+            "etag": _validator(etag, ETAG_MAX) if ok else prior.etag,
+            "last_modified": _validator(last_modified, LAST_MODIFIED_MAX)
+            if ok
+            else prior.last_modified,
         }
     )
 

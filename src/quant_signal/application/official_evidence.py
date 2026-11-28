@@ -273,8 +273,10 @@ async def _media_block(
 ) -> dict[str, Any] | None:
     """How much and in what tone the news wrote about the stock (numbers only, no text).
 
-    Counts of distinct headlines and publishers today and over 7 days, the z-score against the
-    stock's own trailing 20 trading days (``unknown`` until 5 baseline days exist), and the
+    Counts of distinct headlines and publishers in the current 24-hour window (the trailing 24
+    hours when ``as_of`` is today, else the calendar day; ``window_hours``) and over 7 days, the
+    z-score against the stock's own covered days of the same kind (``unknown`` until 5 baseline
+    days exist), and the
     balance of classified headlines (absent under 5). ``None`` when no tracked source has ever
     mentioned the stock: that is unknown coverage, never a quiet zero.
     """
@@ -287,6 +289,7 @@ async def _media_block(
         {
             "date": as_of.isoformat(),
             "data_through": media.data_through.date().isoformat() if media.data_through else None,
+            "window_hours": media.today.window_hours,
             "today_headlines": media.today.count,
             "today_sources": media.today.sources,
             "window_days": media.window.days,
@@ -296,6 +299,7 @@ async def _media_block(
             "attention_z": media.attention.z,
             "baseline_mean_per_day": media.attention.baseline_mean,
             "baseline_days": media.attention.baseline_days,
+            "baseline_kind": media.attention.baseline_kind,
             "tone_balance": media.tone.balance,
             "tone_label": media.tone.label,
             "tone_sample": media.tone.sample,
@@ -330,11 +334,13 @@ async def _crowd_block(
         {
             "date": crowd.data_through.astimezone(TAIPEI).date().isoformat(),
             "data_time": crowd.data_through.isoformat(timespec="minutes"),
+            "window_hours": crowd.today.window_hours,
             "posts_today": crowd.today.posts,
             "posts_7d": crowd.window.posts,
             "attention_z": crowd.attention.z,
             "attention_level": crowd.attention.level,
             "baseline_days": crowd.attention.baseline_days,
+            "baseline_kind": crowd.attention.baseline_kind,
             "sudden": crowd.attention.sudden,
             "push_ratio": crowd.mood.push_ratio,
             "mood_sample": crowd.mood.sample,

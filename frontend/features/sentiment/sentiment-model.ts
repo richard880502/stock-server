@@ -2,7 +2,7 @@
  * Pure helpers behind 輿論: wording, share bars, history series, divergence read-out.
  * Sentiment is attention and tone, never a signal: nothing here picks a price colour or advice.
  */
-import type { Attention, StockCrowd, StockMedia } from "@/lib/api/sentiment";
+import type { Attention, StockCrowd, StockMedia, WindowInfo } from "@/lib/api/sentiment";
 import { stockHref } from "@/lib/stock-routes";
 
 /** Below this many classified items / votes the ratio and its label are hidden. */
@@ -49,15 +49,46 @@ function trimNumber(value: number): string {
   return value.toFixed(1).replace(/\.0$/, "");
 }
 
+/** The Taipei calendar date (YYYY-MM-DD) of a moment, whatever the viewer's timezone. */
+export function taipeiDate(moment: Date): string {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" })
+      .formatToParts(moment)
+      .map((part) => [part.type, part.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+export type WindowLabel = "近 24 小時" | "當日";
+
 /**
- * 「為平常的 N 倍」 from today's count ÷ the baseline mean when the mean is positive;
- * otherwise the z score alone; null when neither is usable. Never "∞" or "NaN".
+ * How to name a layer's `today` block: 「近 24 小時」 when the server says the window is 24 hours
+ * long and the as-of date is today in Taipei (the window then ends now, so at 01:00 or on a
+ * Sunday it still holds a day's worth); 「當日」 for a past date or an older API.
  */
-export function attentionLine(todayCount: number | null | undefined, attention: Attention | null | undefined): string | null {
+export function windowLabel(block: WindowInfo | null | undefined, asOf: string | null | undefined, now: Date | null): WindowLabel {
+  if (block?.window_hours == null || !asOf || !now) return "當日";
+  return asOf === taipeiDate(now) ? "近 24 小時" : "當日";
+}
+
+/** A home-card list title with its window, e.g. 「媒體報導最多（近 24 小時）」; bare while loading. */
+export function heatTitle(base: string, data: (WindowInfo & { as_of?: string | null }) | null, now: Date | null): string {
+  return data ? `${base}（${windowLabel(data, data.as_of, now)}）` : base;
+}
+
+/**
+ * 「為平常的 N 倍」 from the window's count ÷ the baseline mean when the mean is positive;
+ * otherwise the z score alone; null when neither is usable. Never "∞" or "NaN". A count of 0
+ * (a quiet stock: nothing in the whole window) says so in words, since "0 倍" reads as a collapse.
+ */
+export function attentionLine(
+  todayCount: number | null | undefined,
+  attention: Attention | null | undefined,
+  label: WindowLabel = "當日",
+): string | null {
   const mean = num(attention?.baseline_mean);
   const today = num(todayCount);
-  // Nothing yet today (early in the day, a weekend): "0 倍" would read as a collapse.
-  if (today === 0) return mean !== null && mean > 0 ? `今日尚無；平常每日約 ${trimNumber(mean)}` : "今日尚無";
+  if (today === 0) return mean !== null && mean > 0 ? `${label}尚無；平常每日約 ${trimNumber(mean)}` : `${label}尚無`;
   if (mean !== null && mean > 0 && today !== null && today > 0) return `為平常的 ${trimNumber(today / mean)} 倍`;
   const z = num(attention?.z);
   return z === null ? null : `z 值 ${trimNumber(z)}`;

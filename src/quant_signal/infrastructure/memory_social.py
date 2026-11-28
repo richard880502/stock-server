@@ -104,6 +104,7 @@ class MemorySocialMixin:
                     category=post.category,
                     is_reply=post.is_reply,
                     symbols=sorted(post.symbols),
+                    posted_at=post.posted_at,
                     net_pushes=figures.net_pushes,
                     pushes=figures.pushes,
                     boos=figures.boos,
@@ -135,6 +136,16 @@ class MemorySocialMixin:
             if (until is None or run.finished_at <= until) and (run.ok or not ok_only)
         ]
         return max(runs, key=lambda run: run.finished_at, default=None)
+
+    async def social_first_ok_run(self, before: datetime | None = None) -> datetime | None:
+        return min(
+            (
+                run.finished_at
+                for run in self._social()["runs"]
+                if run.ok and (before is None or run.finished_at <= before)
+            ),
+            default=None,
+        )
 
     async def social_blocked_until(self) -> datetime | None:
         return self._social()["blocked_until"]
