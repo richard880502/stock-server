@@ -183,6 +183,20 @@ describe("home heat card", () => {
     expect(out).toContain("推 80%");
     expect(out).toContain("不是買賣訊號");
   });
+  it("no baseline yet: no chip per row, one note under the card", () => {
+    const fresh: MarketMedia = {
+      most_covered: [
+        { symbol: "2330.TW", name: "台積電", count: 48, z: null, level: "unknown", label: "偏多", sample: 60 },
+        { symbol: "2409.TW", name: "友達", count: 10, z: null, level: "unknown", label: "偏多", sample: 35 },
+      ],
+    };
+    const out = html(<HeatCardView media={ready(fresh)} crowd={ready(c)} now={now} />);
+    expect(out).not.toContain("資料不足");
+    expect(out).toContain("需累積 5 個完整日");
+    const later = html(<HeatCardView media={ready(m)} crowd={ready(c)} now={now} />);
+    expect(later).toContain("明顯升溫");
+    expect(later).not.toContain("需累積 5 個完整日");
+  });
   it("one layer unavailable shows the other; both omit the card", () => {
     const only = html(<HeatCardView media={unavailable()} crowd={ready(c)} now={now} />);
     expect(only).toContain("股板討論最多");

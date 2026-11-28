@@ -17,10 +17,19 @@ import {
   heatTitle,
   visibleLabel,
   type LayerView,
+  type Level,
 } from "./sentiment-model";
 import { bothUnavailable, useMarketSentiment, type Layer } from "./use-sentiment";
 
 const ROWS = 5;
+
+const rowLevel = (row: MarketMediaRow): Level => (row.level != null ? normalizeLevel(row.level) : levelFromZ(row.z));
+
+/** True when the list has rows and none can be compared with its own usual level yet. */
+export function baselinePending(rows: MarketMediaRow[] | null | undefined): boolean {
+  const shown = (rows ?? []).slice(0, ROWS);
+  return shown.length > 0 && shown.every((row) => rowLevel(row) === "unknown");
+}
 
 export function MediaRows({ rows }: { rows: MarketMediaRow[] }) {
   if (rows.length === 0) return <p className="note">目前沒有收錄到新聞。</p>;
@@ -28,6 +37,7 @@ export function MediaRows({ rows }: { rows: MarketMediaRow[] }) {
     <ol className="heat-rows">
       {rows.slice(0, ROWS).map((row) => {
         const tone = visibleLabel(row.label, row.sample);
+        const level = rowLevel(row);
         return (
           <li key={row.symbol}>
             <Link href={sentimentHref(row.symbol)}>
@@ -35,7 +45,8 @@ export function MediaRows({ rows }: { rows: MarketMediaRow[] }) {
                 {row.name || row.symbol} <span className="mono heat-num">{row.symbol.replace(/\.TWO?$/i, "")}</span>
               </span>
               <span className="heat-num">{row.count != null ? `${row.count} 則` : "—"}</span>
-              <LevelChip level={row.level != null ? normalizeLevel(row.level) : levelFromZ(row.z)} />
+              {/* No baseline yet (the first days after launch): one footer note, not a chip per row. */}
+              {level !== "unknown" && <LevelChip level={level} />}
               {tone && <span className="heat-tone">語氣{tone}</span>}
             </Link>
           </li>
@@ -104,6 +115,7 @@ export function HeatCardView({ media, crowd, now }: { media: Layer<MarketMedia>;
   ].filter((value): value is string => Boolean(value));
   const latest = times.sort().at(-1);
   const through = dataThroughLabel(latest, now);
+  const pending = media.view.phase === "ready" && baselinePending(media.view.data.most_covered);
   return (
     <Card title="輿論熱度" sub={`媒體報導與股板討論的關注度；${DISCLAIMER}`} className="today-card today-heat">
       <div className={`heat-grid${single ? " single" : ""}`}>
@@ -122,6 +134,7 @@ export function HeatCardView({ media, crowd, now }: { media: Layer<MarketMedia>;
       </div>
       <p className="today-meta">
         {through ? `${through}。` : ""}語氣與推噓比例在樣本不足 {MIN_SAMPLE} 則時不顯示。
+        {pending ? "「與平常相比」需累積 5 個完整日的資料後才顯示。" : ""}
       </p>
     </Card>
   );

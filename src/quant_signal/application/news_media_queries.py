@@ -340,11 +340,11 @@ class MediaService:
             (e for e in entries if e.count > 0), key=lambda e: (-e.count, -e.sources, e.symbol)
         )[:limit]
         bullish = sorted(
-            (e for e in entries if e.balance is not None and e.balance > 0),
+            (e for e in entries if e.label == "偏多"),
             key=lambda e: (-(e.balance or 0), -e.sample, e.symbol),
         )[:limit]
         bearish = sorted(
-            (e for e in entries if e.balance is not None and e.balance < 0),
+            (e for e in entries if e.label == "偏空"),
             key=lambda e: ((e.balance or 0), -e.sample, e.symbol),
         )[:limit]
         wanted = {e.symbol for e in (*covered, *bullish, *bearish)}

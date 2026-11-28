@@ -387,7 +387,6 @@ class MediaIngestService:
                 labels.setdefault(digest, (label, score))
         rows: list[FeedNewsItem] = []
         keys: set[tuple[str, str, str]] = set()
-        matched_symbols: set[str] = set()
         for digest, title, headline, symbols in prepared:
             for symbol in symbols:
                 if (symbol, headline.source, digest) in held:
@@ -411,9 +410,9 @@ class MediaIngestService:
                         classified_at=now if verdict else None,
                     )
                 )
-                matched_symbols.add(symbol)
         report.matched = len({digest for digest, *_ in prepared})
-        report.symbols = len(matched_symbols)
+        # Every symbol named this cycle, already stored or not (the log line reads as coverage).
+        report.symbols = len({symbol for *_, symbols in prepared for symbol in symbols})
         if not rows:
             return
         async with self._repo() as repo:

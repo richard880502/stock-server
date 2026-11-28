@@ -184,6 +184,24 @@ async def test_headlines_are_newest_first_capped_at_eight_and_one_per_story() ->
     assert earlier.headlines == [] and earlier.coverage == "none"
 
 
+async def test_a_neutral_tone_never_enters_the_bullish_or_bearish_list() -> None:
+    repo = await seeded_media()
+    # balances of -0.1 and +0.1: both are labelled 中性, so neither list may carry them
+    await repo.append_news_daily(
+        [
+            daily("2882.TW", AS_OF, 10, bull=2, bear=3, neu=5),
+            daily("2891.TW", AS_OF, 10, bull=3, bear=2, neu=5),
+        ]
+    )
+    market = await MediaService(repo).market(as_of=AS_OF, limit=10)
+    tones = {r.symbol: r.label for r in market.most_covered}
+    assert tones["2882.TW"] == "中性" and tones["2891.TW"] == "中性"
+    listed = {r.symbol for r in (*market.most_bullish, *market.most_bearish)}
+    assert not {"2882.TW", "2891.TW"} & listed
+    assert all(r.label == "偏多" for r in market.most_bullish)
+    assert all(r.label == "偏空" for r in market.most_bearish)
+
+
 async def test_market_media_rankings_and_tone_lists_need_five_classified() -> None:
     repo = await seeded_media()
     await repo.append_news_daily(
