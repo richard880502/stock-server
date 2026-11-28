@@ -43,7 +43,11 @@ from quant_signal.domain.paper import (
     PaperOrderRecord,
     SnapshotRecord,
 )
-from quant_signal.domain.tw_trading import BOARD_LOT, price_limit_pct_for
+from quant_signal.domain.tw_trading import (
+    DEFAULT_COSTS,
+    DEFAULT_ODD_LOT_MIN_COMMISSION,
+    price_limit_pct_for,
+)
 from quant_signal.infrastructure.db.prices import MinuteBar
 from quant_signal.quant.paper_calendar import (
     is_trading_day,
@@ -57,7 +61,6 @@ from quant_signal.quant.paper_matching import (
     Observation,
     OrderSpec,
     compute_fill,
-    day_trade_shares,
     limits_for_symbol,
     match_order,
     resolve_reference,
@@ -135,8 +138,10 @@ class PaperJobs:
         slippage_ticks: int = 1,
         demand: DemandPort | None = None,
         demand_max: int = PAPER_DEMAND_MAX,
+        odd_min_commission: int = DEFAULT_ODD_LOT_MIN_COMMISSION,
     ) -> None:
         self.slippage_ticks = slippage_ticks
+        self.odd_min_commission = odd_min_commission
         self.demand = demand
         self.demand_max = demand_max
         self._last_bar_minute: datetime | None = None
@@ -457,7 +462,7 @@ class PaperJobs:
         now: datetime,
         stats: TickStats,
     ) -> bool:
-        shares = order.lots * BOARD_LOT
+        shares = order.shares
         day = order.session_date
         dt_qty = 0
         if order.side == "sell":
@@ -468,12 +473,9 @@ class PaperJobs:
                 ):
                     stats.rejected += 1
                 return False
-            if account.allow_day_trade:
-                dt_qty = day_trade_shares(
-                    shares,
-                    bought_today=book.bought_on(order.symbol, day),
-                    sold_today=book.sold_on(order.symbol, day),
-                )
+            if order.unit == "lot":  # odd lots are never 當沖
+                can_sell = book.sellable(order.symbol, day, allow_day_trade=account.allow_day_trade)
+                dt_qty = can_sell.day_trade_qty(shares)
         amounts = compute_fill(
             order.side,
             shares,
@@ -482,6 +484,9 @@ class PaperJobs:
             commission_discount=account.commission_discount,
             day_trade_qty=dt_qty,
             trade_date=local(found.time).date(),
+            min_commission=(
+                self.odd_min_commission if order.unit == "odd" else DEFAULT_COSTS.min_commission
+            ),
         )
         fill = PaperFillRecord(
             order_id=order.id,
@@ -498,6 +503,7 @@ class PaperJobs:
             filled_at=found.time,
             price_source=found.source,
             price_time=found.time,
+            unit=order.unit,
         )
         ledger = ledger_entries(fill, now)
         try:

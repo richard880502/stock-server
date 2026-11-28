@@ -432,3 +432,42 @@
     min-height: 0;
   }
 }
+
+/* ---- 國際盤勢: its own full-width row under the market cards ------------- */
+
+.today-intl {
+  min-height: 11rem;
+}
+
+/* Two columns of rows on tablets, three on desktop; one on phones. */
+.today-intl .today-headlines {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3) var(--space-5);
+}
+
+@media (min-width: 640px) {
+  .today-intl .today-headlines {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1100px) {
+  .today-intl .today-headlines {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.today-headline.is-stale .today-headline-note {
+  color: var(--warn);
+}
+
+.today-thin {
+  margin-left: var(--space-2);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}

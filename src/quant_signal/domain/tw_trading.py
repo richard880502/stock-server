@@ -20,6 +20,10 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Literal
 
 BOARD_LOT = 1_000
+# 盤中零股: 1..999 shares per order; brokers commonly charge a NT$1 minimum per fill instead
+# of the board lot's NT$20 (the effective value is the ``paper_odd_lot_min_commission`` setting).
+ODD_LOT_MAX_SHARES = BOARD_LOT - 1
+DEFAULT_ODD_LOT_MIN_COMMISSION = 1
 PRICE_LIMIT_PCT = Decimal("0.10")
 LEVERAGED_ETF_LIMIT_PCT = Decimal("0.20")
 

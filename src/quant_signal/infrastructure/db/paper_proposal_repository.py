@@ -33,6 +33,8 @@ def _pprop_record(row: PaperProposalRow) -> ProposalRecord:
         side=row.side,  # type: ignore[arg-type]
         limit_price=None if row.limit_price is None else Decimal(row.limit_price),
         lots=row.lots,
+        unit=row.unit,  # type: ignore[arg-type]
+        shares=row.shares,
         order_id=row.order_id,
         decided_at=row.decided_at,
         reject_reason=row.reject_reason,

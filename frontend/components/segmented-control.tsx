@@ -2,7 +2,7 @@
 
 import { type KeyboardEvent, useRef } from "react";
 
-export type SegmentOption<T extends string | number> = { value: T; label: string };
+export type SegmentOption<T extends string | number> = { value: T; label: string; disabled?: boolean };
 
 /**
  * Single-choice control rendered as a pill of buttons (ARIA radiogroup with a
@@ -30,10 +30,18 @@ export function SegmentedControl<T extends string | number>({
     const last = options.length - 1;
     const current = selected < 0 ? 0 : selected;
     let next: number | null = null;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") next = current === last ? 0 : current + 1;
-    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = current === 0 ? last : current - 1;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = last;
+    const walk = (from: number, step: 1 | -1) => {
+      let index = from;
+      for (let i = 0; i <= last; i += 1) {
+        index = index + step > last ? 0 : index + step < 0 ? last : index + step;
+        if (!options[index].disabled) return index;
+      }
+      return null;
+    };
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") next = walk(current, 1);
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = walk(current, -1);
+    else if (event.key === "Home") next = options[0].disabled ? walk(0, 1) : 0;
+    else if (event.key === "End") next = options[last].disabled ? walk(last, -1) : last;
     if (next === null) return;
     event.preventDefault();
     onChange(options[next].value);
@@ -56,6 +64,7 @@ export function SegmentedControl<T extends string | number>({
             type="button"
             role="radio"
             aria-checked={checked}
+            disabled={option.disabled}
             tabIndex={checked || (selected < 0 && index === 0) ? 0 : -1}
             onClick={() => onChange(option.value)}
           >

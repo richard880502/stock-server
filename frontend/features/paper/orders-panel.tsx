@@ -21,7 +21,9 @@ import { formatPrice } from "@/lib/format";
 import { stockHref } from "@/lib/stock-routes";
 import {
   formatDateTime,
+  formatHolding,
   formatMoney,
+  formatQuantity,
   formatSessionDate,
   formatSignedMoney,
   SIDE_LABEL,
@@ -84,7 +86,7 @@ export function OrdersTable({
             <th scope="col">時間</th>
             <th scope="col">股票</th>
             <th scope="col">買賣</th>
-            <th scope="col">張數</th>
+            <th scope="col">數量</th>
             <th scope="col">類型／價格</th>
             <th scope="col">有效日</th>
             <th scope="col">{mode === "working" ? "操作" : "狀態"}</th>
@@ -101,9 +103,14 @@ export function OrdersTable({
                     AI
                   </span>
                 )}
+                {order.unit === "odd" && (
+                  <span className="paper-odd-badge" title="盤中零股委託（1–999 股）">
+                    零股
+                  </span>
+                )}
               </th>
               <td><Side side={order.side} /></td>
-              <td className="num">{order.lots}</td>
+              <td className="num">{formatQuantity(order)}</td>
               <td className="num">{priceText(order)}</td>
               <td className="num">{formatSessionDate(order.session_date)}</td>
               <td className="paper-status-cell">
@@ -141,7 +148,7 @@ export function FillsTable({ fills, names }: { fills: Fill[]; names?: ReadonlyMa
             <th scope="col">時間</th>
             <th scope="col">股票</th>
             <th scope="col">買賣</th>
-            <th scope="col">股數</th>
+            <th scope="col">數量</th>
             <th scope="col">成交價</th>
             <th scope="col">金額</th>
             <th scope="col">手續費</th>
@@ -160,7 +167,7 @@ export function FillsTable({ fills, names }: { fills: Fill[]; names?: ReadonlyMa
                 <Side side={fill.side} />
                 {fill.day_trade && <small className="paper-sub">當沖</small>}
               </td>
-              <td className="num">{formatMoney(fill.shares)}</td>
+              <td className="num">{formatHolding(fill.shares)}</td>
               <td className="num">
                 {formatPrice(fill.price)}
                 <small className="paper-sub" title="成交價所依據的報價來源">{SOURCE_LABEL[fill.price_source]}</small>

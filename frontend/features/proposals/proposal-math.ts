@@ -1,5 +1,6 @@
 // Pure helpers for AI proposals (AI 提案): no React, no network.
-import type { AccountSummary, OrderSide } from "@/lib/api/paper";
+import type { AccountSummary, OrderSide, OrderUnit } from "@/lib/api/paper";
+import { formatQuantity } from "@/features/paper/paper-math";
 import type { CheckLevel, Proposal, ProposalCheck, ProposalStatus } from "@/lib/api/proposals";
 import { ApiError } from "@/lib/api/errors";
 import { formatSigned } from "@/lib/format";
@@ -93,7 +94,14 @@ export function parseProposalParam(params: { get(name: string): string | null } 
  * The ticket remembers which proposal it was filled from, to send `proposal_id` with the order.
  * `accountId` is the proposal's own account (absent when an older API does not send it).
  */
-export type ProposalLink = { id: string; symbol: string; side: OrderSide; accountId?: string | null };
+export type ProposalLink = {
+  id: string;
+  symbol: string;
+  side: OrderSide;
+  accountId?: string | null;
+  /** The proposal's unit; absent = board lots. */
+  unit?: OrderUnit;
+};
 
 /**
  * Keep the link only while the ticket still matches the proposal's symbol and side (and, when
@@ -102,10 +110,11 @@ export type ProposalLink = { id: string; symbol: string; side: OrderSide; accoun
  */
 export function keepProposalLink(
   link: ProposalLink | null,
-  ticket: { symbol: string | null; side: OrderSide; accountId?: string | null },
+  ticket: { symbol: string | null; side: OrderSide; accountId?: string | null; unit?: OrderUnit },
 ): ProposalLink | null {
   if (!link || !ticket.symbol) return null;
   if (link.accountId != null && ticket.accountId != null && link.accountId !== ticket.accountId) return null;
+  if ((link.unit ?? "lot") !== (ticket.unit ?? "lot")) return null;
   return norm(ticket.symbol) === norm(link.symbol) && ticket.side === link.side ? link : null;
 }
 
@@ -143,6 +152,8 @@ export function prefillFromProposal(proposal: Proposal): {
   name?: string;
   side: OrderSide;
   lots?: number;
+  unit?: OrderUnit;
+  shares?: number;
   limitPrice?: number;
   proposalId: string;
   proposalAccountId?: string;
@@ -151,11 +162,13 @@ export function prefillFromProposal(proposal: Proposal): {
   if (!order) return null;
   const side = order.side === "buy" || order.side === "sell" ? order.side : null;
   if (!side) return null;
+  const odd = order.unit === "odd" && order.shares != null && order.shares > 0;
   return {
     symbol: proposal.symbol,
     name: proposal.name ?? undefined,
     side,
-    lots: order.lots != null && order.lots > 0 ? order.lots : undefined,
+    ...(odd ? { unit: "odd" as const, shares: order.shares as number } : {}),
+    lots: !odd && order.lots != null && order.lots > 0 ? order.lots : undefined,
     limitPrice: order.limit_price != null && order.limit_price > 0 ? order.limit_price : undefined,
     proposalId: proposal.id,
     ...(proposal.account_id ? { proposalAccountId: proposal.account_id } : {}),
@@ -167,7 +180,7 @@ export function planSummary(proposal: Proposal): string {
   const parts: string[] = [];
   const order = proposal.order;
   if (order?.limit_price != null) parts.push(`限價 ${order.limit_price.toLocaleString("zh-TW")}`);
-  if (order?.lots != null) parts.push(`${order.lots} 張`);
+  if (order?.unit === "odd" ? order.shares != null : order?.lots != null) parts.push(formatQuantity(order));
   if (proposal.stop_loss != null) parts.push(`停損 ${proposal.stop_loss.toLocaleString("zh-TW")}`);
   if (proposal.take_profit != null) parts.push(`停利 ${proposal.take_profit.toLocaleString("zh-TW")}`);
   return parts.length ? parts.join(" · ") : "—";

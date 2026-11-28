@@ -120,6 +120,8 @@ def test_create_returns_the_contract_shape(client) -> None:
         "order_type": "limit",
         "limit_price": 100.0,
         "lots": 1,
+        "unit": "lot",
+        "shares": 1000,
         "est_amount": 100000,
     }
     assert set(body["signal"]) == {"action", "score", "as_of"}

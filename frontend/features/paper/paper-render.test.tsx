@@ -19,17 +19,23 @@ import {
   EQUITY_POINTS,
   EQUITY_POINTS_WITH_DEPOSIT,
   FILL_BUY,
+  FILL_ODD,
   FILL_SELL,
   ORDER_FILLED,
+  ORDER_ODD,
   ORDER_REJECTED,
   ORDER_WORKING,
   ORDERS_DONE,
   POSITION_LOSS_DELAYED,
+  POSITION_MIXED,
+  POSITION_SUB_LOT,
   PREVIEW_NEXT_SESSION,
+  PREVIEW_ODD,
   PREVIEW_OK,
   PREVIEW_REJECTED,
   PREVIEW_SELL,
   RULES,
+  RULES_ODD,
   TRANSFERS,
 } from "./paper-fixtures";
 import { PositionsTable } from "./positions-table";
@@ -217,6 +223,21 @@ describe("rules dialog, forms and chart", () => {
     expect(markup).toContain("6 折");
     expect(markup).toContain("0.1425%");
     expect(markup).toContain("1,000 以上");
+    expect(markup).toContain("每筆最低 20 元");
+  });
+
+  it("shows the board-lot minimum the API sends as min_commission", () => {
+    const sent = html(
+      <RulesDialog open onClose={noop} rules={{ ...RULES, min_commission: 35 }} loading={false} error={null} discount={1} />,
+    );
+    expect(sent).toContain("每筆最低 35 元");
+    const legacy = { ...RULES, min_commission: undefined, commission_min: 25 };
+    const old = html(<RulesDialog open onClose={noop} rules={legacy} loading={false} error={null} discount={1} />);
+    expect(old).toContain("每筆最低 25 元");
+    const odd = html(
+      <RulesDialog open onClose={noop} rules={{ ...RULES_ODD, min_commission: 35 }} loading={false} error={null} discount={1} />,
+    );
+    expect(odd).toContain("整股為 NT$ 35");
   });
 
   it("states the bond-ETF tax rule and the ETF price-limit limitation", () => {
@@ -376,5 +397,70 @@ describe("入金／出金", () => {
     const markup = html(<RulesDialog open onClose={noop} rules={RULES} loading={false} error={null} discount={1} />);
     expect(markup).toContain("入金不算獲利、出金不算虧損");
     expect(markup).toContain("時間加權");
+  });
+});
+
+describe("odd lots (零股)", () => {
+  it("positions: a mixed holding prints 1 張 50 股 and offers 賣零股 50 股; a sub-lot holding sells as 零股", () => {
+    const markup = html(
+      <PositionsTable positions={[POSITION_MIXED, POSITION_SUB_LOT]} loading={false} stale={false} onTrade={noop} oddEnabled />,
+    );
+    expect(markup).toContain("1 張 50 股");
+    expect(markup).toContain("賣零股 50 股");
+    expect(markup).toContain("350 股");
+    expect(markup.match(/賣零股/g)?.length).toBe(1);
+    // the sub-lot row's main 賣出 button is enabled (a 零股 sell prefill)
+    expect(markup).not.toMatch(/paper-sell"[^>]*disabled=""[^>]*aria-label="賣出 鴻海"/);
+  });
+
+  it("positions: shares bought today are not offered for an odd-lot sell and say why", () => {
+    const boughtToday = { ...POSITION_SUB_LOT, available_shares: 0, odd_available_shares: 0 };
+    const mixedToday = { ...POSITION_MIXED, odd_available_shares: 0 };
+    const markup = html(
+      <PositionsTable positions={[mixedToday, boughtToday]} loading={false} stale={false} onTrade={noop} oddEnabled />,
+    );
+    expect(markup).not.toContain("賣零股");
+    expect(markup.match(/今日買進的股數不可用零股賣出/g)?.length).toBe(2);
+    expect(markup).toMatch(/aria-label="賣出 鴻海"[^>]*disabled=""|disabled=""[^>]*aria-label="賣出 鴻海"/);
+    // the board lot itself can still be sold
+    expect(markup).not.toMatch(/aria-label="賣出 聯發科"[^>]*disabled=""|disabled=""[^>]*aria-label="賣出 聯發科"/);
+  });
+
+  it("positions: without announced support a sub-lot holding stays unsellable and no 零股 link shows", () => {
+    const markup = html(<PositionsTable positions={[POSITION_MIXED, POSITION_SUB_LOT]} loading={false} stale={false} onTrade={noop} />);
+    expect(markup).not.toContain("賣零股");
+    expect(markup).toMatch(/aria-label="賣出 鴻海"[^>]*disabled=""|disabled=""[^>]*aria-label="賣出 鴻海"/);
+  });
+
+  it("orders and fills: badge, quantity and estimate use one formatter", () => {
+    const orders = html(<OrdersTable orders={[ORDER_ODD, ORDER_WORKING]} mode="working" />);
+    expect(orders).toContain("350 股");
+    expect(orders).toContain("1 張");
+    expect(orders.match(/paper-odd-badge/g)?.length).toBe(1);
+    expect(orders).toContain("paper-ai-badge");
+    expect(html(<FillsTable fills={[FILL_ODD, FILL_BUY]} />)).toMatch(/350 股[\s\S]*1 張/);
+    expect(html(<EstimateBlock preview={PREVIEW_ODD} stale={false} loading={false} error={null} incomplete={false} />)).toContain("350 股");
+  });
+
+  it("confirm panel states the odd quantity", () => {
+    const markup = html(
+      <ConfirmPanel
+        preview={PREVIEW_ODD}
+        body={{ symbol: "2330.TW", side: "buy", order_type: "limit", limit_price: 1085, unit: "odd", shares: 350 }}
+        accountName="主帳戶"
+        submitting={false}
+        error={null}
+        onBack={noop}
+        onConfirm={noop}
+      />,
+    );
+    expect(markup).toContain("零股 350 股");
+  });
+
+  it("rules dialog has a 零股 section only when the API sends one", () => {
+    const withOdd = html(<RulesDialog open onClose={noop} rules={RULES_ODD} loading={false} error={null} discount={1} />);
+    for (const text of ["盤中零股", "1–999 股", "只能掛限價單", "當日有效", "不可當沖", "最低 NT$ 1", "實際零股行情可能略有不同"])
+      expect(withOdd).toContain(text);
+    expect(html(<RulesDialog open onClose={noop} rules={RULES} loading={false} error={null} discount={1} />)).not.toContain("盤中零股");
   });
 });

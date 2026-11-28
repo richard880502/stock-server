@@ -116,6 +116,17 @@ export const PROPOSAL_SUPERSEDED: Proposal = { ...BASE, id: "p-superseded", stat
 /** Most fields missing, as when the frontend is newer than the API. */
 export const PROPOSAL_SPARSE: Proposal = { id: "p-sparse", symbol: "2317.TW", status: "pending" };
 
+/** A buy that cannot afford one board lot: proposed as an odd-lot order. */
+export const PROPOSAL_ODD: Proposal = {
+  ...BASE,
+  id: "p-odd",
+  order: { side: "buy", order_type: "limit", limit_price: 2175, lots: 0, unit: "odd", shares: 120, est_amount: 261000 },
+  checks: [
+    { code: "odd_lot", level: "info", message: "資金不足一張，改以零股 120 股提案" },
+    { code: "fresh_data", level: "info", message: "使用 2026-11-27 的收盤資料。" },
+  ],
+};
+
 export const ALL_PROPOSALS: Proposal[] = [
   PROPOSAL_BUY,
   PROPOSAL_BLOCKED,
@@ -127,4 +138,5 @@ export const ALL_PROPOSALS: Proposal[] = [
   PROPOSAL_REJECTED,
   PROPOSAL_SUPERSEDED,
   PROPOSAL_SPARSE,
+  PROPOSAL_ODD,
 ];

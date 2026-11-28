@@ -20,6 +20,7 @@ from quant_signal.domain.fundamentals import (
     ValuationDay,
     ValuationMetrics,
 )
+from quant_signal.domain.international import InternationalPoint
 from quant_signal.domain.models import (
     ApiKey,
     BacktestJob,
@@ -335,6 +336,13 @@ class QuantRepository(Protocol):
     async def stock_spot_closes(self, symbol: str, start: date, end: date) -> dict[date, float]: ...
 
     async def foreign_tx_equiv_net_oi_on(self, day: date) -> float | None: ...
+
+    # International linkage data (see ``infrastructure/db/international_repository.py``).
+    async def upsert_international_points(self, rows: list[InternationalPoint]) -> int: ...
+
+    async def international_points(
+        self, as_of: datetime, per_series: int = 21
+    ) -> dict[str, list[InternationalPoint]]: ...
 
     async def latest_quotes(self, symbols: list[str]) -> dict[str, LatestQuote]: ...
 

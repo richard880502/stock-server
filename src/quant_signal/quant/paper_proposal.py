@@ -2,8 +2,9 @@
 
 The model only suggests a direction, a price and a size *hint*. Everything that touches
 money happens here: prices are snapped to legal ticks and the session's price limits,
-quantities are computed in board lots and capped by the position limit, the risk limit
-and the cash the account really has, and every intervention is reported as a ``Check``.
+quantities are computed in board lots (or, when not even one lot fits under the caps, in
+odd-lot shares) and capped by the position limit, the risk limit and the cash the account
+really has, and every intervention is reported as a ``Check``.
 Nothing is ever placed from here; the output is only a proposal the user may accept.
 """
 
@@ -15,6 +16,8 @@ from typing import Literal
 
 from quant_signal.domain.tw_trading import (
     BOARD_LOT,
+    DEFAULT_ODD_LOT_MIN_COMMISSION,
+    ODD_LOT_MAX_SHARES,
     round_to_tick_down,
     round_to_tick_up,
 )
@@ -88,6 +91,10 @@ class AccountState:
     held_shares: int
     sellable_shares: int  # held minus working sells and (without day trading) today's buys
     symbol: str = ""
+    # What an odd-lot sell may use: odd lots are never day-traded, so today's buys stay
+    # locked even when the account allows day trading. None: same as ``sellable_shares``.
+    odd_sellable_shares: int | None = None
+    odd_min_commission: int = DEFAULT_ODD_LOT_MIN_COMMISSION  # per-fill minimum of odd lots
 
 
 @dataclass(frozen=True)
@@ -103,7 +110,9 @@ class Normalized:
     stop_loss: Decimal | None = None
     take_profit: Decimal | None = None
     side: Literal["buy", "sell"] | None = None
-    lots: int | None = None
+    lots: int | None = None  # 0 for an odd-lot order
+    unit: Literal["lot", "odd"] | None = None
+    shares: int | None = None
     est_amount: int | None = None
     checks: list[Check] = field(default_factory=list)
     risk_amount: int | None = None
@@ -113,7 +122,7 @@ class Normalized:
 
     @property
     def has_order(self) -> bool:
-        return self.side is not None and self.lots is not None
+        return self.side is not None and self.shares is not None
 
 
 def _money(value: Decimal | int) -> str:
@@ -225,12 +234,55 @@ def sanity_levels(
     return stop, target
 
 
+@dataclass(frozen=True)
+class Size:
+    """The sized quantity: board ``lots`` (unit "lot") or ``shares`` of an odd-lot order."""
+
+    unit: Literal["lot", "odd"]
+    lots: int
+    shares: int
+
+    @classmethod
+    def board(cls, lots: int) -> Size:
+        return cls("lot", lots, lots * BOARD_LOT)
+
+    @classmethod
+    def odd(cls, shares: int) -> Size:
+        return cls("odd", 0, shares)
+
+    def __bool__(self) -> bool:
+        return self.shares > 0
+
+
+NO_SIZE = Size("lot", 0, 0)
+
+
 def round_trip_risk(
-    shares: int, entry: Decimal, stop: Decimal, *, symbol: str, discount: Decimal
+    shares: int,
+    entry: Decimal,
+    stop: Decimal,
+    *,
+    symbol: str,
+    discount: Decimal,
+    min_commission: int | None = None,
 ) -> int:
     """Loss if the stop is hit: the price drop plus buy and sell costs (whole NT$)."""
-    buy = compute_fill("buy", shares, entry, symbol=symbol, commission_discount=discount)
-    sell = compute_fill("sell", shares, stop, symbol=symbol, commission_discount=discount)
+    buy = compute_fill(
+        "buy",
+        shares,
+        entry,
+        symbol=symbol,
+        commission_discount=discount,
+        min_commission=min_commission,
+    )
+    sell = compute_fill(
+        "sell",
+        shares,
+        stop,
+        symbol=symbol,
+        commission_discount=discount,
+        min_commission=min_commission,
+    )
     return to_money((entry - stop) * shares) + buy.commission + sell.commission + sell.tax
 
 
@@ -242,8 +294,9 @@ def size_buy(
     rules: MarketRules,
     limits: Limits,
     checks: list[Check],
-) -> int:
-    """Lots for a buy, 0 (with a ``blocked`` check) when not even one board lot fits."""
+) -> Size:
+    """Size of a buy: board lots; when not even one lot fits, the most odd-lot shares (at
+    most 999) that fit every cap; ``NO_SIZE`` (with a ``blocked`` check) when not one share."""
     lot_cost = to_money(entry * BOARD_LOT)
     reserve_one = reserve_for_buy(BOARD_LOT, entry, account.commission_discount)
     existing_value = to_money(D(account.held_shares) * rules.position_mark)
@@ -280,6 +333,10 @@ def size_buy(
 
     hard = min(by_position, by_cash, by_risk)
     if hard < 1:
+        odd = _size_odd_buy(entry, stop, account, limits, room, budget)
+        if odd:
+            checks.append(Check("odd_lot", "info", f"資金不足一張，改以零股 {odd.shares:,} 股提案"))
+            return odd
         existing = f"（已持有市值 {_money(existing_value)}）" if existing_value else ""
         position_message = (
             f"資金不足一張：一張約需 {_money(lot_cost)}，"
@@ -312,7 +369,7 @@ def size_buy(
             )
             code = "blocked_risk_cap"
         checks.append(Check(code, "blocked", message))
-        return 0
+        return NO_SIZE
 
     fraction = BUY_HINT_FRACTION.get(hint or "normal", BUY_HINT_FRACTION["normal"])
     wanted = int((D(cap_amount) * fraction / D(lot_cost)).to_integral_value(ROUND_FLOOR))
@@ -333,17 +390,55 @@ def size_buy(
                 f"依建議規模為 {wanted} 張，受{'、'.join(reasons)}限制，調整為 {lots} 張",
             )
         )
-    return lots
+    return Size.board(lots)
 
 
-def size_sell(hint: SizeHint | None, account: AccountState, checks: list[Check]) -> int:
-    """Lots for a sell out of the sellable shares; 0 with a ``blocked`` check when none."""
-    held_lots = account.held_shares // BOARD_LOT
+def _size_odd_buy(
+    entry: Decimal,
+    stop: Decimal | None,
+    account: AccountState,
+    limits: Limits,
+    room: int,
+    budget: int,
+) -> Size:
+    """The largest odd-lot share count (1..999) under the position, cash and risk caps."""
+    odd_min = account.odd_min_commission
+
+    def fits(n: int) -> bool:
+        if to_money(entry * n) > room:
+            return False
+        if reserve_for_buy(n, entry, account.commission_discount, odd_min) > account.available_cash:
+            return False
+        if stop is None:
+            return True
+        risk = round_trip_risk(
+            n,
+            entry,
+            stop,
+            symbol=account.symbol,
+            discount=account.commission_discount,
+            min_commission=odd_min,
+        )
+        return risk <= budget
+
+    shares = _largest(ODD_LOT_MAX_SHARES, fits)
+    return Size.odd(shares) if shares >= 1 else NO_SIZE
+
+
+def size_sell(hint: SizeHint | None, account: AccountState, checks: list[Check]) -> Size:
+    """Size of a sell out of the sellable shares, ``NO_SIZE`` with a ``blocked`` check when
+    nothing is held or sellable.
+
+    Board lots whenever at least one lot is sellable: ``max(floor(held lots x fraction), 1)``
+    capped by the sellable lots. Only when less than one lot is sellable (a sub-lot holding,
+    the odd remainder, or lots tied up) is it an odd-lot sell of
+    ``min(floor(held x fraction) or 1, odd-sellable shares, 999)``.
+    """
     sellable_lots = account.sellable_shares // BOARD_LOT
-    if held_lots < 1:
+    if account.held_shares < 1:
         checks.append(Check("blocked_no_position", "blocked", "未持有此股票，無法賣出"))
-        return 0
-    if sellable_lots < 1:
+        return NO_SIZE
+    if account.sellable_shares < 1:
         checks.append(
             Check(
                 "blocked_not_sellable",
@@ -352,19 +447,46 @@ def size_sell(hint: SizeHint | None, account: AccountState, checks: list[Check])
                 "（已有賣單預留，或當日買進不可賣出）",
             )
         )
-        return 0
+        return NO_SIZE
     fraction = SELL_HINT_FRACTION.get(hint or "normal", SELL_HINT_FRACTION["normal"])
-    wanted = max(int((D(held_lots) * fraction).to_integral_value(ROUND_FLOOR)), 1)
-    lots = min(wanted, sellable_lots)
-    if lots < wanted:
+    if sellable_lots >= 1:  # board lots only: units are never mixed in one proposal
+        held_lots = account.held_shares // BOARD_LOT
+        wanted_lots = max(int((D(held_lots) * fraction).to_integral_value(ROUND_FLOOR)), 1)
+        lots = min(wanted_lots, sellable_lots)
+        if lots < wanted_lots:
+            checks.append(
+                Check(
+                    "lots_capped",
+                    "adjusted",
+                    f"依建議規模為 {wanted_lots} 張，但可賣只有 {sellable_lots} 張，"
+                    f"調整為 {lots} 張",
+                )
+            )
+        return Size.board(lots)
+    odd_sellable = (
+        account.sellable_shares
+        if account.odd_sellable_shares is None
+        else account.odd_sellable_shares
+    )
+    if odd_sellable < 1:
         checks.append(
             Check(
-                "lots_capped",
-                "adjusted",
-                f"依建議規模為 {wanted} 張，但可賣只有 {sellable_lots} 張，調整為 {lots} 張",
+                "blocked_not_sellable",
+                "blocked",
+                f"持有 {account.held_shares:,} 股，但今日買進的股數不可用零股賣出",
             )
         )
-    return lots
+        return NO_SIZE
+    wanted_shares = max(int((D(account.held_shares) * fraction).to_integral_value(ROUND_FLOOR)), 1)
+    shares = min(wanted_shares, odd_sellable, ODD_LOT_MAX_SHARES)
+    checks.append(
+        Check(
+            "odd_lot",
+            "info",
+            f"可賣股數不足一張，改以零股 {shares:,} 股提案",
+        )
+    )
+    return Size.odd(shares)
 
 
 def check_alignment(action: Action, signal_action: str | None, checks: list[Check]) -> bool:
@@ -406,16 +528,17 @@ def normalize(
     out.entry_price = entry
     if side == "buy":
         out.stop_loss, out.take_profit = sanity_levels(plan, entry, rules, out.checks)
-        lots = size_buy(entry, out.stop_loss, plan.size_hint, account, rules, limits, out.checks)
+        size = size_buy(entry, out.stop_loss, plan.size_hint, account, rules, limits, out.checks)
     else:
         if plan.stop_loss is not None or plan.take_profit is not None:
             out.checks.append(Check("levels_dropped", "info", "賣出提案不使用停損／停利價，已忽略"))
-        lots = size_sell(plan.size_hint, account, out.checks)
-    if lots < 1:
+        size = size_sell(plan.size_hint, account, out.checks)
+    if not size:
         return out
-    shares = lots * BOARD_LOT
+    shares = size.shares
     amount = to_money(D(shares) * entry)
-    out.side, out.lots, out.est_amount = side, lots, amount
+    out.side, out.lots, out.est_amount = side, size.lots, amount
+    out.unit, out.shares = size.unit, shares
     if side == "buy":
         existing = to_money(D(account.held_shares) * rules.position_mark)
         out.position_pct = _ratio(existing + amount, account.equity)
@@ -426,6 +549,7 @@ def normalize(
                 out.stop_loss,
                 symbol=account.symbol,
                 discount=account.commission_discount,
+                min_commission=account.odd_min_commission if size.unit == "odd" else None,
             )
             out.risk_pct = _ratio(out.risk_amount, account.equity)
     else:

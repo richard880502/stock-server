@@ -19,7 +19,11 @@ from quant_signal.domain.paper import (
     PaperOrderRecord,
     SnapshotRecord,
 )
-from quant_signal.domain.tw_trading import TWCostConfig, commission
+from quant_signal.domain.tw_trading import (
+    DEFAULT_ODD_LOT_MIN_COMMISSION,
+    TWCostConfig,
+    commission,
+)
 from quant_signal.infrastructure.db.paper_models import (
     PaperAccountRow,
     PaperCorporateActionRow,
@@ -56,6 +60,8 @@ def _order(row: PaperOrderRow) -> PaperOrderRecord:
         order_type=row.order_type,  # type: ignore[arg-type]
         limit_price=None if row.limit_price is None else Decimal(row.limit_price),
         lots=row.lots,
+        shares=row.shares,
+        unit=row.unit,  # type: ignore[arg-type]
         status=row.status,  # type: ignore[arg-type]
         source=row.source,  # type: ignore[arg-type]
         session_date=row.session_date,
@@ -85,6 +91,7 @@ def _fill(row: PaperFillRow) -> PaperFillRecord:
         filled_at=row.filled_at,
         price_source=row.price_source,  # type: ignore[arg-type]
         price_time=row.price_time,
+        unit=row.unit,  # type: ignore[arg-type]
     )
 
 
@@ -197,6 +204,7 @@ class PaperRepositoryMixin:
         name: str | None = None,
         commission_discount: Decimal | None = None,
         allow_day_trade: bool | None = None,
+        odd_min_commission: int = DEFAULT_ODD_LOT_MIN_COMMISSION,
     ) -> Literal["ok", "duplicate", "missing", "insufficient"]:
         row = await self.session.get(
             PaperAccountRow, account_id, with_for_update=True, populate_existing=True
@@ -232,8 +240,12 @@ class PaperRepositoryMixin:
                 )
             ).all()
             config = TWCostConfig(commission_discount=commission_discount)
+            odd_config = TWCostConfig(
+                commission_discount=commission_discount, min_commission=odd_min_commission
+            )
             resized = {
-                o.id: o.reserve_amount + commission(o.reserve_amount, config)
+                o.id: o.reserve_amount
+                + commission(o.reserve_amount, odd_config if o.unit == "odd" else config)
                 for o in orders
                 if o.reserve_amount
             }

@@ -226,8 +226,10 @@ def test_position_value_uses_the_last_price_when_known() -> None:
         r=rules("100", mark="150", limited=False),
         a=account(held=1000),
     )
-    assert result.lots is None
-    assert "blocked_position_cap" in codes(result, "blocked")
+    # 50,000 of room is no board lot, but 500 odd-lot shares at 100
+    assert result.unit == "odd" and result.shares == 500 and result.lots == 0
+    assert "odd_lot" in codes(result, "info")
+    assert not codes(result, "blocked")
 
 
 def test_cash_caps_the_lots_with_the_order_reserve() -> None:
@@ -249,20 +251,20 @@ def test_blocked_for_the_position_cap_explains_itself() -> None:
     result = run(
         plan("buy", entry="2180", stop="2090"),
         r=rules("2180"),
-        a=account(equity=1_000_000, cash=640_000),
+        a=account(equity=10_000, cash=640_000),  # 2,000 of room: not even one share
     )
     assert result.lots is None and result.side is None and not result.has_order
     blocked = [c for c in result.checks if c.level == "blocked"]
     assert [c.code for c in blocked] == ["blocked_position_cap"]
     assert blocked[0].message == (
-        "資金不足一張：一張約需 NT$2,180,000，依單一部位上限 20% 可用 NT$200,000"
+        "資金不足一張：一張約需 NT$2,180,000，依單一部位上限 20% 可用 NT$2,000"
     )
 
 
 def test_blocked_for_cash() -> None:
     result = run(
         plan("buy", entry="100", stop="95"),
-        a=account(equity=5_000_000, cash=50_000),
+        a=account(equity=5_000_000, cash=50),  # not even one share (101 with the NT$1 fee)
     )
     assert codes(result, "blocked") == ["blocked_cash"]
     assert "可用資金不足一張" in result.checks[-1].message
@@ -270,7 +272,8 @@ def test_blocked_for_cash() -> None:
 
 def test_blocked_for_risk() -> None:
     # a 40% stop costs ~NT$40,500 a lot against a NT$20,000 risk budget
-    result = run(plan("buy", entry="100", stop="60"))
+    tiny = Limits(D("0.2"), D("0.000001"))  # a NT$1 risk budget: one share already costs more
+    result = run(plan("buy", entry="100", stop="60"), limits=tiny)
     assert codes(result, "blocked") == ["blocked_risk_cap"]
     assert "風險超過上限" in result.checks[-1].message
 

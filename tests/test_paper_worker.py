@@ -53,7 +53,10 @@ class Harness:
             "quant_signal.infrastructure.db.PostgresQuantRepository", lambda session: object()
         )
         self.settings = SimpleNamespace(
-            quotes_enabled=False, paper_slippage_ticks=1, paper_match_seconds=3.0
+            quotes_enabled=False,
+            paper_slippage_ticks=1,
+            paper_match_seconds=3.0,
+            paper_odd_lot_min_commission=1,
         )
 
 

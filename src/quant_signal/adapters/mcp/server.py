@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -10,8 +10,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from quant_signal.application.auth import ApiKeyService
-from quant_signal.application.data_sync import TpexDataSyncService, TwseDataSyncService
+from quant_signal.application.data_sync import TAIPEI, TpexDataSyncService, TwseDataSyncService
 from quant_signal.application.derivatives_queries import MarketDerivativesService
+from quant_signal.application.international_queries import InternationalService
 from quant_signal.application.llm_analysis import (
     AnalysisContextService,
     DebateAnalysisService,
@@ -395,6 +396,28 @@ async def get_market_derivatives(as_of: str | None = None, days: int = 20) -> di
         result = await MarketDerivativesService(PostgresQuantRepository(session)).get(
             as_of=_resolve_as_of(as_of), days=max(1, min(days, 260))
         )
+        return result.model_dump(mode="json")
+
+
+@mcp.tool()
+async def get_international_linkage(as_of: str | None = None) -> dict[str, Any]:
+    """Overnight context for Taiwan's open, not a forecast: the TAIFEX night session (ends
+    05:00, before the open) of the front-month TX, TSMC, SOX, Nasdaq-100, S&P 500 and Dow
+    futures (close, change vs the day session's settlement; `thin` marks night volume below a
+    threshold, i.e. indicative prices only), the previous US session's Nasdaq-100, S&P 500 and
+    VIX closes (published after the Taiwan open), and the USD/TWD reference rate. Every
+    series has the date it refers to, when it became known (available_at), a short history
+    and a stale flag; the response lists sources that are missing or switched off.
+    Point-in-time as of a date. The SOX index itself and the TSM ADR have no reliable
+    key-less source and are not included."""
+    from quant_signal.adapters.rest.international import disabled_series
+
+    async with session_factory() as session:
+        result = await InternationalService(
+            PostgresQuantRepository(session),
+            disabled=disabled_series(get_settings()),
+            thin_below=get_settings().international_thin_volume,
+        ).get(as_of=date.fromisoformat(as_of) if as_of else datetime.now(TAIPEI).date())
         return result.model_dump(mode="json")
 
 

@@ -714,6 +714,7 @@ class LLMAnalysisContext(BaseModel):
     stock_futures: dict[str, Any] | None = None
     upcoming_events: dict[str, Any] | None = None
     market_derivatives: dict[str, Any] | None = None
+    international: dict[str, Any] | None = None
     screener: dict[str, Any] | None = None
 
 

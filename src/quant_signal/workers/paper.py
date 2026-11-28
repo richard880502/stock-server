@@ -50,7 +50,11 @@ async def run_forever(settings) -> None:
             socket_timeout=3,
         )
         demand = RedisDemand(redis, settings.quotes_max_symbols)
-    jobs = PaperJobs(slippage_ticks=settings.paper_slippage_ticks, demand=demand)
+    jobs = PaperJobs(
+        slippage_ticks=settings.paper_slippage_ticks,
+        demand=demand,
+        odd_min_commission=settings.paper_odd_lot_min_commission,
+    )
     try:
         while True:
             now = datetime.now(UTC)

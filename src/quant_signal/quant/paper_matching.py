@@ -90,8 +90,16 @@ def to_price(value: Decimal | float | int | str) -> Decimal:
     return D(str(value)).quantize(D("0.01"), rounding=ROUND_HALF_UP)
 
 
-def cost_config(commission_discount: Decimal | float) -> TWCostConfig:
-    return TWCostConfig(commission_discount=D(str(commission_discount)))
+def cost_config(
+    commission_discount: Decimal | float, min_commission: int | None = None
+) -> TWCostConfig:
+    """Costs at the account's discount; ``min_commission`` overrides the board-lot NT$20
+    (odd-lot fills pass their own minimum)."""
+    if min_commission is None:
+        return TWCostConfig(commission_discount=D(str(commission_discount)))
+    return TWCostConfig(
+        commission_discount=D(str(commission_discount)), min_commission=min_commission
+    )
 
 
 def symbol_is_etf(symbol: str) -> bool:
@@ -180,10 +188,15 @@ def limit_price_problem(
     return None
 
 
-def reserve_for_buy(shares: int, price_cap: Decimal, commission_discount: Decimal | float) -> int:
+def reserve_for_buy(
+    shares: int,
+    price_cap: Decimal,
+    commission_discount: Decimal | float,
+    min_commission: int | None = None,
+) -> int:
     """Cash set aside for a buy: shares x cap price plus the brokerage fee on that amount."""
     amount = to_money(D(shares) * price_cap)
-    return amount + commission(amount, cost_config(commission_discount))
+    return amount + commission(amount, cost_config(commission_discount, min_commission))
 
 
 def estimate_price(
@@ -345,13 +358,15 @@ def compute_fill(
     commission_discount: Decimal | float = 1,
     day_trade_qty: int = 0,
     trade_date: date | None = None,
+    min_commission: int | None = None,
 ) -> FillAmounts:
     """Amount, commission and tax of one fill (whole NT$).
 
     ``day_trade_qty`` of the sold shares are taxed at the day-trade rate (stocks only;
     ETFs keep their own rate inside ``transaction_tax``), the rest at the normal rate.
+    ``min_commission`` replaces the board-lot per-fill minimum (odd-lot fills; None keeps it).
     """
-    config = cost_config(commission_discount)
+    config = cost_config(commission_discount, min_commission)
     amount = to_money(D(shares) * price)
     fee = commission(amount, config)
     if side == "buy":
@@ -359,9 +374,7 @@ def compute_fill(
     qty = min(max(day_trade_qty, 0), shares)
     etf = is_etf(symbol)
     if qty == 0:
-        tax = transaction_tax(
-            amount, symbol=symbol, etf=etf, trade_date=trade_date, config=config
-        )
+        tax = transaction_tax(amount, symbol=symbol, etf=etf, trade_date=trade_date, config=config)
     elif qty == shares:
         tax = transaction_tax(
             amount, symbol=symbol, etf=etf, day_trade=True, trade_date=trade_date, config=config

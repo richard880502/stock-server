@@ -7,8 +7,11 @@ import {
   DETAIL_MAIN,
   EQUITY_POINTS,
   POSITION_LOSS_DELAYED,
+  POSITION_MIXED,
+  POSITION_SUB_LOT,
   POSITION_WIN,
   RULES,
+  RULES_ODD,
 } from "./paper-fixtures";
 import {
   DEFAULT_TICK_BANDS,
@@ -16,11 +19,21 @@ import {
   buildOrderBody,
   discountLabel,
   estimateCommission,
+  formatHolding,
+  formatQuantity,
   formatSignedMoney,
   formatSignedPercent,
   isOnTickGrid,
   maxBuyLots,
+  maxBuyShares,
   maxSellLots,
+  maxSellShares,
+  oddAvailableShares,
+  oddSellBlockedReason,
+  boardMinCommission,
+  oddLotEnabled,
+  parseShares,
+  sellableOddShares,
   parseDeepLink,
   parseLots,
   parsePrice,
@@ -406,5 +419,129 @@ describe("formatting", () => {
     expect(discountLabel(0.28)).toBe("2.8 折");
     expect(wanLabel(500_000)).toBe("50 萬");
     expect(wanLabel(10_000_000)).toBe("1,000 萬");
+  });
+});
+
+describe("odd lots (零股)", () => {
+  const base = { symbol: "2330.TW", side: "buy" as const, orderType: "limit" as const, priceText: "1085", lotsText: "2" };
+
+  it("keeps the lot body byte-compatible with an older API", () => {
+    expect(buildOrderBody(base)).toEqual({ symbol: "2330.TW", side: "buy", order_type: "limit", limit_price: 1085, lots: 2 });
+    const lot = buildOrderBody({ ...base, unit: "lot", sharesText: "50" });
+    expect(Object.keys(lot ?? {}).sort()).toEqual(["limit_price", "lots", "order_type", "side", "symbol"]);
+    const market = buildOrderBody({ ...base, orderType: "market", unit: "lot" });
+    expect(market).toEqual({ symbol: "2330.TW", side: "buy", order_type: "market", lots: 2 });
+  });
+
+  it("builds an odd body with shares, limit only and no lots", () => {
+    const body = buildOrderBody({ ...base, unit: "odd", sharesText: "350" });
+    expect(body).toEqual({ symbol: "2330.TW", side: "buy", order_type: "limit", limit_price: 1085, unit: "odd", shares: 350 });
+    expect(body && "lots" in body).toBe(false);
+    expect(buildOrderBody({ ...base, unit: "odd", sharesText: "0" })).toBeNull();
+    expect(buildOrderBody({ ...base, unit: "odd", sharesText: "1000" })).toBeNull();
+    expect(buildOrderBody({ ...base, unit: "odd", sharesText: "" })).toBeNull();
+    expect(buildOrderBody({ ...base, unit: "odd", sharesText: "10", orderType: "market" })).toBeNull();
+    expect(buildOrderBody({ ...base, unit: "odd", sharesText: "10", priceText: "" })).toBeNull();
+  });
+
+  it("announces support only through rules.odd_lot", () => {
+    expect(oddLotEnabled(RULES)).toBe(false);
+    expect(oddLotEnabled(null)).toBe(false);
+    expect(oddLotEnabled(RULES_ODD)).toBe(true);
+    expect(oddLotEnabled({ ...RULES_ODD, odd_lot: { enabled: false } })).toBe(false);
+  });
+
+  it("parses shares 1-999", () => {
+    expect(parseShares("1")).toBe(1);
+    expect(parseShares("999")).toBe(999);
+    expect(parseShares("1000")).toBeNull();
+    expect(parseShares("0")).toBeNull();
+    expect(parseShares("1.5")).toBeNull();
+  });
+
+  it("max buyable shares: cash, NT$1 minimum commission, 999 cap", () => {
+    // price 100: 100 shares cost 10,000 + ceil(14.25) = 10,015 > 10,000 -> 99 shares (9,900 + 15 = 9,915)
+    expect(maxBuyShares({ availableCash: 10_000, price: 100, rules: RULES_ODD })).toBe(99);
+    // tiny amounts pay only the NT$1 minimum: 5 x 10 = 50 + 1
+    expect(maxBuyShares({ availableCash: 51, price: 10, rules: RULES_ODD })).toBe(5);
+    expect(maxBuyShares({ availableCash: 50, price: 10, rules: RULES_ODD })).toBe(4);
+    // the lot path would have charged NT$20
+    expect(maxBuyShares({ availableCash: 51, price: 10, rules: { ...RULES_ODD, odd_lot: { min_commission: 20 } } })).toBe(3);
+    // absent min_commission defaults to 1
+    expect(maxBuyShares({ availableCash: 51, price: 10, rules: { ...RULES, odd_lot: {} } })).toBe(5);
+    expect(maxBuyShares({ availableCash: 10_000_000, price: 100, rules: RULES_ODD })).toBe(999);
+    expect(maxBuyShares({ availableCash: 0, price: 100, rules: RULES_ODD })).toBe(0);
+    expect(maxBuyShares({ availableCash: 1000, price: 0, rules: RULES_ODD })).toBe(0);
+    expect(maxBuyShares({ availableCash: 5, price: 100, rules: RULES_ODD })).toBe(0);
+  });
+
+  it("applies the account discount to the commission", () => {
+    const full = maxBuyShares({ availableCash: 100_000, price: 1000, discount: 1, rules: RULES_ODD });
+    const cheap = maxBuyShares({ availableCash: 100_000, price: 1000, discount: 0.28, rules: RULES_ODD });
+    expect(cheap).toBeGreaterThanOrEqual(full);
+    expect(full * 1000 + Math.ceil(full * 1000 * 0.001425)).toBeLessThanOrEqual(100_000);
+    expect((full + 1) * 1000 + Math.ceil((full + 1) * 1000 * 0.001425)).toBeGreaterThan(100_000);
+  });
+
+  it("sell maxima for mixed holdings", () => {
+    expect(maxSellLots(POSITION_MIXED)).toBe(1);
+    expect(maxSellShares(POSITION_MIXED)).toBe(999);
+    expect(sellableOddShares(POSITION_MIXED)).toBe(50);
+    expect(maxSellLots(POSITION_SUB_LOT)).toBe(0);
+    expect(maxSellShares(POSITION_SUB_LOT)).toBe(350);
+    expect(maxSellShares(null)).toBe(0);
+    // part reserved by a working sell order
+    expect(sellableOddShares({ shares: 1050, available_shares: 30, odd_shares: 50 })).toBe(30);
+    // an older API without odd_shares
+    expect(sellableOddShares({ shares: 2075, available_shares: 2075 })).toBe(75);
+    expect(maxSellShares({ available_shares: 12_000 })).toBe(999);
+  });
+
+  it("odd-lot sells use odd_available_shares (today's buys never qualify)", () => {
+    // held since before today: 1,000; bought today: one lot (day trading on) + 40 odd shares
+    const today = { shares: 2040, odd_shares: 40, available_shares: 2000, odd_available_shares: 1000 };
+    expect(oddAvailableShares(today)).toBe(1000);
+    expect(maxSellShares(today)).toBe(999);
+    expect(sellableOddShares(today)).toBe(40);
+    expect(maxSellLots(today)).toBe(2);
+    // everything bought today: lots may be day-traded, nothing goes through an odd-lot order
+    const allToday = { shares: 2040, odd_shares: 40, available_shares: 2000, odd_available_shares: 0 };
+    expect(maxSellShares(allToday)).toBe(0);
+    expect(sellableOddShares(allToday)).toBe(0);
+    expect(oddSellBlockedReason(allToday)).toBe("今日買進的股數不可用零股賣出");
+    expect(oddSellBlockedReason(today)).toBeNull();
+    // never more than available_shares, whatever the field says
+    expect(oddAvailableShares({ available_shares: 300, odd_available_shares: 500 })).toBe(300);
+    // an older API without the field: fall back to available_shares, no reason shown
+    expect(oddAvailableShares({ available_shares: 350 })).toBe(350);
+    expect(oddSellBlockedReason({ shares: 350, available_shares: 0 })).toBeNull();
+    expect(oddSellBlockedReason({ shares: 0, available_shares: 0, odd_available_shares: 0 })).toBeNull();
+  });
+
+  it("the board-lot commission minimum is the API's min_commission (commission_min tolerated)", () => {
+    expect(estimateCommission(1000, 1, { commission_rate: 0.001425, min_commission: 35 })).toBe(35);
+    expect(estimateCommission(1000, 1, { commission_rate: 0.001425, commission_min: 25 })).toBe(25);
+    expect(estimateCommission(1000, 1, { commission_rate: 0.001425 })).toBe(20);
+    expect(boardMinCommission({ min_commission: 0 })).toBe(0);
+    // the odd-lot path keeps its own minimum even when the board-lot one is present
+    expect(maxBuyShares({ availableCash: 1001, price: 100, rules: { ...RULES_ODD, min_commission: 500 } })).toBe(9);
+  });
+
+  it("formats quantities and holdings", () => {
+    expect(formatQuantity({ unit: "lot", lots: 2 })).toBe("2 張");
+    expect(formatQuantity({ lots: 2 })).toBe("2 張");
+    expect(formatQuantity({ unit: "odd", lots: 0, shares: 350 })).toBe("350 股");
+    expect(formatQuantity({ unit: "odd", shares: null })).toBe("—");
+    expect(formatQuantity({ lots: 0, shares: 3000 })).toBe("3 張");
+    expect(formatQuantity({})).toBe("—");
+    expect(formatQuantity(null)).toBe("—");
+    expect(formatHolding(0)).toBe("0 股");
+    expect(formatHolding(1)).toBe("1 股");
+    expect(formatHolding(999)).toBe("999 股");
+    expect(formatHolding(1000)).toBe("1 張");
+    expect(formatHolding(1050)).toBe("1 張 50 股");
+    expect(formatHolding(12_000)).toBe("12 張");
+    expect(formatHolding(undefined)).toBe("—");
+    expect(formatHolding(null)).toBe("—");
   });
 });

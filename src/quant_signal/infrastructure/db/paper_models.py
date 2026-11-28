@@ -73,7 +73,15 @@ class PaperOrderRow(Base):
     __table_args__ = (
         Index("ix_paper_orders_account_created", "account_id", "created_at"),
         Index("ix_paper_orders_working", "status", postgresql_where=text("status = 'working'")),
-        CheckConstraint("lots > 0", name="ck_paper_orders_lots"),
+        CheckConstraint("unit IN ('lot','odd')", name="ck_paper_orders_unit"),
+        # A board-lot order is whole lots; an odd-lot order (盤中零股) is 1..999 shares of
+        # limit type with no lots.
+        CheckConstraint(
+            "(unit = 'lot' AND lots >= 1 AND shares = lots * 1000)"
+            " OR (unit = 'odd' AND lots = 0 AND shares BETWEEN 1 AND 999"
+            " AND order_type = 'limit')",
+            name="ck_paper_orders_unit_shares",
+        ),
         CheckConstraint(
             "status IN ('working','filled','cancelled','expired','rejected')",
             name="ck_paper_orders_status",
@@ -91,6 +99,8 @@ class PaperOrderRow(Base):
     order_type: Mapped[str] = mapped_column(String(8), nullable=False)
     limit_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     lots: Mapped[int] = mapped_column(Integer, nullable=False)
+    shares: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit: Mapped[str] = mapped_column(String(4), nullable=False, server_default=text("'lot'"))
     status: Mapped[str] = mapped_column(String(12), nullable=False)
     source: Mapped[str] = mapped_column(String(8), nullable=False, server_default=text("'manual'"))
     session_date: Mapped[date] = mapped_column(Date, nullable=False)
@@ -109,6 +119,7 @@ class PaperFillRow(Base):
     __table_args__ = (
         UniqueConstraint("order_id", name="uq_paper_fills_order"),
         Index("ix_paper_fills_account_filled", "account_id", "filled_at"),
+        CheckConstraint("unit IN ('lot','odd')", name="ck_paper_fills_unit"),
     )
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
@@ -130,6 +141,7 @@ class PaperFillRow(Base):
     filled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     price_source: Mapped[str] = mapped_column(String(12), nullable=False)
     price_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    unit: Mapped[str] = mapped_column(String(4), nullable=False, server_default=text("'lot'"))
 
 
 class PaperLedgerRow(Base):
@@ -301,6 +313,8 @@ class PaperProposalRow(Base):
     side: Mapped[str | None] = mapped_column(String(4))
     limit_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     lots: Mapped[int | None] = mapped_column(Integer)
+    unit: Mapped[str | None] = mapped_column(String(4))
+    shares: Mapped[int | None] = mapped_column(Integer)
     order_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("paper_orders.id", ondelete="SET NULL")
     )

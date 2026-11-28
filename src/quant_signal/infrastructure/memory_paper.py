@@ -19,7 +19,28 @@ from quant_signal.domain.paper import (
     PaperOrderRecord,
     SnapshotRecord,
 )
-from quant_signal.domain.tw_trading import TWCostConfig, commission
+from quant_signal.domain.tw_trading import (
+    DEFAULT_ODD_LOT_MIN_COMMISSION,
+    TWCostConfig,
+    commission,
+)
+
+
+def check_order_unit(order: PaperOrderRecord) -> None:
+    """``ck_paper_orders_unit_shares`` of the Postgres table, for the in-memory twin."""
+    board = order.unit == "lot" and order.lots >= 1 and order.shares == order.lots * 1000
+    odd = (
+        order.unit == "odd"
+        and order.lots == 0
+        and 1 <= order.shares <= 999
+        and order.order_type == "limit"
+    )
+    if not (board or odd):
+        raise ValueError(
+            "paper_orders.ck_paper_orders_unit_shares violated: "
+            f"unit={order.unit} lots={order.lots} shares={order.shares} "
+            f"order_type={order.order_type}"
+        )
 
 
 class _PaperState:
@@ -90,6 +111,7 @@ class MemoryPaperMixin:
         name: str | None = None,
         commission_discount: Decimal | None = None,
         allow_day_trade: bool | None = None,
+        odd_min_commission: int = DEFAULT_ODD_LOT_MIN_COMMISSION,
     ) -> Literal["ok", "duplicate", "missing", "insufficient"]:
         account = self.paper.accounts.get(account_id)
         if account is None or account.archived:
@@ -108,8 +130,12 @@ class MemoryPaperMixin:
                 if o.account_id == account_id and o.status == "working" and o.side == "buy"
             ]
             config = TWCostConfig(commission_discount=commission_discount)
+            odd_config = TWCostConfig(
+                commission_discount=commission_discount, min_commission=odd_min_commission
+            )
             resized = {
-                o.id: o.reserve_amount + commission(o.reserve_amount, config)
+                o.id: o.reserve_amount
+                + commission(o.reserve_amount, odd_config if o.unit == "odd" else config)
                 for o in orders
                 if o.reserve_amount
             }
@@ -165,6 +191,7 @@ class MemoryPaperMixin:
         return True
 
     async def add_paper_order(self, order: PaperOrderRecord) -> None:
+        check_order_unit(order)
         self.paper.orders[order.id] = order.model_copy()
 
     async def get_paper_order(self, order_id: UUID) -> PaperOrderRecord | None:

@@ -568,7 +568,11 @@ async def test_blocks_full_partial_and_empty(seeded) -> None:
 
     partial = await build_official_blocks(seeded, "BBB.TW", LAST)
     assert partial["screener"] is not None
-    assert [k for k in BLOCK_KEYS if partial[k] is None and k != "market_derivatives"] == [
+    assert [
+        k
+        for k in BLOCK_KEYS
+        if partial[k] is None and k not in ("market_derivatives", "international")
+    ] == [
         "valuation",
         "revenue_trend",
         "earnings",

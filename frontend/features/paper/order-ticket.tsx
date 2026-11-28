@@ -11,6 +11,7 @@ import {
   type OrderPreview,
   type OrderSide,
   type OrderType,
+  type OrderUnit,
   type PaperRules,
   type Position,
   placeOrder,
@@ -19,15 +20,27 @@ import {
 import { formatPrice, formatSignedPct } from "@/lib/format";
 import type { LiveQuote } from "@/lib/live-quotes";
 import type { RecentSymbol } from "@/lib/recent-symbols";
-import { ConfirmPanel, EstimateBlock, RULE_LINE, RulesDialog } from "./order-estimate";
+import { ConfirmPanel, EstimateBlock, ODD_RULE_LINE, RULE_LINE, RulesDialog } from "./order-estimate";
 import {
   buildOrderBody,
+  formatHolding,
+  formatMoney,
   formatPriceInput,
+  formatQuantity,
   isOnTickGrid,
   maxBuyLots,
+  maxBuyShares,
   maxSellLots,
+  maxSellShares,
+  ODD_LIMIT_ONLY_REASON,
+  ODD_LOT_NOTE_DEFAULT,
+  ODD_MAX_SHARES,
+  oddAvailableShares,
+  oddLotEnabled,
+  oddSellBlockedReason,
   parseLots,
   parsePrice,
+  parseShares,
   SIDE_LABEL,
   snapToTick,
   stepPrice,
@@ -49,6 +62,9 @@ export type TicketPrefill = {
   name?: string;
   side?: OrderSide;
   lots?: number;
+  /** 零股: `unit: "odd"` with `shares` (honoured only when the API announced odd lots). */
+  unit?: OrderUnit;
+  shares?: number;
   /** From an AI proposal: starts the limit price here instead of at the last price. */
   limitPrice?: number;
   /** The AI proposal this fill-in came from; sent as `proposal_id` with the order. */
@@ -66,10 +82,15 @@ const SIDE_OPTIONS: { value: OrderSide; label: string }[] = [
   { value: "buy", label: "買進" },
   { value: "sell", label: "賣出" },
 ];
-const TYPE_OPTIONS: { value: OrderType; label: string }[] = [
+const TYPE_OPTIONS: { value: OrderType; label: string; disabled?: boolean }[] = [
   { value: "limit", label: "限價" },
   { value: "market", label: "市價" },
 ];
+const UNIT_OPTIONS: { value: OrderUnit; label: string }[] = [
+  { value: "lot", label: "整股" },
+  { value: "odd", label: "零股" },
+];
+const ODD_QUICK = [10, 50, 100, 500];
 
 /**
  * The order ticket. Edit step → live preview (debounced, aborted when stale) → confirm step
@@ -108,9 +129,11 @@ export function OrderTicket({
   const [symbol, setSymbol] = useState<string | null>(null);
   const [name, setName] = useState<string | undefined>();
   const [side, setSide] = useState<OrderSide>("buy");
-  const [orderType, setOrderType] = useState<OrderType>("limit");
+  const [orderTypeChoice, setOrderType] = useState<OrderType>("limit");
   const [priceEdit, setPriceEdit] = useState<string | null>(null);
   const [lotsText, setLotsText] = useState("1");
+  const [unitChoice, setUnitChoice] = useState<OrderUnit>("lot");
+  const [sharesText, setSharesText] = useState("100");
   const [step, setStep] = useState<"edit" | "confirm">("edit");
   const [frozen, setFrozen] = useState<OrderPreview | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -123,9 +146,15 @@ export function OrderTicket({
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [tick, setTick] = useState(0);
   const lotsId = useId();
+  const sharesId = useId();
   const priceId = useId();
 
   const bands = useMemo(() => tickBandsFrom(rules), [rules]);
+  // 零股 is offered only when the API announced it; otherwise the ticket is always 整股.
+  const oddAllowed = oddLotEnabled(rules);
+  const unit: OrderUnit = oddAllowed && unitChoice === "odd" ? "odd" : "lot";
+  const odd = unit === "odd";
+  const orderType: OrderType = odd ? "limit" : orderTypeChoice;
 
   // A prefill (position row, deep link) replaces the ticket's inputs once per nonce.
   if (prefill && prefill.nonce !== appliedNonce) {
@@ -134,6 +163,11 @@ export function OrderTicket({
     setName(prefill.name);
     if (prefill.side) setSide(prefill.side);
     setLotsText(String(prefill.lots ?? 1));
+    setUnitChoice(prefill.unit === "odd" ? "odd" : "lot");
+    if (prefill.unit === "odd") {
+      setSharesText(String(prefill.shares ?? 100));
+      setOrderType("limit");
+    }
     if (prefill.limitPrice !== undefined) setOrderType("limit");
     setPriceEdit(prefill.limitPrice !== undefined ? formatPriceInput(prefill.limitPrice) : null);
     setProposalLink(
@@ -143,6 +177,7 @@ export function OrderTicket({
             symbol: prefill.symbol,
             side: prefill.side ?? "buy",
             accountId: prefill.proposalAccountId ?? null,
+            unit: prefill.unit === "odd" ? "odd" : "lot",
           }
         : null,
     );
@@ -164,22 +199,23 @@ export function OrderTicket({
   const info = preview?.data && preview.data.symbol === symbol ? preview.data : null;
   const lastPrice = quote?.price ?? info?.last_price ?? null;
   // Limit price starts at the last price once it is known, then stays where the user puts it.
-  if (symbol && orderType === "limit" && priceEdit === null && lastPrice !== null && step === "edit") {
-    setPriceEdit(formatPriceInput(snapToTick(lastPrice, bands)));
+  const startPrice = lastPrice ?? (odd ? (info?.reference_price ?? null) : null);
+  if (symbol && orderType === "limit" && priceEdit === null && startPrice !== null && step === "edit") {
+    setPriceEdit(formatPriceInput(snapToTick(startPrice, bands)));
   }
   const priceText = priceEdit ?? "";
   const price = parsePrice(priceText);
   const priceOffGrid = orderType === "limit" && price !== null && !isOnTickGrid(price, bands);
 
   const body = useMemo(
-    () => buildOrderBody({ symbol, side, orderType, priceText, lotsText }),
-    [symbol, side, orderType, priceText, lotsText],
+    () => buildOrderBody({ symbol, side, orderType, priceText, lotsText, unit, sharesText }),
+    [symbol, side, orderType, priceText, lotsText, unit, sharesText],
   );
   // While the limit price is unknown (no live quote yet) ask for a market preview just to learn
   // the last price and the day's limits; it is never shown as an estimate or submittable.
   const probe = useMemo(
-    () => buildOrderBody({ symbol, side, orderType: "market", priceText: "", lotsText }),
-    [symbol, side, lotsText],
+    () => buildOrderBody({ symbol, side, orderType: "market", priceText: "", lotsText: odd ? "1" : lotsText }),
+    [symbol, side, lotsText, odd],
   );
   const real = body && !priceOffGrid ? body : null;
   const fetchBody = real ?? probe;
@@ -228,6 +264,11 @@ export function OrderTicket({
 
   const position = positions.find((p) => p.symbol === symbol) ?? null;
   const lots = parseLots(lotsText);
+  const shares = parseShares(sharesText);
+  const maxShares =
+    side === "sell"
+      ? maxSellShares(position)
+      : maxBuyShares({ availableCash: account.available_cash, price: price ?? 0, discount: account.commission_discount, rules });
   const maxLots =
     side === "sell"
       ? maxSellLots(position)
@@ -253,6 +294,15 @@ export function OrderTicket({
     setPrice(stepPrice(from, direction, bands, { down: info?.limit_down, up: info?.limit_up }));
   };
   const stepLots = (delta: number) => setLotsText(String(Math.max(1, (lots ?? 0) + delta)));
+  const stepShares = (delta: number) =>
+    setSharesText(String(Math.min(ODD_MAX_SHARES, Math.max(1, (shares ?? 0) + delta))));
+  const pickUnit = (next: OrderUnit) => {
+    setProposalLink((link) => keepProposalLink(link, { symbol, side, unit: next }));
+    setUnitChoice(next);
+    if (next === "odd") setOrderType("limit"); // 零股 is limit-only
+    setPreview(null);
+    resetResult();
+  };
 
   const canPreview = !!body && !priceOffGrid && !!current?.data?.ok && !previewLoading;
   const resetResult = () => {
@@ -261,7 +311,7 @@ export function OrderTicket({
   };
 
   const pickSymbol = (next: string, nextName?: string) => {
-    setProposalLink((link) => keepProposalLink(link, { symbol: next, side }));
+    setProposalLink((link) => keepProposalLink(link, { symbol: next, side, unit }));
     setSymbol(next);
     setName(nextName);
     setPriceEdit(null);
@@ -275,7 +325,7 @@ export function OrderTicket({
     setSubmitting(true);
     setSubmitError(null);
     // Only an order that still matches the proposal's stock, side and account may carry its id.
-    const link = keepProposalLink(proposalLink, { symbol, side: body.side, accountId: account.id });
+    const link = keepProposalLink(proposalLink, { symbol, side: body.side, accountId: account.id, unit });
     try {
       const order = await placeOrder(account.id, link ? { ...body, proposal_id: link.id } : body);
       onPlaced(order);
@@ -289,7 +339,7 @@ export function OrderTicket({
         setPlaced({ id: order.id, text: `委託被拒絕：${order.reject_reason ?? "原因不明"}`, tone: "warn" });
         return;
       }
-      const label = `${SIDE_LABEL[order.side]} ${order.name} ${order.lots} 張`;
+      const label = `${SIDE_LABEL[order.side]} ${order.name} ${formatQuantity(order)}`;
       setPlaced({
         id: order.id,
         text:
@@ -409,10 +459,18 @@ export function OrderTicket({
               )}
               {position && (
                 <p className="paper-held">
-                  已持有 {position.lots} 張
-                  {position.available_shares !== position.shares &&
-                    `（可賣 ${Math.floor(position.available_shares / 1000)} 張）`}
+                  已持有 {formatHolding(position.shares)}
+                  {odd
+                    ? (side === "sell" || oddAvailableShares(position) !== position.shares) &&
+                      `（零股可賣 ${formatMoney(oddAvailableShares(position))} 股）`
+                    : (side === "sell" || position.available_shares !== position.shares) &&
+                      `（可賣 ${formatMoney(position.available_shares)} 股${
+                        position.available_shares >= 1000 ? `，即 ${formatHolding(position.available_shares)}` : ""
+                      }）`}
                   ，均價 {formatPrice(position.avg_cost)}
+                  {odd && side === "sell" && oddSellBlockedReason(position) && (
+                    <small className="paper-sub paper-odd-locked">{oddSellBlockedReason(position)}</small>
+                  )}
                 </p>
               )}
             </div>
@@ -424,15 +482,28 @@ export function OrderTicket({
               value={side}
               options={SIDE_OPTIONS}
               onChange={(next) => {
-                setProposalLink((link) => keepProposalLink(link, { symbol, side: next }));
+                setProposalLink((link) => keepProposalLink(link, { symbol, side: next, unit }));
                 setSide(next);
                 resetResult();
               }}
             />
           </div>
+          {oddAllowed && (
+            <div className="paper-field">
+              <span className="field-label">交易單位</span>
+              <SegmentedControl label="交易單位" value={unit} options={UNIT_OPTIONS} onChange={pickUnit} />
+              {odd && <p className="paper-odd-note">{rules?.odd_lot?.note || ODD_LOT_NOTE_DEFAULT}</p>}
+            </div>
+          )}
           <div className="paper-field">
             <span className="field-label">委託類型</span>
-            <SegmentedControl label="委託類型" value={orderType} options={TYPE_OPTIONS} onChange={setOrderType} />
+            <SegmentedControl
+              label="委託類型"
+              value={orderType}
+              options={odd ? TYPE_OPTIONS.map((o) => (o.value === "market" ? { ...o, disabled: true } : o)) : TYPE_OPTIONS}
+              onChange={setOrderType}
+            />
+            {odd && <p className="paper-odd-note">{ODD_LIMIT_ONLY_REASON}</p>}
           </div>
 
           {orderType === "limit" && (
@@ -473,41 +544,81 @@ export function OrderTicket({
             </div>
           )}
 
-          <div className="paper-field">
-            <label className="field-label" htmlFor={lotsId}>張數（1 張 ＝ 1,000 股）</label>
-            <div className="paper-stepper">
-              <button type="button" className="icon-button" aria-label="減少一張" onClick={() => stepLots(-1)} disabled={(lots ?? 1) <= 1}>
-                −
-              </button>
-              <input
-                id={lotsId}
-                className="input num"
-                inputMode="numeric"
-                value={lotsText}
-                onChange={(event) => setLotsText(event.target.value.replace(/\D/g, ""))}
-                aria-invalid={lots === null}
-              />
-              <button type="button" className="icon-button" aria-label="增加一張" onClick={() => stepLots(1)}>
-                +
-              </button>
-            </div>
-            <div className="paper-quick" role="group" aria-label="張數快速選擇">
-              {[1, 5, 10].map((n) => (
-                <button key={n} type="button" className="paper-pill" aria-pressed={lots === n} onClick={() => setLotsText(String(n))}>
-                  {n}
+          {odd ? (
+            <div className="paper-field">
+              <label className="field-label" htmlFor={sharesId}>股數（1–{ODD_MAX_SHARES} 股）</label>
+              <div className="paper-stepper">
+                <button type="button" className="icon-button" aria-label="減少一股" onClick={() => stepShares(-1)} disabled={(shares ?? 1) <= 1}>
+                  −
                 </button>
-              ))}
-              <button
-                type="button"
-                className="paper-pill"
-                disabled={maxLots < 1}
-                aria-pressed={maxLots >= 1 && lots === maxLots}
-                onClick={() => setLotsText(String(maxLots))}
-              >
-                {side === "buy" ? `最大可買 ${maxLots}` : `全部可賣 ${maxLots}`}
-              </button>
+                <input
+                  id={sharesId}
+                  className="input num"
+                  inputMode="numeric"
+                  value={sharesText}
+                  onChange={(event) => setSharesText(event.target.value.replace(/\D/g, ""))}
+                  aria-invalid={shares === null}
+                />
+                <button type="button" className="icon-button" aria-label="增加一股" onClick={() => stepShares(1)} disabled={(shares ?? 0) >= ODD_MAX_SHARES}>
+                  +
+                </button>
+              </div>
+              <div className="paper-quick" role="group" aria-label="股數快速選擇">
+                {ODD_QUICK.map((n) => (
+                  <button key={n} type="button" className="paper-pill" aria-pressed={shares === n} onClick={() => setSharesText(String(n))}>
+                    {n} 股
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="paper-pill"
+                  disabled={maxShares < 1}
+                  aria-pressed={maxShares >= 1 && shares === maxShares}
+                  onClick={() => setSharesText(String(maxShares))}
+                >
+                  {side === "buy" ? `最大可買 ${maxShares} 股` : `全部可賣 ${maxShares} 股`}
+                </button>
+              </div>
+              {shares === null && sharesText !== "" && <p className="field-hint text-warn">零股一次 1 至 {ODD_MAX_SHARES} 股。</p>}
             </div>
-          </div>
+          ) : (
+          <div className="paper-field">
+              <label className="field-label" htmlFor={lotsId}>張數（1 張 ＝ 1,000 股）</label>
+              <div className="paper-stepper">
+                <button type="button" className="icon-button" aria-label="減少一張" onClick={() => stepLots(-1)} disabled={(lots ?? 1) <= 1}>
+                  −
+                </button>
+                <input
+                  id={lotsId}
+                  className="input num"
+                  inputMode="numeric"
+                  value={lotsText}
+                  onChange={(event) => setLotsText(event.target.value.replace(/\D/g, ""))}
+                  aria-invalid={lots === null}
+                />
+                <button type="button" className="icon-button" aria-label="增加一張" onClick={() => stepLots(1)}>
+                  +
+                </button>
+              </div>
+              <div className="paper-quick" role="group" aria-label="張數快速選擇">
+                {[1, 5, 10].map((n) => (
+                  <button key={n} type="button" className="paper-pill" aria-pressed={lots === n} onClick={() => setLotsText(String(n))}>
+                    {n}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="paper-pill"
+                  disabled={maxLots < 1}
+                  aria-pressed={maxLots >= 1 && lots === maxLots}
+                  onClick={() => setLotsText(String(maxLots))}
+                >
+                  {side === "buy" ? `最大可買 ${maxLots}` : `全部可賣 ${maxLots}`}
+                </button>
+              </div>
+            </div>
+  
+          )}
 
           <EstimateBlock
             preview={shownPreview}
@@ -518,7 +629,7 @@ export function OrderTicket({
           />
 
           <p className="paper-rule-line">
-            {RULE_LINE}{" "}
+            {odd ? ODD_RULE_LINE : RULE_LINE}{" "}
             <button type="button" className="button link" onClick={() => setRulesOpen(true)}>
               撮合規則
             </button>

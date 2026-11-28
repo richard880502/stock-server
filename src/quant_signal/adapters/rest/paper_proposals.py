@@ -41,6 +41,7 @@ def install_paper_proposals(app: FastAPI, settings: Settings, get_repository: Ca
             repository,
             slippage_ticks=live.paper_slippage_ticks,
             max_accounts=live.paper_max_accounts,
+            odd_min_commission=live.paper_odd_lot_min_commission,
         )
         return PaperProposalService(
             paper,
