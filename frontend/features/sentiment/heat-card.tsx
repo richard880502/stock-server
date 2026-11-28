@@ -10,6 +10,7 @@ import {
   dataThroughLabel,
   DISCLAIMER,
   levelFromZ,
+  normalizeLevel,
   MIN_SAMPLE,
   percent,
   sentimentHref,
@@ -33,7 +34,7 @@ export function MediaRows({ rows }: { rows: MarketMediaRow[] }) {
                 {row.name || row.symbol} <span className="mono heat-num">{row.symbol.replace(/\.TWO?$/i, "")}</span>
               </span>
               <span className="heat-num">{row.count != null ? `${row.count} 則` : "—"}</span>
-              <LevelChip level={levelFromZ(row.z)} />
+              <LevelChip level={row.level != null ? normalizeLevel(row.level) : levelFromZ(row.z)} />
               {tone && <span className="heat-tone">語氣{tone}</span>}
             </Link>
           </li>

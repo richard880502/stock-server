@@ -78,6 +78,8 @@ export type MarketMediaRow = {
   balance?: number | null;
   label?: string | null;
   sample?: number | null;
+  /** Sent by the server; older APIs omit it and the UI falls back to the z-score. */
+  level?: string | null;
 };
 
 export type MarketMedia = {
@@ -97,6 +99,8 @@ export type MarketCrowdRow = {
   z?: number | null;
   push_ratio?: number | null;
   sudden?: boolean | null;
+  level?: string | null;
+  sample?: number | null;
 };
 
 export type MarketCrowd = {
