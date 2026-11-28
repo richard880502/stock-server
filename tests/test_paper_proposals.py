@@ -60,7 +60,7 @@ async def test_buy_proposal_is_normalized_and_stored() -> None:
     assert proposal.stop_loss == 95.0 and proposal.take_profit == 110.0
     assert proposal.evidence_refs == ["symbol_signal"]  # unknown ids filtered out
     assert proposal.model == "fake-trader"
-    assert proposal.prompt_version == TRADE_PROPOSAL_PROMPT_VERSION == "trade_proposal_v1"
+    assert proposal.prompt_version == TRADE_PROPOSAL_PROMPT_VERSION == "trade_proposal_v2"
     assert [c.code for c in proposal.checks] == ["price_snapped"]
     assert proposal.sizing.equity == 1_000_000 and proposal.sizing.cash_available == 1_000_000
     assert proposal.sizing.position_lots == 0

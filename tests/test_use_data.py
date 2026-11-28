@@ -571,7 +571,9 @@ async def test_blocks_full_partial_and_empty(seeded) -> None:
     assert [
         k
         for k in BLOCK_KEYS
-        if partial[k] is None and k not in ("market_derivatives", "international")
+        # crowd_attention (PTT board) is empty without social data; its own tests cover it
+        if partial[k] is None
+        and k not in ("market_derivatives", "international", "media_attention", "crowd_attention")
     ] == [
         "valuation",
         "revenue_trend",

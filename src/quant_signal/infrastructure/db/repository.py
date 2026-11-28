@@ -76,6 +76,7 @@ from quant_signal.infrastructure.db.models import (
     UserSessionRow,
     WatchlistItemRow,
 )
+from quant_signal.infrastructure.db.news_media_repository import NewsMediaRepositoryMixin
 from quant_signal.infrastructure.db.official_repository import OfficialDataRepositoryMixin
 from quant_signal.infrastructure.db.paper_actions_repository import PaperActionsRepositoryMixin
 from quant_signal.infrastructure.db.paper_proposal_repository import PaperProposalRepositoryMixin
@@ -88,6 +89,7 @@ from quant_signal.infrastructure.db.prices import (
     read_minutes,
 )
 from quant_signal.infrastructure.db.short_data_repository import ShortDataRepositoryMixin
+from quant_signal.infrastructure.db.social_repository import SocialRepositoryMixin
 
 KEEP_FIRST_SEEN = {"available_at", "retrieved_at"}
 MARKET_EXCHANGES = ("TW", "TWO")
@@ -110,6 +112,8 @@ class PostgresQuantRepository(
     PaperTransferRepositoryMixin,
     EtfRepositoryMixin,
     InternationalRepositoryMixin,
+    NewsMediaRepositoryMixin,
+    SocialRepositoryMixin,
 ):
     def __init__(self, session: AsyncSession) -> None:
         self.session = session

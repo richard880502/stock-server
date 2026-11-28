@@ -192,7 +192,7 @@
   }
   .stock-rail {
     grid-column: 2;
-    grid-row: 1 / span 6;
+    grid-row: 1 / span 7; /* every main-column row: summary, chart, evidence, sentiment, profile, chips, next */
     margin-bottom: 0;
     position: sticky;
     top: var(--stock-anchor);

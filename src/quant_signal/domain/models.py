@@ -716,6 +716,8 @@ class LLMAnalysisContext(BaseModel):
     market_derivatives: dict[str, Any] | None = None
     international: dict[str, Any] | None = None
     screener: dict[str, Any] | None = None
+    media_attention: dict[str, Any] | None = None
+    crowd_attention: dict[str, Any] | None = None
 
 
 class LLMAnalysisReport(BaseModel):

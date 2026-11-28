@@ -13,12 +13,18 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from quant_signal.application.news_sync import NewsSentimentSyncService, fixed_repository
+from quant_signal.application.news_feeds import SEARCH_STATE_URL
+from quant_signal.application.news_sync import (
+    NewsSentimentSyncService,
+    NewsSourceBlocked,
+    fixed_repository,
+)
 from quant_signal.application.ports import QuantRepository
+from quant_signal.domain.media import FeedState
 from quant_signal.domain.models import FetchCoverage
 
 logger = logging.getLogger(__name__)
@@ -39,7 +45,10 @@ class NewsRunReport:
     already_done: int = 0
     rows: int = 0
     feed_rows: int = 0
+    blocked: bool = False
     symbols: list[str] = field(default_factory=list)
+    # (symbol, Taipei day) of every row written or labelled: the daily aggregates to rebuild.
+    touched: set[tuple[str, date]] = field(default_factory=set)
 
 
 def latest_due_slot(news_time: str, now: datetime) -> str | None:
@@ -78,6 +87,7 @@ async def run_news_slot(
     attempts: dict[tuple[str, str], int] | None = None,
     delay_seconds: float = 1.0,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    backoff_hours: float = 6.0,
 ) -> NewsRunReport:
     """Run the latest due slot once for every symbol not already done for it.
 
@@ -85,6 +95,10 @@ async def run_news_slot(
     database session per phase; none is open while waiting on the network). A symbol
     whose fetch failed is counted as failed and *not* recorded in ``fetch_coverage``,
     so it is retried (up to ``MAX_ATTEMPTS_PER_SLOT`` times) rather than looking done.
+
+    A 403/429 from the search source ends the slot at once and is remembered in
+    ``news_feed_state`` for ``backoff_hours``: every later symbol would only be refused too,
+    and hammering a site that said no earns a longer ban.
     """
     report = NewsRunReport(slot=latest_due_slot(news_time, now))
     if report.slot is None:
@@ -97,6 +111,15 @@ async def run_news_slot(
         del attempts[key]
 
     async with open_repo() as repo:
+        prior = next((s for s in await repo.feed_states() if s.url == SEARCH_STATE_URL), None)
+        google_blocked = (
+            prior is not None and prior.blocked_until is not None and prior.blocked_until > now
+        )
+        if google_blocked and service.searxng_provider is None:
+            report.blocked = True
+            return report
+        # Google is backing off but SearXNG is not: the slot runs on SearXNG alone.
+        service.skip_google = google_blocked
         scope = await news_scope(repo, max_symbols=max_symbols)
         done = {
             symbol
@@ -146,6 +169,27 @@ async def run_news_slot(
                         )
                     ]
                 )
+        except NewsSourceBlocked as error:
+            report.failed += 1
+            report.blocked = True
+            logger.warning(
+                "news search blocked (HTTP %s) at %s: backing off %.0f h",
+                error.http,
+                symbol,
+                backoff_hours,
+            )
+            async with open_repo() as repo:
+                await repo.save_feed_state(
+                    FeedState(
+                        url=SEARCH_STATE_URL,
+                        source="google_news_rss",
+                        last_attempt_at=now,
+                        last_status="blocked",
+                        last_http=error.http,
+                        blocked_until=now + timedelta(hours=backoff_hours),
+                    )
+                )
+            break
         except Exception:
             report.failed += 1
             logger.exception("news sync failed for %s", symbol)
@@ -153,6 +197,21 @@ async def run_news_slot(
         report.synced += 1
         report.rows += rows
         report.symbols.append(symbol)
+    report.touched = set(service.touched)
+    if service.google_refused is not None and not report.blocked:
+        # Google refused while SearXNG carried the slot: Google alone backs off.
+        report.blocked = True
+        async with open_repo() as repo:
+            await repo.save_feed_state(
+                FeedState(
+                    url=SEARCH_STATE_URL,
+                    source="google_news_rss",
+                    last_attempt_at=now,
+                    last_status="blocked",
+                    last_http=service.google_refused,
+                    blocked_until=now + timedelta(hours=backoff_hours),
+                )
+            )
     if report.synced or report.failed:
         logger.info(
             "news slot %s: %s synced (%s rows, %s from feeds), %s failed, %s already done",

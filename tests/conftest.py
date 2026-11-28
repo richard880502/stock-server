@@ -5,6 +5,10 @@ from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 
+# A test must never reach a developer database by accident: unless DATABASE_URL is set on
+# the command line, the default URL points at a closed port and the connection is refused.
+os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://refused:refused@127.0.0.1:1/refused")
+
 from quant_signal.domain.models import Bar, MarketObservation
 
 

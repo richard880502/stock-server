@@ -11,11 +11,14 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from quant_signal.application.official_queries import as_of_cutoff
 from quant_signal.application.ports import QuantRepository
 from quant_signal.quant.derivatives import build_market_days
 from quant_signal.quant.screener import EX_KINDS, holder_metrics
+
+TAIPEI = ZoneInfo("Asia/Taipei")
 
 BLOCK_KEYS = (
     "valuation",
@@ -28,6 +31,8 @@ BLOCK_KEYS = (
     "market_derivatives",
     "international",
     "screener",
+    "media_attention",
+    "crowd_attention",
 )
 EVENT_WINDOW_DAYS = 60
 
@@ -189,6 +194,8 @@ async def build_official_blocks(
 
     blocks["international"] = await _international_block(repository, as_of)
     blocks["screener"] = await _screener_block(repository, symbol, as_of)
+    blocks["media_attention"] = await _media_block(repository, symbol, as_of)
+    blocks["crowd_attention"] = await _crowd_block(repository, symbol, as_of)
     return blocks
 
 
@@ -257,5 +264,85 @@ async def _screener_block(
             "scores": {key: value for key, value in entry.scores.items() if value is not None},
             "highlights": entry.highlights or None,
             "flags": entry.flags or None,
+        }
+    )
+
+
+async def _media_block(
+    repository: QuantRepository, symbol: str, as_of: date
+) -> dict[str, Any] | None:
+    """How much and in what tone the news wrote about the stock (numbers only, no text).
+
+    Counts of distinct headlines and publishers in the current 24-hour window (the trailing 24
+    hours when ``as_of`` is today, else the calendar day; ``window_hours``) and over 7 days, the
+    z-score against the stock's own covered days of the same kind (``unknown`` until 5 baseline
+    days exist), and the
+    balance of classified headlines (absent under 5). ``None`` when no tracked source has ever
+    mentioned the stock: that is unknown coverage, never a quiet zero.
+    """
+    from quant_signal.application.news_media_queries import MediaService
+
+    media = await MediaService(repository).stock(symbol, as_of=as_of, days=7)
+    if media.coverage == "none":
+        return None
+    return _clean(
+        {
+            "date": as_of.isoformat(),
+            "data_through": media.data_through.date().isoformat() if media.data_through else None,
+            "window_hours": media.today.window_hours,
+            "today_headlines": media.today.count,
+            "today_sources": media.today.sources,
+            "window_days": media.window.days,
+            "window_headlines": media.window.count,
+            "window_sources": media.window.sources,
+            "attention_level": media.attention.level,
+            "attention_z": media.attention.z,
+            "baseline_mean_per_day": media.attention.baseline_mean,
+            "baseline_days": media.attention.baseline_days,
+            "baseline_kind": media.attention.baseline_kind,
+            "tone_balance": media.tone.balance,
+            "tone_label": media.tone.label,
+            "tone_sample": media.tone.sample,
+            "bullish": media.window.bullish,
+            "neutral": media.window.neutral,
+            "bearish": media.window.bearish,
+            "unclassified": media.window.unclassified,
+            "coverage": media.coverage,
+        }
+    )
+
+
+async def _crowd_block(
+    repository: QuantRepository, symbol: str, as_of: date
+) -> dict[str, Any] | None:
+    """PTT Stock board attention as numbers only (no title or text ever leaves this function).
+
+    ``None`` when the reader is switched off, has no successful run by the cutoff, or the
+    stock has neither a graded baseline nor any post in the last 7 days (nothing to say).
+    """
+    from quant_signal.application.social_queries import CrowdService
+    from quant_signal.settings import get_settings
+
+    if not get_settings().social_ptt_enabled:
+        return None
+    crowd = await CrowdService(repository).stock(symbol, as_of=as_of, days=7)
+    if crowd.data_through is None:
+        return None
+    if crowd.attention.level == "unknown" and crowd.window.posts == 0:
+        return None
+    return _clean(
+        {
+            "date": crowd.data_through.astimezone(TAIPEI).date().isoformat(),
+            "data_time": crowd.data_through.isoformat(timespec="minutes"),
+            "window_hours": crowd.today.window_hours,
+            "posts_today": crowd.today.posts,
+            "posts_7d": crowd.window.posts,
+            "attention_z": crowd.attention.z,
+            "attention_level": crowd.attention.level,
+            "baseline_days": crowd.attention.baseline_days,
+            "baseline_kind": crowd.attention.baseline_kind,
+            "sudden": crowd.attention.sudden,
+            "push_ratio": crowd.mood.push_ratio,
+            "mood_sample": crowd.mood.sample,
         }
     )

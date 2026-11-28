@@ -34,11 +34,12 @@ from quant_signal.domain.models import (
     LLMAnalysisReport,
     LLMJudgement,
     NewsItem,
+    taipei_day_end,
 )
-from quant_signal.settings import Settings
+from quant_signal.settings import Settings, get_settings
 
-PROMPT_VERSION = "quant_analyst_v3"
-DEBATE_PROMPT_VERSION = "debate_v4"
+PROMPT_VERSION = "quant_analyst_v4"
+DEBATE_PROMPT_VERSION = "debate_v5"
 TAIPEI = ZoneInfo("Asia/Taipei")
 
 SYSTEM_PROMPT = """你是一位以風險管理為優先的量化市場分析師。
@@ -75,6 +76,12 @@ NEWS_GUARD = """
 - 新聞與量化證據衝突時，必須明確指出衝突並降低信心與結論強度。
 - 沒有新聞時，在 limitations（風險審查則寫在 summary）說明「無可用新聞」，絕不可自行編造新聞。
 - 可用 news_items 的 id（如 news:ab12cd34）放進 evidence_refs 引用單則新聞。
+- media_attention 只有數字：近 window_hours 小時（today_ 開頭；分析當天為截至資料時間的近 24 小時，
+  否則為該日）與 7 日的標題則數與媒體家數、相對該股自身已收集日（同為交易日或非交易日）的關注度
+  （attention_z、attention_level）、已分類標題的語氣平衡與樣本數；它代表關注度與語氣，
+  不是買賣訊號，權重低於量化證據與官方事件，不得單獨作為方向或提高信心的依據。
+  tone_sample 不足 5（沒有 tone_balance）時不得談語氣；attention_level 為 unknown 時
+  不得談關注度高低；缺少時視為未知，不得推測。
 """
 
 OFFICIAL_GUARD = """
@@ -92,6 +99,17 @@ upcoming_events、market_derivatives、international、screener）：
   指數本身；thin_night 內的夜盤成交稀少，價格只供參考，不得單獨作為方向依據；no_night_trade
   列出當晚無成交的夜盤，不得沿用前一晚。
 - 不得更改或重新計算任何量化數字。
+"""
+
+SOCIAL_GUARD = """
+群眾面區塊規則（crowd_attention）：
+- crowd_attention 只含股票板（PTT Stock）討論的數字：貼文數、關注度 z 值與等級、推噓比例與樣本數、
+  資料時間；不含任何貼文標題或內文，不得推測、描述或補造貼文內容。
+- 這是群眾的關注度與語氣，是背景脈絡，不是買賣訊號：權重低於量化證據與官方資料，
+  絕不可作為提高信心或加強結論強度的理由；與量化或官方證據衝突時，以量化與官方證據為準。
+- attention_level 為 unknown 代表基準天數不足，不得解讀為偏高或偏低；沒有 push_ratio 代表樣本不足。
+- crowd_attention 出現在 official_blocks_missing 時，只在 limitations（風險審查寫在 summary）
+  簡短註明「無可用社群資料」，不得編造，也不必因此降低信心。
 """
 
 NEWS_LIMIT = 8
@@ -203,19 +221,58 @@ for _name in (
     "STREAM_GUIDANCE_PROMPT",
 ):
     globals()[_name] += OFFICIAL_GUARD
+    globals()[_name] += SOCIAL_GUARD
 
 
 async def select_news_items(
-    repository: QuantRepository, symbol: str, as_of: date, *, limit: int = NEWS_LIMIT
+    repository: QuantRepository,
+    symbol: str,
+    as_of: date,
+    *,
+    limit: int = NEWS_LIMIT,
+    ai_input_hosts: list[str] | None = None,
 ) -> list[NewsItem]:
     """The newest distinct headlines known by the end of ``as_of`` (Taipei), last 7 days.
 
     ``list_news_items(end=as_of)`` already enforces point-in-time on ``available_at``;
-    syndicated copies are collapsed by normalized-headline hash.
+    syndicated copies are collapsed by normalized-headline hash. Whole-feed headlines
+    (``news_feed_items``) join the search-path rows only from publishers listed in
+    ``news_feed_ai_input_hosts`` (default 中央社, whose robots.txt declares ``ai-input=yes``);
+    every other feed is shown to users but never reaches a prompt.
     """
-    items = await repository.list_news_items(
-        symbol, end=as_of, start=as_of - timedelta(days=NEWS_WINDOW_DAYS - 1)
+    start = as_of - timedelta(days=NEWS_WINDOW_DAYS - 1)
+    items = await repository.list_news_items(symbol, end=as_of, start=start)
+    hosts = (
+        ai_input_hosts
+        if ai_input_hosts is not None
+        else [h.strip() for h in get_settings().news_feed_ai_input_hosts.split(",") if h.strip()]
     )
+    if hosts:
+        from quant_signal.application.news_feeds import ai_input_allowed
+        from quant_signal.application.news_media import day_start
+
+        cutoff = taipei_day_end(as_of)
+        rows = await repository.media_raw_rows(
+            start=day_start(start), end=cutoff, symbols=[symbol], known_before=cutoff
+        )
+        items = [
+            *items,
+            *(
+                NewsItem(
+                    symbol=row.symbol,
+                    headline=row.headline,
+                    url=row.url,
+                    source=row.source,
+                    published_at=row.published_at,
+                    sentiment_label=row.label,
+                    retrieved_at=row.available_at,
+                    available_at=row.available_at,
+                    classified_at=row.classified_at,
+                )
+                for row in rows
+                if ai_input_allowed(row.source, hosts)
+            ),
+        ]
     chosen: list[NewsItem] = []
     seen: set[str] = set()
     for item in sorted(items, key=lambda row: row.published_at, reverse=True):

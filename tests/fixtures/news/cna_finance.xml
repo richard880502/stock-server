@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+     <title>中央社即時新聞 財經新聞</title>
+     <link>https://www.cna.com.tw/list/aie.aspx</link>
+     <description>中央社即時新聞 財經新聞</description>
+     <language>zh-tw</language>
+     <copyright>中央通訊社</copyright>
+     <lastBuildDate>Sat, 28 Nov 2026 22:50:11 +0800</lastBuildDate>
+     <ttl>15</ttl>
+     <image>
+       <title>中央社即時新聞 財經新聞</title>
+       <width>114</width>
+       <height>67</height>
+       <link>https://www.cna.com.tw/list/aie.aspx</link>
+       <url>https://imgcdn.cna.com.tw/www/images/cna_info/cnalogo_176x117.jpg</url>
+     </image>
+     <item>
+     <title>第一金：目標股利配發率6成以上　評估證券壽險子公司增資</title>
+     <link>https://www.cna.com.tw/news/afe/202611270255.aspx</link>
+     <guid isPermaLink="false">CNA/2026-11-27/202611270255</guid>
+     <pubDate>Fri, 27 Nov 2026 20:56:06 +0800</pubDate>
+     </item><item>
+     <title>今彩539第115288期　頭獎槓龜</title>
+     <link>https://www.cna.com.tw/news/ahel/202611280200.aspx</link>
+     <guid isPermaLink="false">CNA/2026-11-28/202611280200</guid>
+     <pubDate>Sat, 28 Nov 2026 22:07:05 +0800</pubDate>
+     </item><item>
+     <title>廢除非核家園公投通過　經部：核電議題依3原則審慎推動</title>
+     <link>https://www.cna.com.tw/news/afe/202611280198.aspx</link>
+     <guid isPermaLink="false">CNA/2026-11-28/202611280198</guid>
+     <pubDate>Sat, 28 Nov 2026 22:05:00 +0800</pubDate>
+     </item><item>
+     <title>今彩539第115288期開獎</title>
+     <link>https://www.cna.com.tw/news/ahel/202611280156.aspx</link>
+     <guid isPermaLink="false">CNA/2026-11-28/202611280156</guid>
+     <pubDate>Sat, 28 Nov 2026 20:45:28 +0800</pubDate>
+     </item></channel></rss>

@@ -21,6 +21,7 @@ from quant_signal.domain.fundamentals import (
     ValuationMetrics,
 )
 from quant_signal.domain.international import InternationalPoint
+from quant_signal.domain.media import FeedNewsItem, FeedState, MediaRawRow, NewsDaily
 from quant_signal.domain.models import (
     ApiKey,
     BacktestJob,
@@ -56,6 +57,14 @@ from quant_signal.domain.models import (
     SyncJob,
     SyncJobKind,
     User,
+)
+from quant_signal.domain.social import (
+    PushCandidate,
+    SocialLatest,
+    SocialObservation,
+    SocialPost,
+    SocialPostView,
+    SocialRun,
 )
 from quant_signal.infrastructure.db.prices import LatestQuote, MinuteBar
 
@@ -343,6 +352,106 @@ class QuantRepository(Protocol):
     async def international_points(
         self, as_of: datetime, per_series: int = 21
     ) -> dict[str, list[InternationalPoint]]: ...
+
+    # Media layer (see ``infrastructure/db/news_media_repository.py``).
+    async def upsert_feed_news(self, items: list[FeedNewsItem]) -> int: ...
+
+    async def feed_news_by_hash(
+        self, hashes: list[str], since: datetime
+    ) -> list[tuple[str, str, str, str | None, float | None]]: ...
+
+    async def feed_news_unclassified(
+        self, since: datetime, limit: int, max_failures: int = 3
+    ) -> list[FeedNewsItem]: ...
+
+    async def note_feed_classify_failures(self, hashes: list[str]) -> None: ...
+
+    async def note_news_item_classify_failures(self, keys: list[tuple[str, str, str]]) -> None: ...
+
+    async def feed_symbols_for_hashes(self, hashes: list[str]) -> dict[str, list[str]]: ...
+
+    async def label_feed_news(
+        self, labels: dict[str, tuple[str, float]], at: datetime
+    ) -> list[tuple[str, datetime]]: ...
+
+    async def news_items_unclassified(
+        self, since: datetime, limit: int, max_failures: int = 3
+    ) -> list[NewsItem]: ...
+
+    async def count_news_classified_since(self, since: datetime) -> int: ...
+
+    async def media_raw_rows(
+        self,
+        *,
+        start: datetime,
+        end: datetime,
+        symbols: list[str] | None = None,
+        known_before: datetime | None = None,
+    ) -> list[MediaRawRow]: ...
+
+    async def news_daily_latest(
+        self, days: list[date], symbols: list[str] | None = None
+    ) -> dict[tuple[str, date], NewsDaily]: ...
+
+    async def append_news_daily(self, rows: list[NewsDaily]) -> int: ...
+
+    async def news_daily_as_of(
+        self, start: date, end: date, cutoff: datetime, symbols: list[str] | None = None
+    ) -> list[NewsDaily]: ...
+
+    async def news_daily_collection_days(
+        self, start: date, end: date, cutoff: datetime
+    ) -> list[date]: ...
+
+    async def news_feed_first_ok(self, before: datetime) -> datetime | None: ...
+
+    async def news_search_started(
+        self, before: datetime, symbols: list[str] | None = None
+    ) -> dict[str, datetime]: ...
+
+    async def feed_states(self) -> list[FeedState]: ...
+
+    async def save_feed_state(self, state: FeedState) -> None: ...
+
+    async def feed_news_counts(self, since: datetime, until: datetime) -> dict[str, int]: ...
+
+    async def news_universe_names(self) -> dict[str, str]: ...
+
+    async def purge_news_before(self, before: datetime) -> dict[str, int]: ...
+    # Crowd layer / PTT Stock board (see ``infrastructure/db/social_repository.py``).
+    async def social_known_post_ids(self, post_ids: list[str]) -> set[str]: ...
+
+    async def add_social_posts(self, posts: list[SocialPost]) -> int: ...
+
+    async def touch_social_posts(self, post_ids: list[str], at: datetime) -> None: ...
+
+    async def social_latest(self, post_ids: list[str]) -> dict[str, SocialLatest]: ...
+
+    async def add_social_observations(self, rows: list[SocialObservation]) -> int: ...
+
+    async def social_push_candidates(self, since: datetime) -> list[PushCandidate]: ...
+
+    async def social_post_views(
+        self, start: date, end: date, cutoff: datetime, symbol: str | None = None
+    ) -> list[SocialPostView]: ...
+
+    async def record_social_run(self, run: SocialRun) -> None: ...
+
+    async def social_runs(
+        self, since: datetime, until: datetime | None = None
+    ) -> list[SocialRun]: ...
+
+    async def social_last_run(
+        self, until: datetime | None = None, *, ok_only: bool = False
+    ) -> SocialRun | None: ...
+
+    async def social_blocked_until(self) -> datetime | None: ...
+
+    async def set_social_blocked_until(self, until: datetime | None, at: datetime) -> None: ...
+
+    async def purge_social_text(self, titles_before: datetime, keys_before: datetime) -> int: ...
+
+    async def social_first_ok_run(self, before: datetime | None = None) -> datetime | None: ...
 
     async def latest_quotes(self, symbols: list[str]) -> dict[str, LatestQuote]: ...
 
