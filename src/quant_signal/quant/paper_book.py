@@ -31,9 +31,9 @@ from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
-from quant_signal.domain.tw_trading import BOARD_LOT
 from quant_signal.quant.paper_calendar import local_date
 from quant_signal.quant.paper_matching import to_money
+from quant_signal.quant.paper_sellable import Sellable, sellable
 
 
 class FillLike(Protocol):
@@ -45,6 +45,7 @@ class FillLike(Protocol):
     commission: int
     tax: int
     filled_at: object
+    unit: str  # "lot" | "odd": the unit of the order that filled
 
 
 class ActionLike(Protocol):
@@ -63,8 +64,8 @@ class PositionState:
     bought_on: dict[date, int] = field(default_factory=dict)  # shares bought per Taipei date
     sold_on: dict[date, int] = field(default_factory=dict)  # shares sold per Taipei date
     dividends: int = 0  # cash dividends received while this holding was open
-    # The part of bought_on / sold_on that came from odd-lot fills (a fill below one board
-    # lot can only be an odd-lot order's): 盤中零股 is never a 現股當沖.
+    # The part of bought_on / sold_on that came from odd-lot orders' fills (``fill.unit``):
+    # 盤中零股 is never a 現股當沖.
     odd_bought_on: dict[date, int] = field(default_factory=dict)
     odd_sold_on: dict[date, int] = field(default_factory=dict)
 
@@ -107,8 +108,49 @@ class Book:
             return 0
         return position.sold_on.get(day, 0) - position.odd_sold_on.get(day, 0)
 
+    def sellable(
+        self,
+        symbol: str,
+        day: date,
+        *,
+        allow_day_trade: bool,
+        reserved_lot: int = 0,
+        reserved_odd: int = 0,
+    ) -> Sellable:
+        """What ``symbol`` may be sold for on ``day`` by each unit (see ``paper_sellable``)."""
+        position = self.positions.get(symbol) or PositionState(symbol)
+        return position_sellable(
+            position,
+            day,
+            allow_day_trade=allow_day_trade,
+            reserved_lot=reserved_lot,
+            reserved_odd=reserved_odd,
+        )
+
     def open_positions(self) -> list[PositionState]:
         return sorted((p for p in self.positions.values() if p.shares > 0), key=lambda p: p.symbol)
+
+
+def position_sellable(
+    position: PositionState,
+    day: date,
+    *,
+    allow_day_trade: bool,
+    reserved_lot: int = 0,
+    reserved_odd: int = 0,
+) -> Sellable:
+    odd_bought = position.odd_bought_on.get(day, 0)
+    odd_sold = position.odd_sold_on.get(day, 0)
+    return sellable(
+        held=position.shares,
+        board_bought=position.bought_on.get(day, 0) - odd_bought,
+        odd_bought=odd_bought,
+        board_sold=position.sold_on.get(day, 0) - odd_sold,
+        odd_sold=odd_sold,
+        allow_day_trade=allow_day_trade,
+        reserved_lot=reserved_lot,
+        reserved_odd=reserved_odd,
+    )
 
 
 def replay(fills: Iterable[FillLike], actions: Iterable[ActionLike] = ()) -> Book:
@@ -183,17 +225,18 @@ def _apply_action(book: Book, action: ActionLike) -> None:
 
 def _apply_fill(book: Book, fill: FillLike) -> None:
     position = book.positions.setdefault(fill.symbol, PositionState(fill.symbol))
+    odd = getattr(fill, "unit", "lot") == "odd"
     if fill.side == "buy":
         position.shares += fill.shares
         position.cost += fill.amount + fill.commission
         day = local_date(fill.filled_at)  # type: ignore[arg-type]
         position.bought_on[day] = position.bought_on.get(day, 0) + fill.shares
-        if fill.shares < BOARD_LOT:
+        if odd:
             position.odd_bought_on[day] = position.odd_bought_on.get(day, 0) + fill.shares
         return
     sold_day = local_date(fill.filled_at)  # type: ignore[arg-type]
     position.sold_on[sold_day] = position.sold_on.get(sold_day, 0) + fill.shares
-    if fill.shares < BOARD_LOT:
+    if odd:
         position.odd_sold_on[sold_day] = position.odd_sold_on.get(sold_day, 0) + fill.shares
     sold = min(fill.shares, position.shares)
     if sold <= 0:

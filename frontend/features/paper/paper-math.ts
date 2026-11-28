@@ -34,6 +34,14 @@ export const oddMinCommission = (rules: PaperRules | null | undefined): number =
   return typeof value === "number" && value >= 0 ? value : ODD_MIN_COMMISSION_DEFAULT;
 };
 
+/** Board-lot commission minimum: the API's `min_commission` (older `commission_min` tolerated), else NT$20. */
+export const boardMinCommission = (
+  rules: Pick<PaperRules, "min_commission" | "commission_min"> | null | undefined,
+): number => {
+  const value = rules?.min_commission ?? rules?.commission_min;
+  return typeof value === "number" && value >= 0 ? value : 20;
+};
+
 /** Taiwan stock tick table; only a fallback until GET /paper/rules answers. */
 export const DEFAULT_TICK_BANDS: TickBand[] = [
   { min: 0, max: 10, tick: 0.01 },
@@ -137,10 +145,10 @@ export function parseShares(text: string): number | null {
 export function estimateCommission(
   amount: number,
   discount: number,
-  rules?: Pick<PaperRules, "commission_rate" | "commission_min"> | null,
+  rules?: Pick<PaperRules, "commission_rate" | "commission_min" | "min_commission"> | null,
 ): number {
   const rate = rules?.commission_rate ?? 0.001425;
-  const min = rules?.commission_min ?? 20;
+  const min = boardMinCommission(rules);
   return Math.max(min, Math.ceil(amount * rate * discount - 1e-9));
 }
 
@@ -152,7 +160,7 @@ export function maxBuyLots(input: {
   availableCash: number;
   price: number;
   discount?: number;
-  rules?: Pick<PaperRules, "commission_rate" | "commission_min"> | null;
+  rules?: Pick<PaperRules, "commission_rate" | "commission_min" | "min_commission"> | null;
 }): number {
   const { availableCash, price, discount = 1, rules } = input;
   if (!(availableCash > 0) || !(price > 0)) return 0;
@@ -194,14 +202,35 @@ export function maxBuyShares(input: {
   return Math.max(0, shares);
 }
 
-/** Sellable shares through ONE odd-lot order: min(999, sellable shares). */
-export const maxSellShares = (position: Pick<Position, "available_shares"> | null | undefined) =>
-  position ? Math.max(0, Math.min(ODD_MAX_SHARES, position.available_shares)) : 0;
+/** Why an odd-lot sell is not possible although shares are held. */
+export const ODD_SELL_TODAY_REASON = "今日買進的股數不可用零股賣出";
 
-/** The odd remainder of a holding that can be sold now (0 when none). */
-export function sellableOddShares(position: Pick<Position, "shares" | "available_shares" | "odd_shares">): number {
+type OddSellable = Pick<Position, "available_shares" | "odd_available_shares">;
+
+/**
+ * Shares sellable now through odd-lot orders: the server's `odd_available_shares` (today's
+ * buys never qualify). An older API without it falls back to `available_shares`, and the
+ * result never exceeds `available_shares`.
+ */
+export function oddAvailableShares(position: OddSellable): number {
+  const odd = position.odd_available_shares;
+  const value = typeof odd === "number" ? Math.min(odd, position.available_shares) : position.available_shares;
+  return Math.max(0, value);
+}
+
+/** The reason to show when shares are held but none can go through an odd-lot sell, else null. */
+export function oddSellBlockedReason(position: Pick<Position, "shares"> & OddSellable): string | null {
+  return position.shares > 0 && position.odd_available_shares === 0 ? ODD_SELL_TODAY_REASON : null;
+}
+
+/** Sellable shares through ONE odd-lot order: min(999, odd-lot sellable shares). */
+export const maxSellShares = (position: OddSellable | null | undefined) =>
+  position ? Math.min(ODD_MAX_SHARES, oddAvailableShares(position)) : 0;
+
+/** The odd remainder of a holding that can be sold now through an odd-lot order (0 when none). */
+export function sellableOddShares(position: Pick<Position, "shares" | "odd_shares"> & OddSellable): number {
   const odd = position.odd_shares ?? position.shares % BOARD_LOT;
-  return Math.max(0, Math.min(odd, position.available_shares, ODD_MAX_SHARES));
+  return Math.max(0, Math.min(odd, oddAvailableShares(position), ODD_MAX_SHARES));
 }
 
 /** Sellable 張 of a position (settled / unreserved shares only). */

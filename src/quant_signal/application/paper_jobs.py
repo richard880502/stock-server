@@ -61,7 +61,6 @@ from quant_signal.quant.paper_matching import (
     Observation,
     OrderSpec,
     compute_fill,
-    day_trade_shares,
     limits_for_symbol,
     match_order,
     resolve_reference,
@@ -474,12 +473,9 @@ class PaperJobs:
                 ):
                     stats.rejected += 1
                 return False
-            if account.allow_day_trade and order.unit == "lot":  # odd lots are never 當沖
-                dt_qty = day_trade_shares(
-                    shares,
-                    bought_today=book.board_bought_on(order.symbol, day),
-                    sold_today=book.board_sold_on(order.symbol, day),
-                )
+            if order.unit == "lot":  # odd lots are never 當沖
+                can_sell = book.sellable(order.symbol, day, allow_day_trade=account.allow_day_trade)
+                dt_qty = can_sell.day_trade_qty(shares)
         amounts = compute_fill(
             order.side,
             shares,
@@ -507,6 +503,7 @@ class PaperJobs:
             filled_at=found.time,
             price_source=found.source,
             price_time=found.time,
+            unit=order.unit,
         )
         ledger = ledger_entries(fill, now)
         try:

@@ -76,7 +76,7 @@ from quant_signal.domain.tw_trading import (
     price_limit_pct_for,
     tick_size,
 )
-from quant_signal.quant.paper_book import Book
+from quant_signal.quant.paper_book import Book, position_sellable
 from quant_signal.quant.paper_calendar import (
     SESSION_CLOSE,
     SESSION_OPEN,
@@ -86,7 +86,6 @@ from quant_signal.quant.paper_calendar import (
 )
 from quant_signal.quant.paper_matching import (
     compute_fill,
-    day_trade_shares,
     estimate_price,
     limit_price_problem,
     limits_for_symbol,
@@ -95,6 +94,7 @@ from quant_signal.quant.paper_matching import (
     symbol_is_etf,
     to_money,
 )
+from quant_signal.quant.paper_sellable import Sellable
 
 D = Decimal
 NO_LIMIT_RESERVE_FACTOR = D("1.10")  # a market buy of a limitless symbol reserves last x 1.10
@@ -417,8 +417,14 @@ class PaperService:
                 newest = info.time
         equity = cash + total_mv
         for state, view, info, price, market_value in priced:
-            locked_today = 0 if account.allow_day_trade else state.bought_on.get(today, 0)
-            available = max(0, state.shares - reserved_sells.get(state.symbol, 0) - locked_today)
+            reserved_lot, reserved_odd = reserved_sells.get(state.symbol, (0, 0))
+            can_sell = position_sellable(
+                state,
+                today,
+                allow_day_trade=account.allow_day_trade,
+                reserved_lot=reserved_lot,
+                reserved_odd=reserved_odd,
+            )
             reference = info.reference if info else None
             rows.append(
                 Position(
@@ -428,7 +434,8 @@ class PaperService:
                     shares=state.shares,
                     lots=state.shares // BOARD_LOT,
                     odd_shares=state.shares % BOARD_LOT,
-                    available_shares=available,
+                    available_shares=can_sell.lot_shares,
+                    odd_available_shares=can_sell.odd_shares,
                     avg_cost=round(float(state.avg_cost), 2),
                     cost_basis=state.cost,
                     price=float(price),
@@ -646,13 +653,11 @@ class PaperService:
         price = result.estimated_price
         assert price is not None
         dt_qty = 0
-        if request.side == "sell" and account.allow_day_trade and request.unit == "lot":
-            book = valuation.book  # odd-lot trades are never 當沖: only board-lot shares count
-            dt_qty = day_trade_shares(
-                result.shares,
-                bought_today=book.board_bought_on(result.symbol, session_date),
-                sold_today=book.board_sold_on(result.symbol, session_date),
+        if request.side == "sell" and request.unit == "lot":  # odd lots are never 當沖
+            can_sell = valuation.book.sellable(
+                result.symbol, session_date, allow_day_trade=account.allow_day_trade
             )
+            dt_qty = can_sell.day_trade_qty(result.shares)
         amounts = compute_fill(
             request.side,
             result.shares,
@@ -697,21 +702,24 @@ class PaperService:
                 )
             return None
         held = valuation.book.held(result.symbol)
-        reserved = _reserved_sells(valuation.working).get(result.symbol, 0)
-        # Odd lots can never be day-traded, so an odd-lot sell leaves today's buys alone
-        # whatever the account's day-trade switch says.
-        day_trading = account.allow_day_trade and request.unit == "lot"
-        locked = 0 if day_trading else valuation.book.bought_on(result.symbol, session_date)
-        available = held - reserved - locked
-        if result.shares > available:
-            detail = f"持有 {held:,} 股"
-            if reserved:
-                detail += f"、已掛賣出 {reserved:,} 股"
-            if locked:
-                why = "零股不可當沖" if account.allow_day_trade else "未開啟現股當沖"
-                detail += f"、當日買進 {locked:,} 股不可賣出（{why}）"
-            return f"可賣股數不足：此單 {result.shares:,} 股，{detail}"
-        return None
+        can_sell = sellable_for(
+            account, valuation.book, valuation.working, result.symbol, session_date
+        )
+        if result.shares <= can_sell.for_unit(request.unit):
+            return None
+        detail = f"持有 {held:,} 股"
+        if can_sell.reserved:
+            detail += f"、已掛賣出 {can_sell.reserved:,} 股"
+        if request.unit == "odd":
+            # Only shares held since before today: today's buys of either unit stay put.
+            locked = max(0, held - can_sell.old_remaining)
+            why = "今日買進的股數不可用零股賣出"
+        else:
+            locked = can_sell.locked_today
+            why = "零股買進當日不可賣出" if account.allow_day_trade else "未開啟現股當沖"
+        if locked:
+            detail += f"、當日買進 {locked:,} 股不可賣出（{why}）"
+        return f"可賣股數不足：此單 {result.shares:,} 股，{detail}"
 
     def _warnings(
         self,
@@ -1091,9 +1099,29 @@ class PaperService:
         return EquityCurve(points=points)
 
 
-def _reserved_sells(working: list[PaperOrderRecord]) -> dict[str, int]:
-    held: dict[str, int] = {}
+def _reserved_sells(working: list[PaperOrderRecord]) -> dict[str, tuple[int, int]]:
+    """Shares of working sells per symbol, as ``(board-lot, odd-lot)``."""
+    held: dict[str, tuple[int, int]] = {}
     for order in working:
         if order.side == "sell":
-            held[order.symbol] = held.get(order.symbol, 0) + order.shares
+            lot, odd = held.get(order.symbol, (0, 0))
+            if order.unit == "odd":
+                odd += order.shares
+            else:
+                lot += order.shares
+            held[order.symbol] = (lot, odd)
     return held
+
+
+def sellable_for(
+    account: PaperAccountRecord, book: Book, working: list[PaperOrderRecord], symbol: str, day: date
+) -> Sellable:
+    """``paper_sellable.sellable`` for ``symbol`` on ``day`` with the account's working sells."""
+    reserved_lot, reserved_odd = _reserved_sells(working).get(symbol, (0, 0))
+    return book.sellable(
+        symbol,
+        day,
+        allow_day_trade=account.allow_day_trade,
+        reserved_lot=reserved_lot,
+        reserved_odd=reserved_odd,
+    )

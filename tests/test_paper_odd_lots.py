@@ -99,6 +99,7 @@ async def give(repo, account_id, side, shares, price, when, *, symbol=SYM, unit=
         filled_at=when,
         price_source="tick",
         price_time=when,
+        unit=unit,
     )
     repo.paper.orders[order.id] = order
     repo.paper.fills[fill.id] = fill
@@ -470,8 +471,7 @@ async def test_odd_lots_are_never_day_trades() -> None:
         await jobs.tick(repo, at(FRI, 10, 0, 6))
         sell = await service.place_order(user, acct, odd("sell", 50, "100"))
         assert sell.status == "rejected" and "當日買進 50 股不可賣出" in sell.reject_reason
-        if day_trade:
-            assert "零股不可當沖" in sell.reject_reason
+        assert "今日買進的股數不可用零股賣出" in sell.reject_reason
         board_sell = await service.place_order(user, acct, lot("sell", "limit", 1, "100"))
         assert board_sell.status == "rejected"  # nothing like a lot to sell either
 

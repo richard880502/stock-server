@@ -223,6 +223,21 @@ describe("rules dialog, forms and chart", () => {
     expect(markup).toContain("6 折");
     expect(markup).toContain("0.1425%");
     expect(markup).toContain("1,000 以上");
+    expect(markup).toContain("每筆最低 20 元");
+  });
+
+  it("shows the board-lot minimum the API sends as min_commission", () => {
+    const sent = html(
+      <RulesDialog open onClose={noop} rules={{ ...RULES, min_commission: 35 }} loading={false} error={null} discount={1} />,
+    );
+    expect(sent).toContain("每筆最低 35 元");
+    const legacy = { ...RULES, min_commission: undefined, commission_min: 25 };
+    const old = html(<RulesDialog open onClose={noop} rules={legacy} loading={false} error={null} discount={1} />);
+    expect(old).toContain("每筆最低 25 元");
+    const odd = html(
+      <RulesDialog open onClose={noop} rules={{ ...RULES_ODD, min_commission: 35 }} loading={false} error={null} discount={1} />,
+    );
+    expect(odd).toContain("整股為 NT$ 35");
   });
 
   it("states the bond-ETF tax rule and the ETF price-limit limitation", () => {
@@ -396,6 +411,19 @@ describe("odd lots (零股)", () => {
     expect(markup.match(/賣零股/g)?.length).toBe(1);
     // the sub-lot row's main 賣出 button is enabled (a 零股 sell prefill)
     expect(markup).not.toMatch(/paper-sell"[^>]*disabled=""[^>]*aria-label="賣出 鴻海"/);
+  });
+
+  it("positions: shares bought today are not offered for an odd-lot sell and say why", () => {
+    const boughtToday = { ...POSITION_SUB_LOT, available_shares: 0, odd_available_shares: 0 };
+    const mixedToday = { ...POSITION_MIXED, odd_available_shares: 0 };
+    const markup = html(
+      <PositionsTable positions={[mixedToday, boughtToday]} loading={false} stale={false} onTrade={noop} oddEnabled />,
+    );
+    expect(markup).not.toContain("賣零股");
+    expect(markup.match(/今日買進的股數不可用零股賣出/g)?.length).toBe(2);
+    expect(markup).toMatch(/aria-label="賣出 鴻海"[^>]*disabled=""|disabled=""[^>]*aria-label="賣出 鴻海"/);
+    // the board lot itself can still be sold
+    expect(markup).not.toMatch(/aria-label="賣出 聯發科"[^>]*disabled=""|disabled=""[^>]*aria-label="賣出 聯發科"/);
   });
 
   it("positions: without announced support a sub-lot holding stays unsellable and no 零股 link shows", () => {

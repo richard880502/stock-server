@@ -35,7 +35,9 @@ import {
   ODD_LIMIT_ONLY_REASON,
   ODD_LOT_NOTE_DEFAULT,
   ODD_MAX_SHARES,
+  oddAvailableShares,
   oddLotEnabled,
+  oddSellBlockedReason,
   parseLots,
   parsePrice,
   parseShares,
@@ -458,11 +460,17 @@ export function OrderTicket({
               {position && (
                 <p className="paper-held">
                   已持有 {formatHolding(position.shares)}
-                  {(side === "sell" || position.available_shares !== position.shares) &&
-                    `（可賣 ${formatMoney(position.available_shares)} 股${
-                      position.available_shares >= 1000 ? `，即 ${formatHolding(position.available_shares)}` : ""
-                    }）`}
+                  {odd
+                    ? (side === "sell" || oddAvailableShares(position) !== position.shares) &&
+                      `（零股可賣 ${formatMoney(oddAvailableShares(position))} 股）`
+                    : (side === "sell" || position.available_shares !== position.shares) &&
+                      `（可賣 ${formatMoney(position.available_shares)} 股${
+                        position.available_shares >= 1000 ? `，即 ${formatHolding(position.available_shares)}` : ""
+                      }）`}
                   ，均價 {formatPrice(position.avg_cost)}
+                  {odd && side === "sell" && oddSellBlockedReason(position) && (
+                    <small className="paper-sub paper-odd-locked">{oddSellBlockedReason(position)}</small>
+                  )}
                 </p>
               )}
             </div>

@@ -307,10 +307,8 @@ def test_sell_fractions(hint, lots) -> None:
     assert result.est_amount == lots * 100_000
 
 
-def test_sell_of_one_lot_follows_the_hinted_fraction_in_odd_lots() -> None:
-    assert run(plan("sell", entry="100", hint="full"), a=account(held=1000)).lots == 1
-    small = run(plan("sell", entry="100", hint="small"), a=account(held=1000))
-    assert (small.unit, small.lots, small.shares) == ("odd", 0, 333)  # a third of one lot
+def test_sell_is_at_least_one_lot_when_any_is_sellable() -> None:
+    assert run(plan("sell", entry="100", hint="small"), a=account(held=1000)).lots == 1
 
 
 def test_sell_respects_shares_reserved_by_working_sells() -> None:

@@ -170,13 +170,14 @@ async def test_sell_proposal_for_an_odd_holding() -> None:
     assert (await full.create()).order.shares == 50
 
 
-async def test_sell_of_one_lot_with_a_small_hint_is_an_odd_lot() -> None:
-    h = await harness(
-        answer(action="sell", entry_price=100, size_hint="small", stop_loss=None, take_profit=None)
-    )
-    await give_position(h.repo, h.account_id, lots=1)
-    order = (await h.create()).order
-    assert (order.unit, order.lots, order.shares) == ("odd", 0, 333)
+async def test_sell_of_one_lot_with_a_small_hint_is_one_board_lot() -> None:
+    for hint in ("small", "normal"):
+        h = await harness(
+            answer(action="sell", entry_price=100, size_hint=hint, stop_loss=None, take_profit=None)
+        )
+        await give_position(h.repo, h.account_id, lots=1)
+        order = (await h.create()).order
+        assert (order.unit, order.lots, order.shares) == ("lot", 1, 1000), hint
 
 
 async def test_a_mixed_holding_sells_board_lots_not_a_mix() -> None:

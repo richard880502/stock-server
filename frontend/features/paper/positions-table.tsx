@@ -11,6 +11,8 @@ import {
   formatPercent,
   formatSignedMoney,
   formatSignedPercent,
+  oddAvailableShares,
+  oddSellBlockedReason,
   sellableOddShares,
   toneClass,
 } from "./paper-math";
@@ -113,7 +115,7 @@ export function PositionsTable({
                       type="button"
                       className="button small paper-sell"
                       onClick={() => onTrade(position, "sell", position.available_shares >= 1000 ? "lot" : "odd")}
-                      disabled={position.available_shares < 1000 && !(oddEnabled && position.available_shares > 0)}
+                      disabled={position.available_shares < 1000 && !(oddEnabled && oddAvailableShares(position) > 0)}
                       aria-label={`賣出 ${position.name}`}
                     >
                       賣出
@@ -128,6 +130,11 @@ export function PositionsTable({
                         賣零股 {sellableOddShares(position)} 股
                       </button>
                     )}
+                    {oddEnabled &&
+                      (position.available_shares < 1000 || position.shares % 1000 !== 0) &&
+                      oddSellBlockedReason(position) && (
+                        <small className="paper-sub paper-odd-locked">{oddSellBlockedReason(position)}</small>
+                      )}
                   </td>
                 </tr>
               ))}

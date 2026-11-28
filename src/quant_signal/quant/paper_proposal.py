@@ -426,9 +426,14 @@ def _size_odd_buy(
 
 
 def size_sell(hint: SizeHint | None, account: AccountState, checks: list[Check]) -> Size:
-    """Size of a sell out of the sellable shares: board lots, or odd-lot shares (at most
-    999) when the holding or the hinted fraction is under one lot; ``NO_SIZE`` with a
-    ``blocked`` check when nothing is held or sellable."""
+    """Size of a sell out of the sellable shares, ``NO_SIZE`` with a ``blocked`` check when
+    nothing is held or sellable.
+
+    Board lots whenever at least one lot is sellable: ``max(floor(held lots x fraction), 1)``
+    capped by the sellable lots. Only when less than one lot is sellable (a sub-lot holding,
+    the odd remainder, or lots tied up) is it an odd-lot sell of
+    ``min(floor(held x fraction) or 1, odd-sellable shares, 999)``.
+    """
     sellable_lots = account.sellable_shares // BOARD_LOT
     if account.held_shares < 1:
         checks.append(Check("blocked_no_position", "blocked", "未持有此股票，無法賣出"))
@@ -444,10 +449,10 @@ def size_sell(hint: SizeHint | None, account: AccountState, checks: list[Check])
         )
         return NO_SIZE
     fraction = SELL_HINT_FRACTION.get(hint or "normal", SELL_HINT_FRACTION["normal"])
-    wanted_shares = max(int((D(account.held_shares) * fraction).to_integral_value(ROUND_FLOOR)), 1)
-    wanted_lots = wanted_shares // BOARD_LOT
-    lots = min(wanted_lots, sellable_lots)
-    if lots >= 1:  # board lots only: units are never mixed in one proposal
+    if sellable_lots >= 1:  # board lots only: units are never mixed in one proposal
+        held_lots = account.held_shares // BOARD_LOT
+        wanted_lots = max(int((D(held_lots) * fraction).to_integral_value(ROUND_FLOOR)), 1)
+        lots = min(wanted_lots, sellable_lots)
         if lots < wanted_lots:
             checks.append(
                 Check(
@@ -468,16 +473,17 @@ def size_sell(hint: SizeHint | None, account: AccountState, checks: list[Check])
             Check(
                 "blocked_not_sellable",
                 "blocked",
-                f"持有 {account.held_shares:,} 股，但零股不可當沖，當日買進的股數不可賣出",
+                f"持有 {account.held_shares:,} 股，但今日買進的股數不可用零股賣出",
             )
         )
         return NO_SIZE
+    wanted_shares = max(int((D(account.held_shares) * fraction).to_integral_value(ROUND_FLOOR)), 1)
     shares = min(wanted_shares, odd_sellable, ODD_LOT_MAX_SHARES)
     checks.append(
         Check(
             "odd_lot",
             "info",
-            f"持股或可賣股數不足一張（或建議比例不到一張），改以零股 {shares:,} 股提案",
+            f"可賣股數不足一張，改以零股 {shares:,} 股提案",
         )
     )
     return Size.odd(shares)

@@ -127,6 +127,7 @@ async def give(sessions, account, side, shares, price, when) -> PaperOrderRecord
         filled_at=when,
         price_source="tick",
         price_time=when,
+        unit=unit,
     )
     async with sessions() as session:
         repo = PostgresQuantRepository(session)
@@ -348,7 +349,7 @@ def alembic(url: str, *args: str) -> None:
     )
 
 
-async def test_the_migration_backfills_board_lot_orders_and_downgrades() -> None:
+async def test_the_migration_backfills_and_downgrades_only_without_odd_orders() -> None:
     base = make_url(DATABASE_URL)  # type: ignore[arg-type]
     name = f"odd_mig_{uuid4().hex[:10]}"
     admin = create_async_engine(base, isolation_level="AUTOCOMMIT")
@@ -361,6 +362,7 @@ async def test_the_migration_backfills_board_lot_orders_and_downgrades() -> None
         user, account = uuid4(), uuid4()
         orders = [(uuid4(), 1), (uuid4(), 3), (uuid4(), 120)]
         proposal = uuid4()
+        fill_id = uuid4()
         async with engine.begin() as conn:
             await conn.execute(
                 text("INSERT INTO users (id, google_sub, email) VALUES (:u, :s, 'a@x.com')"),
@@ -381,6 +383,15 @@ async def test_the_migration_backfills_board_lot_orders_and_downgrades() -> None
                     ),
                     {"i": order_id, "a": account, "l": lots},
                 )
+            await conn.execute(
+                text(
+                    "INSERT INTO paper_fills (id, order_id, account_id, symbol, side, shares,"
+                    " price, amount, commission, tax, filled_at, price_source, price_time)"
+                    " VALUES (:f, :o, :a, '2330.TW', 'buy', 1000, 100, 100000, 142, 0, now(),"
+                    " 'tick', now())"
+                ),
+                {"f": fill_id, "o": orders[0][0], "a": account},
+            )
             await conn.execute(
                 text(
                     "INSERT INTO paper_proposals (id, user_id, account_id, symbol, name, as_of,"
@@ -419,6 +430,8 @@ async def test_the_migration_backfills_board_lot_orders_and_downgrades() -> None
                 )
             ).one()
             assert tuple(prop) == (2, "lot", 2000)
+            fill_unit = (await conn.execute(text("SELECT unit FROM paper_fills"))).scalar_one()
+            assert fill_unit == "lot"  # existing fills are board-lot fills
             hold = (
                 await conn.execute(
                     text("SELECT unit, shares FROM paper_proposals WHERE action = 'hold'")
@@ -449,19 +462,44 @@ async def test_the_migration_backfills_board_lot_orders_and_downgrades() -> None
                     {"i": uuid4(), "a": account},
                 )
 
+        # with an odd-lot order on the books the downgrade refuses and changes nothing
+        with pytest.raises(subprocess.CalledProcessError) as refused:
+            await asyncio.to_thread(alembic, url, "downgrade", "0027_paper_transfers")
+        assert "存在零股委託，無法降版" in refused.value.stderr
+        assert "Odd-lot paper orders exist" in refused.value.stderr
+        async with engine.begin() as conn:
+            assert (await conn.execute(text("SELECT count(*) FROM paper_orders"))).scalar_one() == 4
+            assert (
+                await conn.execute(text("SELECT version_num FROM alembic_version"))
+            ).scalar_one() != "0027_paper_transfers"
+            await conn.execute(text("DELETE FROM paper_orders WHERE unit = 'odd'"))
+        # with none it drops the columns and constraints cleanly
         await asyncio.to_thread(alembic, url, "downgrade", "0027_paper_transfers")
         async with engine.begin() as conn:
             kept = (await conn.execute(text("SELECT count(*) FROM paper_orders"))).scalar_one()
-            assert kept == 3  # the odd order is gone, the board-lot orders stay
+            assert kept == 3
+            assert (await conn.execute(text("SELECT count(*) FROM paper_fills"))).scalar_one() == 1
             cols = (
                 await conn.execute(
                     text(
-                        "SELECT column_name FROM information_schema.columns"
-                        " WHERE table_name = 'paper_orders' AND column_name IN ('unit', 'shares')"
+                        "SELECT table_name, column_name FROM information_schema.columns"
+                        " WHERE (table_name IN ('paper_orders', 'paper_proposals')"
+                        " AND column_name IN ('unit', 'shares'))"
+                        " OR (table_name = 'paper_fills' AND column_name = 'unit')"
                     )
                 )
             ).all()
             assert cols == []
+            checks = (
+                await conn.execute(
+                    text(
+                        "SELECT conname FROM pg_constraint WHERE conname IN"
+                        " ('ck_paper_orders_unit', 'ck_paper_orders_unit_shares',"
+                        " 'ck_paper_fills_unit', 'ck_paper_orders_lots')"
+                    )
+                )
+            ).all()
+            assert [r[0] for r in checks] == ["ck_paper_orders_lots"]
         await asyncio.to_thread(alembic, url, "upgrade", "head")
         async with engine.begin() as conn:
             rows = (await conn.execute(text("SELECT shares FROM paper_orders ORDER BY lots"))).all()

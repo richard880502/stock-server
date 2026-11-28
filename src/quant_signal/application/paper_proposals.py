@@ -37,7 +37,7 @@ from quant_signal.application.paper_trading import (
     PaperNotFound,
     PaperService,
     Valuation,
-    _reserved_sells,
+    sellable_for,
 )
 from quant_signal.domain.models import LLMAnalysisContext
 from quant_signal.domain.paper import PaperAccountRecord
@@ -392,17 +392,14 @@ class PaperProposalService:
         self, account: PaperAccountRecord, valuation: Valuation, symbol: str, session_date: date
     ) -> AccountState:
         held = valuation.book.held(symbol)
-        reserved = _reserved_sells(valuation.working).get(symbol, 0)
-        locked = 0 if account.allow_day_trade else valuation.book.bought_on(symbol, session_date)
+        can_sell = sellable_for(account, valuation.book, valuation.working, symbol, session_date)
         return AccountState(
             equity=valuation.equity,
             available_cash=valuation.cash - valuation.reserved,
             commission_discount=account.commission_discount,
             held_shares=held,
-            sellable_shares=max(0, held - reserved - locked),
-            odd_sellable_shares=max(
-                0, held - reserved - valuation.book.bought_on(symbol, session_date)
-            ),
+            sellable_shares=can_sell.lot_shares,
+            odd_sellable_shares=can_sell.odd_shares,
             symbol=symbol,
             odd_min_commission=self.paper.odd_min_commission,
         )
@@ -417,6 +414,7 @@ class PaperProposalService:
             if position is None
             else {
                 "lots": position.lots,
+                "shares": position.shares,  # a sub-lot holding is 0 lots but not nothing
                 "avg_cost": position.avg_cost,
                 "unrealized_pct": position.unrealized_pct,
             },

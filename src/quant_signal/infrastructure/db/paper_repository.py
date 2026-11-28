@@ -91,6 +91,7 @@ def _fill(row: PaperFillRow) -> PaperFillRecord:
         filled_at=row.filled_at,
         price_source=row.price_source,  # type: ignore[arg-type]
         price_time=row.price_time,
+        unit=row.unit,  # type: ignore[arg-type]
     )
 
 

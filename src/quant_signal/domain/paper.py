@@ -126,6 +126,7 @@ class PaperFillRecord(BaseModel):
     filled_at: datetime
     price_source: PriceSource
     price_time: datetime
+    unit: OrderUnit = "lot"  # the filled order's unit: odd-lot fills are never 當沖
 
 
 class LedgerEntry(BaseModel):
@@ -362,7 +363,12 @@ class Position(BaseModel):
     shares: int
     lots: int  # whole board lots held (shares // 1,000)
     odd_shares: int = 0  # the remainder (shares % 1,000), sold through odd-lot orders
+    # Sellable now through board-lot orders (shares; whole lots of it can be sold):
+    # held minus working sells minus today's buys that cannot be sold today.
     available_shares: int
+    # Sellable now through odd-lot orders: only shares held since before today, less what
+    # working sells reserve (see ``quant/paper_sellable``). Never above available_shares.
+    odd_available_shares: int = 0
     avg_cost: float
     cost_basis: int
     price: float

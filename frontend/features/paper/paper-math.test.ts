@@ -28,6 +28,9 @@ import {
   maxBuyShares,
   maxSellLots,
   maxSellShares,
+  oddAvailableShares,
+  oddSellBlockedReason,
+  boardMinCommission,
   oddLotEnabled,
   parseShares,
   sellableOddShares,
@@ -492,6 +495,36 @@ describe("odd lots (零股)", () => {
     // an older API without odd_shares
     expect(sellableOddShares({ shares: 2075, available_shares: 2075 })).toBe(75);
     expect(maxSellShares({ available_shares: 12_000 })).toBe(999);
+  });
+
+  it("odd-lot sells use odd_available_shares (today's buys never qualify)", () => {
+    // held since before today: 1,000; bought today: one lot (day trading on) + 40 odd shares
+    const today = { shares: 2040, odd_shares: 40, available_shares: 2000, odd_available_shares: 1000 };
+    expect(oddAvailableShares(today)).toBe(1000);
+    expect(maxSellShares(today)).toBe(999);
+    expect(sellableOddShares(today)).toBe(40);
+    expect(maxSellLots(today)).toBe(2);
+    // everything bought today: lots may be day-traded, nothing goes through an odd-lot order
+    const allToday = { shares: 2040, odd_shares: 40, available_shares: 2000, odd_available_shares: 0 };
+    expect(maxSellShares(allToday)).toBe(0);
+    expect(sellableOddShares(allToday)).toBe(0);
+    expect(oddSellBlockedReason(allToday)).toBe("今日買進的股數不可用零股賣出");
+    expect(oddSellBlockedReason(today)).toBeNull();
+    // never more than available_shares, whatever the field says
+    expect(oddAvailableShares({ available_shares: 300, odd_available_shares: 500 })).toBe(300);
+    // an older API without the field: fall back to available_shares, no reason shown
+    expect(oddAvailableShares({ available_shares: 350 })).toBe(350);
+    expect(oddSellBlockedReason({ shares: 350, available_shares: 0 })).toBeNull();
+    expect(oddSellBlockedReason({ shares: 0, available_shares: 0, odd_available_shares: 0 })).toBeNull();
+  });
+
+  it("the board-lot commission minimum is the API's min_commission (commission_min tolerated)", () => {
+    expect(estimateCommission(1000, 1, { commission_rate: 0.001425, min_commission: 35 })).toBe(35);
+    expect(estimateCommission(1000, 1, { commission_rate: 0.001425, commission_min: 25 })).toBe(25);
+    expect(estimateCommission(1000, 1, { commission_rate: 0.001425 })).toBe(20);
+    expect(boardMinCommission({ min_commission: 0 })).toBe(0);
+    // the odd-lot path keeps its own minimum even when the board-lot one is present
+    expect(maxBuyShares({ availableCash: 1001, price: 100, rules: { ...RULES_ODD, min_commission: 500 } })).toBe(9);
   });
 
   it("formats quantities and holdings", () => {

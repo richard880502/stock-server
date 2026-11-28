@@ -119,6 +119,7 @@ class PaperFillRow(Base):
     __table_args__ = (
         UniqueConstraint("order_id", name="uq_paper_fills_order"),
         Index("ix_paper_fills_account_filled", "account_id", "filled_at"),
+        CheckConstraint("unit IN ('lot','odd')", name="ck_paper_fills_unit"),
     )
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
@@ -140,6 +141,7 @@ class PaperFillRow(Base):
     filled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     price_source: Mapped[str] = mapped_column(String(12), nullable=False)
     price_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    unit: Mapped[str] = mapped_column(String(4), nullable=False, server_default=text("'lot'"))
 
 
 class PaperLedgerRow(Base):

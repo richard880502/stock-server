@@ -8,6 +8,7 @@ import {
   discountLabel,
   formatMoney,
   formatQuantity,
+  boardMinCommission,
   oddMinCommission,
   ODD_LOT_NOTE_DEFAULT,
   formatSessionDate,
@@ -200,7 +201,7 @@ export function oddLotLines(rules: PaperRules | null | undefined): string[] {
     odd.enabled === false ? "目前暫停零股委託。" : null,
     `每筆 ${odd.min_shares ?? 1}–${odd.max_shares ?? 999} 股。`,
     "只能掛限價單，當日有效（ROD），不可當沖。",
-    `手續費每筆最低 NT$ ${oddMinCommission(rules)}（整股為 NT$ ${rules?.commission_min ?? 20}）；證交稅與整股相同。`,
+    `手續費每筆最低 NT$ ${oddMinCommission(rules)}（整股為 NT$ ${boardMinCommission(rules)}）；證交稅與整股相同。`,
     odd.note || ODD_LOT_NOTE_DEFAULT,
   ];
   return lines.filter((line): line is string => line !== null);
@@ -229,7 +230,7 @@ export function RulesDialog({
   if (rules?.commission_rate != null)
     costs.push([
       "手續費",
-      `${pct(rules.commission_rate)} × 你的折扣（${discountLabel(discount)}），每筆最低 ${rules.commission_min ?? 20} 元`,
+      `${pct(rules.commission_rate)} × 你的折扣（${discountLabel(discount)}），每筆最低 ${boardMinCommission(rules)} 元`,
     ]);
   if (rules?.tax_rate != null) costs.push(["證券交易稅（賣出）", pct(rules.tax_rate)]);
   if (rules?.etf_tax_rate != null) costs.push(["ETF 交易稅（賣出）", pct(rules.etf_tax_rate)]);

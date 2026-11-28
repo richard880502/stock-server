@@ -60,7 +60,13 @@ export type Position = {
   market: "TW" | "TWO";
   shares: number;
   lots: number;
+  /** Sellable now through board-lot orders (whole 張 of it can be sold). */
   available_shares: number;
+  /**
+   * Sellable now through odd-lot orders: only shares held since before today, less working
+   * sells. Absent on an API older than this field; use `oddAvailableShares` to read it.
+   */
+  odd_available_shares?: number;
   avg_cost: number;
   cost_basis: number;
   price: number;
@@ -215,6 +221,9 @@ export type PaperRules = {
   price_limit_pct?: number;
   slippage_ticks?: number;
   commission_rate?: number;
+  /** Board-lot commission minimum per order (NT$); what the API sends. */
+  min_commission?: number;
+  /** Older spelling of `min_commission`, still tolerated. */
   commission_min?: number;
   tax_rate?: number;
   etf_tax_rate?: number;
