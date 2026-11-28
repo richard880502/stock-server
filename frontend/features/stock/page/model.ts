@@ -8,6 +8,7 @@ export const SECTION_LINKS: { id: StockSection; label: string }[] = [
   { id: "summary", label: "結論" },
   { id: "chart", label: "走勢" },
   { id: "evidence", label: "證據" },
+  { id: "sentiment", label: "輿論" },
   { id: "profile", label: "全貌" },
   { id: "chips", label: "籌碼" },
 ];

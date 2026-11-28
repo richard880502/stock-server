@@ -10,6 +10,8 @@ import { ChipPanel } from "@/features/signal/chip-panel";
 import { AlertsCard, FactorsCard, type SourcedAlert } from "@/features/signal/evidence-cards";
 import { VerdictHero } from "@/features/signal/verdict-hero";
 import { paperLink } from "@/features/paper/paper-math";
+import { StockSentiment } from "@/features/sentiment/stock-sentiment";
+import { bothUnavailable, useStockSentiment } from "@/features/sentiment/use-sentiment";
 import { AiRail } from "@/features/terminal/ai-rail";
 import { useNow } from "@/features/terminal/rail-now";
 import { useSession } from "@/lib/api/session";
@@ -119,6 +121,9 @@ function StockPageBody({ symbol }: { symbol: string }) {
     symbol,
   });
 
+  const sentiment = useStockSentiment(symbol, /^\d{4}-\d{2}-\d{2}$/.test(query.asOf ?? "") ? (query.asOf as string) : null);
+  const sentimentHidden = bothUnavailable(sentiment.media.view, sentiment.crowd.view);
+
   const ready = Boolean(signal) && synced;
   const activeSection = useActiveSection(ready);
   useHashScroll(ready, symbol);
@@ -198,6 +203,11 @@ function StockPageBody({ symbol }: { symbol: string }) {
             </div>
           </div>
         </Cell>
+        {!sentimentHidden && (
+          <Cell id="sentiment" className={`stock-main sentiment${dim}`}>
+            <StockSentiment state={sentiment} />
+          </Cell>
+        )}
         <Cell id="profile" className="stock-main">
           {etf ? (
             // Price-based analysis applies to an ETF; filings, holders and chip data do not exist for it.
@@ -233,7 +243,7 @@ function StockPageBody({ symbol }: { symbol: string }) {
   return (
     <div className="stock-page">
       <StockHeader symbol={symbol} name={name} price={price} liveEnabled={liveEnabled} />
-      <SectionNav active={activeSection} />
+      <SectionNav active={activeSection} hideSentiment={sentimentHidden} />
       {body}
     </div>
   );

@@ -7,7 +7,7 @@ import { normalizeSymbolInput } from "./symbols";
  */
 export const STOCK_ROUTE_PREFIX = "/stock/";
 
-export type StockSection = "summary" | "chart" | "evidence" | "profile" | "chips";
+export type StockSection = "summary" | "chart" | "evidence" | "sentiment" | "profile" | "chips";
 
 /** Link to a stock's page, optionally at one of its sections. */
 export function stockHref(symbol: string, section?: StockSection): string {
