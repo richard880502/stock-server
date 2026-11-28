@@ -7,6 +7,7 @@ import type {
   OrderSide,
   OrderStatus,
   OrderType,
+  OrderUnit,
   PaperRules,
   Position,
   PriceSource,
@@ -16,6 +17,22 @@ import { directionOf, formatSigned } from "@/lib/format";
 import { normalizeSymbolInput } from "@/lib/symbols";
 
 export const BOARD_LOT = 1000;
+export const ODD_MAX_SHARES = 999;
+/** Odd-lot commission minimum when the rules do not say (brokers commonly charge NT$1). */
+export const ODD_MIN_COMMISSION_DEFAULT = 1;
+
+export const ODD_LOT_NOTE_DEFAULT =
+  "零股以整股成交價模擬撮合；實際零股行情可能略有不同。當日有效，不可當沖。";
+export const ODD_LIMIT_ONLY_REASON = "零股只能掛限價單";
+
+/** The 零股 option is offered only when the API announced it (never send `unit: "odd"` blind). */
+export const oddLotEnabled = (rules: PaperRules | null | undefined): boolean =>
+  rules?.odd_lot != null && typeof rules.odd_lot === "object" && rules.odd_lot.enabled !== false;
+
+export const oddMinCommission = (rules: PaperRules | null | undefined): number => {
+  const value = rules?.odd_lot?.min_commission;
+  return typeof value === "number" && value >= 0 ? value : ODD_MIN_COMMISSION_DEFAULT;
+};
 
 /** Taiwan stock tick table; only a fallback until GET /paper/rules answers. */
 export const DEFAULT_TICK_BANDS: TickBand[] = [
@@ -108,6 +125,14 @@ export function parseLots(text: string): number | null {
   return value >= 1 && Number.isSafeInteger(value) ? value : null;
 }
 
+/** Share count (1-999) from text; null unless a whole number in range. */
+export function parseShares(text: string): number | null {
+  const cleaned = text.replace(/,/g, "").trim();
+  if (!/^\d+$/.test(cleaned)) return null;
+  const value = Number(cleaned);
+  return value >= 1 && value <= ODD_MAX_SHARES ? value : null;
+}
+
 /** Commission for an amount: rate x discount, with the per-order minimum (rounded up = conservative). */
 export function estimateCommission(
   amount: number,
@@ -140,6 +165,43 @@ export function maxBuyLots(input: {
   while (lots > 0 && cost(lots) > availableCash) lots -= 1;
   while (cost(lots + 1) <= availableCash) lots += 1;
   return Math.max(0, lots);
+}
+
+/**
+ * Most shares (capped at 999, the odd-lot order limit) that cash can cover for a buy at
+ * `price`. Uses the same cost helper as the lot path, but with the odd-lot commission minimum.
+ */
+export function maxBuyShares(input: {
+  availableCash: number;
+  price: number;
+  discount?: number;
+  rules?: PaperRules | null;
+}): number {
+  const { availableCash, price, discount = 1, rules } = input;
+  if (!(availableCash > 0) || !(price > 0)) return 0;
+  const costRules = {
+    commission_rate: rules?.commission_rate,
+    commission_min: oddMinCommission(rules),
+  } as Pick<PaperRules, "commission_rate" | "commission_min">;
+  const cost = (shares: number) => {
+    const amount = shares * price;
+    return amount + estimateCommission(amount, discount, costRules);
+  };
+  const rate = rules?.commission_rate ?? 0.001425;
+  let shares = Math.min(ODD_MAX_SHARES, Math.floor(availableCash / (price * (1 + rate * discount))));
+  while (shares > 0 && cost(shares) > availableCash) shares -= 1;
+  while (shares < ODD_MAX_SHARES && cost(shares + 1) <= availableCash) shares += 1;
+  return Math.max(0, shares);
+}
+
+/** Sellable shares through ONE odd-lot order: min(999, sellable shares). */
+export const maxSellShares = (position: Pick<Position, "available_shares"> | null | undefined) =>
+  position ? Math.max(0, Math.min(ODD_MAX_SHARES, position.available_shares)) : 0;
+
+/** The odd remainder of a holding that can be sold now (0 when none). */
+export function sellableOddShares(position: Pick<Position, "shares" | "available_shares" | "odd_shares">): number {
+  const odd = position.odd_shares ?? position.shares % BOARD_LOT;
+  return Math.max(0, Math.min(odd, position.available_shares, ODD_MAX_SHARES));
 }
 
 /** Sellable 張 of a position (settled / unreserved shares only). */
@@ -285,6 +347,26 @@ export const RANGE_DAYS: Record<EquityRange, number> = { "1m": 30, "3m": 90, all
 
 /* ---- Deep link & request bodies ---------------------------------------------------------- */
 
+export type QuantityLike = { unit?: OrderUnit | null; lots?: number | null; shares?: number | null };
+
+/** 「2 張」 for board lots, 「350 股」 for an odd-lot order; "—" when the fields are missing. */
+export function formatQuantity(q: QuantityLike | null | undefined): string {
+  if (!q) return "—";
+  if (q.unit === "odd") return q.shares == null ? "—" : `${formatMoney(q.shares)} 股`;
+  if (q.lots != null && (q.lots > 0 || q.shares == null)) return `${formatMoney(q.lots)} 張`;
+  if (q.shares != null) return formatHolding(q.shares);
+  return "—";
+}
+
+/** A holding in shares: 「1 張 50 股」 / 「50 股」 / 「3 張」. */
+export function formatHolding(shares: number | null | undefined): string {
+  if (shares == null || !Number.isFinite(shares) || shares < 0) return "—";
+  const lots = Math.floor(shares / BOARD_LOT);
+  const rest = shares % BOARD_LOT;
+  if (lots === 0) return `${rest} 股`;
+  return rest === 0 ? `${formatMoney(lots)} 張` : `${formatMoney(lots)} 張 ${rest} 股`;
+}
+
 export type DeepLink = { symbol: string | null; side: OrderSide | null; lots: number | null };
 
 /** `/paper?symbol=2330.TW&side=buy&lots=2`; anything unrecognised is ignored. */
@@ -309,10 +391,20 @@ export function buildOrderBody(input: {
   orderType: OrderType;
   priceText: string;
   lotsText: string;
+  /** "odd" builds a 零股 limit order from `sharesText`; anything else is today's lot body. */
+  unit?: OrderUnit;
+  sharesText?: string;
 }): OrderRequest | null {
   const symbol = input.symbol ? normalizeSymbolInput(input.symbol) : null;
+  if (!symbol) return null;
+  if (input.unit === "odd") {
+    const shares = parseShares(input.sharesText ?? "");
+    const oddPrice = parsePrice(input.priceText);
+    if (shares === null || oddPrice === null || input.orderType !== "limit") return null;
+    return { symbol, side: input.side, order_type: "limit", limit_price: round2(oddPrice), unit: "odd", shares };
+  }
   const lots = parseLots(input.lotsText);
-  if (!symbol || lots === null) return null;
+  if (lots === null) return null;
   if (input.orderType === "market") return { symbol, side: input.side, order_type: "market", lots };
   const price = parsePrice(input.priceText);
   if (price === null) return null;

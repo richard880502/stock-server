@@ -8,6 +8,8 @@ type Init = Pick<RequestInit, "signal">;
 
 export type OrderSide = "buy" | "sell";
 export type OrderType = "market" | "limit";
+/** 整股 (board lots) or 盤中零股 (1-999 shares); absent on an API older than odd lots = "lot". */
+export type OrderUnit = "lot" | "odd";
 export type OrderStatus = "working" | "filled" | "cancelled" | "expired" | "rejected";
 export type PriceSource = "tick" | "snapshot" | "minute_bar" | "open";
 
@@ -69,6 +71,8 @@ export type Position = {
   unrealized_pct: number;
   day_change_pct: number | null;
   weight_pct: number;
+  /** shares mod 1000 (the part that is not a whole 張); absent on an API older than odd lots. */
+  odd_shares?: number;
   /** Cash dividends received on this holding (not part of the price-only unrealized figures). */
   dividend_income?: number;
 };
@@ -105,6 +109,10 @@ export type Order = {
   order_type: OrderType;
   limit_price: number | null;
   lots: number;
+  /** Absent on an API older than odd lots (= "lot"). */
+  unit?: OrderUnit;
+  /** Total shares (lots x 1000 for board lots); absent on an older API. */
+  shares?: number;
   status: OrderStatus;
   source: "manual" | "ai";
   session_date: string;
@@ -125,6 +133,7 @@ export type OrderPreview = {
   order_type: OrderType;
   lots: number;
   shares: number;
+  unit?: OrderUnit;
   reference_price: number | null;
   last_price: number | null;
   last_price_time: string | null;
@@ -164,7 +173,11 @@ export type OrderRequest = {
   side: OrderSide;
   order_type: OrderType;
   limit_price?: number;
-  lots: number;
+  /** Board lots; omitted for an odd-lot order. */
+  lots?: number;
+  /** Only sent when announced by rules.odd_lot: "odd" with `shares` (1-999), limit orders only. */
+  unit?: OrderUnit;
+  shares?: number;
   note?: string;
   /** The AI proposal this order accepts (sent with the real submit only, never the preview). */
   proposal_id?: string;
@@ -185,7 +198,18 @@ export type TickBand = { min: number; max: number | null; tick: number };
  * GET /paper/rules. The contract says only "the effective cost/tick/limit/slippage rules as
  * data", so every field is optional and unknown extras are kept for display.
  */
+export type OddLotRules = {
+  enabled?: boolean;
+  min_shares?: number;
+  max_shares?: number;
+  min_commission?: number;
+  order_types?: string[];
+  note?: string;
+};
+
 export type PaperRules = {
+  /** Absent on an API older than odd lots: the 零股 option stays hidden. */
+  odd_lot?: OddLotRules;
   tick_bands?: TickBand[];
   board_lot?: number;
   price_limit_pct?: number;

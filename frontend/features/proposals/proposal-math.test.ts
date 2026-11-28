@@ -23,6 +23,7 @@ import {
   PROPOSAL_BUY,
   PROPOSAL_EXPIRED,
   PROPOSAL_HOLD,
+  PROPOSAL_ODD,
   PROPOSAL_SPARSE,
 } from "./fixtures";
 
@@ -170,5 +171,24 @@ describe("planSummary", () => {
   it("lists what is known and falls back to a dash", () => {
     expect(planSummary(PROPOSAL_BUY)).toBe("限價 2,175 · 1 張 · 停損 2,090 · 停利 2,320");
     expect(planSummary(PROPOSAL_SPARSE)).toBe("—");
+  });
+});
+
+describe("odd-lot proposals", () => {
+  it("prefills 零股 with the share count and no lots", () => {
+    const fill = prefillFromProposal(PROPOSAL_ODD);
+    expect(fill).toMatchObject({ unit: "odd", shares: 120, limitPrice: 2175, proposalId: "p-odd" });
+    expect(fill?.lots).toBeUndefined();
+  });
+  it("summarises the plan in shares", () => {
+    expect(planSummary(PROPOSAL_ODD)).toBe("限價 2,175 · 120 股 · 停損 2,090 · 停利 2,320");
+  });
+  it("drops the link when the unit changes", () => {
+    const link = { id: "p-odd", symbol: "2330.TW", side: "buy" as const, unit: "odd" as const };
+    expect(keepProposalLink(link, { symbol: "2330.TW", side: "buy", unit: "odd" })).toBe(link);
+    expect(keepProposalLink(link, { symbol: "2330.TW", side: "buy", unit: "lot" })).toBeNull();
+    const lotLink = { id: "p-buy", symbol: "2330.TW", side: "buy" as const };
+    expect(keepProposalLink(lotLink, { symbol: "2330.TW", side: "buy" })).toBe(lotLink);
+    expect(keepProposalLink(lotLink, { symbol: "2330.TW", side: "buy", unit: "odd" })).toBeNull();
   });
 });

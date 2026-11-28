@@ -15,6 +15,8 @@ export type ProposalOrder = {
   order_type?: string | null;
   limit_price?: number | null;
   lots?: number | null;
+  unit?: "lot" | "odd" | null;
+  shares?: number | null;
   est_amount?: number | null;
 };
 

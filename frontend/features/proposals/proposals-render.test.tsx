@@ -8,11 +8,13 @@ import {
   PROPOSAL_EXPIRED,
   PROPOSAL_HOLD,
   PROPOSAL_MISALIGNED,
+  PROPOSAL_ODD,
   PROPOSAL_REJECTED,
   PROPOSAL_SELL,
   PROPOSAL_SPARSE,
   PROPOSAL_SUPERSEDED,
 } from "./fixtures";
+import { RULES, RULES_ODD } from "@/features/paper/paper-fixtures";
 import { OrderTicket, type TicketPrefill } from "@/features/paper/order-ticket";
 import { ProposalCard } from "./proposal-card";
 import { ProposalHistoryRow } from "./proposals-panel";
@@ -43,6 +45,14 @@ describe("ProposalCard", () => {
     expect(out).toContain("帶入模擬下單");
     expect(out).toContain("/paper?proposal=p-buy");
     expect(out).toContain("不採用");
+  });
+
+  it("odd-lot proposal: plan grid shows 股數 and the odd_lot info check", () => {
+    const out = card(PROPOSAL_ODD);
+    expect(out).toContain("股數");
+    expect(out).toContain("120 股");
+    expect(out).not.toContain(">張數<");
+    expect(out).toContain("資金不足一張，改以零股 120 股提案");
   });
 
   it("shows adjusted checks above the fold, not inside a disclosure", () => {
@@ -208,12 +218,12 @@ describe("order ticket from a proposal", () => {
     day_pnl: 0, day_return_pct: 0, positions_count: 0, working_orders: 0, commission_discount: 1,
     allow_day_trade: false, created_at: "2026-11-01T00:00:00Z", prices_as_of: null,
   };
-  const ticket = (prefill: TicketPrefill | null) =>
+  const ticket = (prefill: TicketPrefill | null, rules: Parameters<typeof OrderTicket>[0]["rules"] = null) =>
     html(
       <OrderTicket
         account={account}
         positions={[]}
-        rules={null}
+        rules={rules}
         rulesLoading={false}
         rulesError={null}
         prefill={prefill}
@@ -229,6 +239,38 @@ describe("order ticket from a proposal", () => {
     expect(out).toContain("來自 AI 提案 · 你可以修改價格與張數");
     expect(out).toContain("#proposal-p-buy");
     expect(out).toContain('value="2175"');
+  });
+
+  it("odd-lot proposal: 零股 mode with shares, quick picks, disabled 市價 and the notes", () => {
+    const out = ticket(
+      { nonce: 1, symbol: "2330.TW", side: "buy", unit: "odd", shares: 120, limitPrice: 2175, proposalId: "p-odd" },
+      RULES_ODD,
+    );
+    expect(out).toContain("來自 AI 提案");
+    expect(out).toContain('value="120"');
+    for (const text of ["整股", "零股", "股數", "10 股", "50 股", "100 股", "500 股", "最大可買", "零股只能掛限價單", "實際零股行情可能略有不同"])
+      expect(out).toContain(text);
+    expect(out).toMatch(/role="radio"[^>]*disabled=""[^>]*>市價|disabled=""[^>]*role="radio"[^>]*>市價/);
+    expect(out).not.toContain("張數（1 張");
+    // 640,000 cash at 2,175 per share, commission 0.1425% (min NT$1): 293 shares
+    expect(out).toContain("最大可買 293 股");
+  });
+
+  it("hides the 零股 option when the API did not announce it (or turned it off)", () => {
+    const prefill: TicketPrefill = { nonce: 1, symbol: "2330.TW", side: "buy", unit: "odd", shares: 120, limitPrice: 2175 };
+    for (const rules of [null, RULES, { ...RULES_ODD, odd_lot: { enabled: false } }]) {
+      const out = ticket(prefill, rules);
+      expect(out).not.toContain("交易單位");
+      expect(out).not.toContain("零股");
+      expect(out).toContain("張數（1 張");
+    }
+    expect(ticket({ nonce: 1, symbol: "2330.TW", side: "buy" }, RULES_ODD)).toContain("交易單位");
+  });
+
+  it("uses the API's odd-lot note when it sends one", () => {
+    const rules = { ...RULES_ODD, odd_lot: { enabled: true, note: "自訂零股說明" } };
+    const out = ticket({ nonce: 1, symbol: "2330.TW", side: "buy", unit: "odd", shares: 5, limitPrice: 100 }, rules);
+    expect(out).toContain("自訂零股說明");
   });
 
   it("shows no banner for an ordinary prefill", () => {

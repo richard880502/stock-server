@@ -15,6 +15,7 @@ import {
   postTransfer,
   type AccountPatch,
   type OrderSide,
+  type OrderUnit,
   type Position,
   resetAccount,
   type TransferBody,
@@ -33,7 +34,16 @@ import { EquityCard } from "./equity-card";
 import { OrderTicket, type TicketPrefill } from "./order-ticket";
 import "@/features/proposals/proposals.css";
 import { OrdersPanel } from "./orders-panel";
-import { applyLivePrices, type EquityRange, maxSellLots, parseDeepLink, RANGE_DAYS } from "./paper-math";
+import {
+  applyLivePrices,
+  type EquityRange,
+  maxSellLots,
+  maxSellShares,
+  oddLotEnabled,
+  parseDeepLink,
+  RANGE_DAYS,
+  sellableOddShares,
+} from "./paper-math";
 import { PaperDialog, SIM_DISCLAIMER, SimBadge } from "./paper-ui";
 import { PositionsTable } from "./positions-table";
 import { ResetAmountField, TransferForm } from "./transfer-forms";
@@ -214,13 +224,16 @@ export function PaperPage() {
       closeDialog();
     });
 
-  const trade = (position: Position, side: OrderSide) => {
+  const trade = (position: Position, side: OrderSide, unit: OrderUnit = "lot") => {
+    const odd = side === "sell" && unit === "odd" && oddLotEnabled(rules.data);
     setPrefill((previous) => ({
       nonce: (previous?.nonce ?? 0) + 1,
       symbol: position.symbol,
       name: position.name,
       side,
-      lots: side === "sell" ? Math.max(1, maxSellLots(position)) : 1,
+      ...(odd
+        ? { unit: "odd" as const, shares: Math.max(1, position.available_shares >= 1000 ? sellableOddShares(position) : maxSellShares(position)) }
+        : { lots: side === "sell" ? Math.max(1, maxSellLots(position)) : 1 }),
     }));
     setSheetOpen(true);
   };
@@ -323,6 +336,7 @@ export function PaperPage() {
             loading={detail.loading}
             stale={detail.stale}
             onTrade={trade}
+            oddEnabled={oddLotEnabled(rules.data)}
           />
           {accountId && (
             <ProposalsPanel accountId={accountId} refreshToken={proposalsToken} onUse={fillFromProposal} />

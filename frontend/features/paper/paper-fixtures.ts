@@ -326,3 +326,68 @@ export const EQUITY_POINTS_WITH_DEPOSIT: EquityPoint[] = EQUITY_POINTS.map((poin
       ? { ...point, equity: point.equity + 1_000_000, cash: point.cash + 1_000_000, net_transfer: 0 }
       : { ...point, net_transfer: 0 },
 );
+
+/** Rules from an API that announces odd lots (盤中零股). */
+export const RULES_ODD: PaperRules = {
+  ...RULES,
+  odd_lot: {
+    enabled: true,
+    min_shares: 1,
+    max_shares: 999,
+    min_commission: 1,
+    order_types: ["limit"],
+    note: "零股以整股成交價模擬撮合；實際零股行情可能略有不同。",
+  },
+};
+
+/** 1 lot + 50 shares; everything sellable. */
+export const POSITION_MIXED: Position = {
+  ...POSITION_WIN,
+  symbol: "2454.TW",
+  name: "聯發科",
+  shares: 1050,
+  lots: 1,
+  odd_shares: 50,
+  available_shares: 1050,
+  avg_cost: 1500,
+  cost_basis: 1_575_000,
+  price: 1520,
+  market_value: 1_596_000,
+};
+
+/** Below one lot: only a 零股 sell is possible. */
+export const POSITION_SUB_LOT: Position = {
+  ...POSITION_MIXED,
+  symbol: "2317.TW",
+  name: "鴻海",
+  shares: 350,
+  lots: 0,
+  odd_shares: 350,
+  available_shares: 350,
+  price: 200,
+  avg_cost: 190,
+  cost_basis: 66_500,
+  market_value: 70_000,
+};
+
+export const ORDER_ODD: Order = {
+  ...ORDER_WORKING,
+  id: "ord-odd",
+  symbol: "2454.TW",
+  name: "聯發科",
+  lots: 0,
+  unit: "odd",
+  shares: 350,
+  source: "ai",
+  limit_price: 1500,
+};
+
+export const FILL_ODD: Fill = { ...FILL_BUY, id: "fill-odd", shares: 350, price: 1500, amount: 525_000, commission: 748 };
+
+export const PREVIEW_ODD: OrderPreview = {
+  ...PREVIEW_BASE,
+  lots: 0,
+  shares: 350,
+  unit: "odd",
+  warnings: [],
+};
