@@ -21,6 +21,9 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_FEED_ITEMS = 200
 USER_AGENT = "Mozilla/5.0 (compatible; quant-signal-news/1.0)"
 _HEADERS = {"User-Agent": USER_AGENT}
+# The whole-feed path names no product, project or owner; the older providers keep theirs.
+FEED_USER_AGENT = "research-reader/1.0 (rss; low volume)"
+_FEED_HEADERS = {"User-Agent": FEED_USER_AGENT}
 _ENTITY_DECLARATION = re.compile(r"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
 
 
@@ -220,7 +223,7 @@ class RssFeedProvider:
         self.urls = [url.strip() for url in urls if url.strip()]
         self._owned_client = client is None
         self.client = client or httpx.AsyncClient(
-            timeout=20, follow_redirects=True, headers=_HEADERS
+            timeout=20, follow_redirects=True, headers=_FEED_HEADERS
         )
 
     async def __aenter__(self) -> RssFeedProvider:
@@ -248,7 +251,7 @@ class RssFeedProvider:
         return f"rss:{RssFeedProvider.publisher_host(url)}"[:64]
 
     async def fetch_url(self, url: str) -> list[RawHeadline]:
-        text = await read_limited(self.client, url)
+        text = await read_limited(self.client, url, headers=_FEED_HEADERS)
         return parse_feed(
             text, source=self.source_for(url), fetched_at=datetime.now(UTC), base_url=url
         )
@@ -273,7 +276,9 @@ class RssFeedProvider:
             conditional["If-None-Match"] = etag
         if last_modified:
             conditional["If-Modified-Since"] = last_modified
-        async with self.client.stream("GET", url, headers={**_HEADERS, **conditional}) as response:
+        async with self.client.stream(
+            "GET", url, headers={**_FEED_HEADERS, **conditional}
+        ) as response:
             status = response.status_code
             if status == 304:
                 return FeedPoll([], 304, etag, last_modified, not_modified=True)

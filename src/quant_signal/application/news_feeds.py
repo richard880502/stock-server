@@ -24,6 +24,12 @@ TAIPEI = ZoneInfo("Asia/Taipei")
 # sharing this process needs the event loop and the upstream is busiest.
 BLACKOUTS = ((time(8, 55), time(9, 10)), (time(13, 20), time(13, 40)))
 SEARCH_STATE_URL = "search:google_news_rss"
+# Human-readable publisher names for the default feeds, keyed by publisher host.
+PUBLISHER_NAMES = {
+    "cna.com.tw": "中央社",
+    "news.ltn.com.tw": "自由時報",
+    "tw.yahoo.com": "Yahoo奇摩",
+}
 
 
 @dataclass(frozen=True)
@@ -149,3 +155,22 @@ def after_attempt(
             "requests_count": count,
         }
     )
+
+
+def display_source(source: str) -> str:
+    """``rss:cna.com.tw`` -> ``中央社 (cna.com.tw)``: the publisher's name plus its host, as the
+    RSS terms ask for attribution. Other sources are shown as they are."""
+    if not source.startswith("rss:"):
+        return source
+    host = source.removeprefix("rss:")
+    name = PUBLISHER_NAMES.get(host)
+    return f"{name} ({host})" if name else host
+
+
+def ai_input_allowed(source: str, allowed_hosts: list[str]) -> bool:
+    """May a headline from this source be placed in an AI prompt? Only feed sources whose
+    publisher host is listed in ``news_feed_ai_input_hosts``."""
+    if not source.startswith("rss:"):
+        return False
+    host = source.removeprefix("rss:")
+    return any(host_matches(host, allowed) for allowed in allowed_hosts)

@@ -13,11 +13,12 @@ from media_support import FakeLLM, Transport, make_service, seeded_repo
 from quant_signal.adapters.rest.main import app, get_repository
 from quant_signal.adapters.rest.security import Principal, require_principal
 from quant_signal.application.news_job import run_news_slot
+from quant_signal.application.news_matching import headline_hash
 from quant_signal.application.news_media_queries import MediaService
 from quant_signal.application.news_sync import NewsSentimentSyncService, NewsSourceBlocked
 from quant_signal.application.official_evidence import BLOCK_KEYS, build_official_blocks
 from quant_signal.domain.media import FeedNewsItem, NewsDaily
-from quant_signal.domain.models import Instrument
+from quant_signal.domain.models import Instrument, NewsItem
 from quant_signal.infrastructure.providers.news import (
     GoogleNewsRssProvider,
     RawHeadline,
@@ -292,6 +293,7 @@ def test_market_route_matches_the_contract(client) -> None:
         "count",
         "sources",
         "z",
+        "level",
         "balance",
         "label",
         "sample",
@@ -450,3 +452,147 @@ def test_search_slots_moved_off_the_rate_limited_morning_slot() -> None:
 
     defaults = Settings(_env_file=None)
     assert defaults.news_sync_time == "10:20,15:40" and defaults.news_sync_max_symbols == 20
+
+
+# --- feed headlines reaching the AI, display names, level parity ---------------------------------
+
+
+def feed_row(source: str, n: int, title: str, *, hours_ago: float = 5, avail_ago: float = 4):
+    now = datetime(2026, 11, 27, 6, tzinfo=UTC)  # 14:00 Taipei on AS_OF
+    return FeedNewsItem(
+        symbol="2330.TW",
+        headline=title,
+        headline_hash=headline_hash(title),
+        url=f"https://{source.removeprefix('rss:')}/{n}",
+        source=source,
+        published_at=now - timedelta(hours=hours_ago),
+        sentiment_label="bullish",
+        sentiment_score=0.5,
+        available_at=now - timedelta(hours=avail_ago),
+        classified_at=now - timedelta(hours=avail_ago),
+    )
+
+
+async def prompt_json(repo, as_of=AS_OF, **kw) -> tuple[list, str]:
+    from quant_signal.application.llm_analysis import news_prompt_entries, select_news_items
+
+    items = await select_news_items(repo, "2330.TW", as_of, **kw)
+    return items, json.dumps(news_prompt_entries(items, headline_chars=120), ensure_ascii=False)
+
+
+async def test_only_permitted_feed_hosts_reach_the_prompt() -> None:
+    repo = await seeded_repo()
+    await repo.upsert_feed_news(
+        [
+            feed_row("rss:cna.com.tw", 1, "台積電中央社獨家消息"),
+            feed_row("rss:news.ltn.com.tw", 2, "台積電自由時報消息"),
+            feed_row("rss:tw.yahoo.com", 3, "台積電雅虎消息"),
+        ]
+    )
+    items, payload = await prompt_json(repo, ai_input_hosts=["cna.com.tw"])
+    assert [i.source for i in items] == ["rss:cna.com.tw"]
+    assert "中央社獨家" in payload and "自由時報" not in payload and "雅虎" not in payload
+    assert "ltn.com.tw" not in payload and "yahoo" not in payload
+    # the user-facing list still shows every source, with name and host
+    media = await MediaService(repo).stock("2330.TW", as_of=AS_OF)
+    assert {h.source for h in media.headlines} == {
+        "中央社 (cna.com.tw)",
+        "自由時報 (news.ltn.com.tw)",
+        "Yahoo奇摩 (tw.yahoo.com)",
+    }
+    assert {h.title for h in media.headlines} == {
+        "台積電中央社獨家消息",
+        "台積電自由時報消息",
+        "台積電雅虎消息",
+    }
+
+
+async def test_default_permitted_list_is_cna_only_and_empty_list_reproduces_today() -> None:
+    from quant_signal.settings import Settings
+
+    assert Settings(_env_file=None).news_feed_ai_input_hosts == "cna.com.tw"
+    repo = await seeded_repo()
+    repo.instruments["2330.TW"] = Instrument(symbol="2330.TW", name="台積電", market="TW")
+    old = datetime(2026, 11, 26, 3, tzinfo=UTC)
+    await repo.upsert_news_items(
+        [
+            NewsItem(
+                symbol="2330.TW",
+                headline="搜尋路徑的新聞",
+                url="https://g.test/1",
+                source="google_news_rss",
+                published_at=old,
+                retrieved_at=old,
+                available_at=old,
+            )
+        ]
+    )
+    await repo.upsert_feed_news([feed_row("rss:cna.com.tw", 1, "台積電中央社獨家消息")])
+    from quant_signal.application.llm_analysis import select_news_items
+
+    today = await repo.list_news_items("2330.TW", end=AS_OF, start=AS_OF - timedelta(days=6))
+    assert await select_news_items(repo, "2330.TW", AS_OF, ai_input_hosts=[]) == today
+    assert len(await select_news_items(repo, "2330.TW", AS_OF, ai_input_hosts=["cna.com.tw"])) == 2
+
+
+async def test_feed_rows_dedupe_against_the_search_path_and_respect_cap_and_time() -> None:
+    repo = await seeded_repo()
+    repo.instruments["2330.TW"] = Instrument(symbol="2330.TW", name="台積電", market="TW")
+    moment = datetime(2026, 11, 27, 1, tzinfo=UTC)
+    await repo.upsert_news_items(
+        [
+            NewsItem(
+                symbol="2330.TW",
+                headline="台積電法說會創高 - 經濟日報",
+                url="https://g.test/dup",
+                source="google_news_rss",
+                published_at=moment,
+                retrieved_at=moment,
+                available_at=moment,
+            )
+        ]
+    )
+    feeds = [feed_row("rss:cna.com.tw", 0, "台積電法說會創高", hours_ago=6)]
+    feeds += [
+        feed_row("rss:cna.com.tw", n, f"台積電消息{n}", hours_ago=5 - n * 0.1) for n in range(1, 12)
+    ]
+    await repo.upsert_feed_news(feeds)
+    items, _ = await prompt_json(repo, ai_input_hosts=["cna.com.tw"])
+    assert len(items) == 8  # the existing cap
+    assert [i.headline for i in items][:2] == ["台積電消息11", "台積電消息10"]  # newest first
+    from quant_signal.application.llm_analysis import select_news_items
+
+    wide = await select_news_items(repo, "2330.TW", AS_OF, limit=50, ai_input_hosts=["cna.com.tw"])
+    assert sum("法說會創高" in i.headline for i in wide) == 1  # the duplicate collapses
+
+
+async def test_feed_headlines_follow_the_available_at_cutoff() -> None:
+    repo = await seeded_repo()
+    # published Friday but first held on Saturday: invisible to a Friday analysis
+    late = feed_row("rss:cna.com.tw", 1, "台積電週五發布週六才抓到")
+    late = late.model_copy(
+        update={
+            "available_at": datetime(2026, 11, 28, 2, tzinfo=UTC),
+            "classified_at": datetime(2026, 11, 28, 2, tzinfo=UTC),
+        }
+    )
+    await repo.upsert_feed_news([late])
+    friday, _ = await prompt_json(repo, ai_input_hosts=["cna.com.tw"])
+    assert friday == []
+    sunday, _ = await prompt_json(repo, as_of=date(2026, 11, 29), ai_input_hosts=["cna.com.tw"])
+    assert [i.headline for i in sunday] == ["台積電週五發布週六才抓到"]
+
+
+async def test_market_row_level_matches_the_stock_route_for_the_same_day() -> None:
+    repo = await seeded_media()
+    await repo.append_news_daily([daily("2603.TW", AS_OF, 2, neu=2)])
+    market = await MediaService(repo).market(as_of=AS_OF, limit=10)
+    rows = [*market.most_covered, *market.most_bullish, *market.most_bearish]
+    assert rows
+    for row in rows:
+        stock = await MediaService(repo).stock(row.symbol, as_of=AS_OF)
+        assert row.level == stock.attention.level and row.z == stock.attention.z
+    assert {r.symbol: r.level for r in market.most_covered}["2330.TW"] == "high"
+    assert {r.symbol: r.level for r in market.most_covered}[
+        "2603.TW"
+    ] == "normal"  # 2 < 3 headlines

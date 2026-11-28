@@ -177,6 +177,7 @@ class MarketMediaRow(BaseModel):
     count: int = 0
     sources: int = 0
     z: float | None = None
+    level: AttentionLevel = "unknown"
     balance: float | None = None
     label: ToneLabel | None = None
     sample: int = 0

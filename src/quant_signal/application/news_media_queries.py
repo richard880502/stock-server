@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 
-from quant_signal.application.news_feeds import TAIPEI, resolve_feeds
+from quant_signal.application.news_feeds import TAIPEI, display_source, resolve_feeds
 from quant_signal.application.news_matching import clean_text
 from quant_signal.application.news_media import day_start
 from quant_signal.application.ports import QuantRepository
@@ -192,7 +192,7 @@ class MediaService:
                 MediaHeadline(
                     id=digest[:8],
                     title=clean_text(newest.headline, limit=HEADLINE_MAX_CHARS),
-                    source=newest.source,
+                    source=display_source(newest.source),
                     published_at=newest.published_at,
                     label=label,
                     url=newest.url,
@@ -238,6 +238,7 @@ class MediaService:
                     count=count,
                     sources=today_row.sources if today_row else 0,
                     z=base.z,
+                    level=base.level,
                     balance=balance,
                     label=label,
                     sample=sample,

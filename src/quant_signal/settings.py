@@ -247,6 +247,12 @@ class Settings(BaseSettings):
     news_classify_run_rows: int = Field(default=60, ge=1)
     # Raw headline retention in days (daily aggregates are kept).
     news_retention_days: int = Field(default=180, ge=30)
+    # Publisher hosts whose feed headlines may be placed in an AI prompt. Only 中央社: its
+    # robots.txt (2026-11-29) declares `Content-signal: search=yes, ai-input=yes, ai-train=no`.
+    # 自由時報 and Yahoo state no AI-input permission, so their headlines are shown to users and
+    # counted in the aggregates but never sent to a model. Empty = no feed headline reaches a
+    # prompt (the behaviour before the media layer).
+    news_feed_ai_input_hosts: str = "cna.com.tw"
 
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

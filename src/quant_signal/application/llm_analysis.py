@@ -34,8 +34,9 @@ from quant_signal.domain.models import (
     LLMAnalysisReport,
     LLMJudgement,
     NewsItem,
+    taipei_day_end,
 )
-from quant_signal.settings import Settings
+from quant_signal.settings import Settings, get_settings
 
 PROMPT_VERSION = "quant_analyst_v4"
 DEBATE_PROMPT_VERSION = "debate_v5"
@@ -211,16 +212,54 @@ for _name in (
 
 
 async def select_news_items(
-    repository: QuantRepository, symbol: str, as_of: date, *, limit: int = NEWS_LIMIT
+    repository: QuantRepository,
+    symbol: str,
+    as_of: date,
+    *,
+    limit: int = NEWS_LIMIT,
+    ai_input_hosts: list[str] | None = None,
 ) -> list[NewsItem]:
     """The newest distinct headlines known by the end of ``as_of`` (Taipei), last 7 days.
 
     ``list_news_items(end=as_of)`` already enforces point-in-time on ``available_at``;
-    syndicated copies are collapsed by normalized-headline hash.
+    syndicated copies are collapsed by normalized-headline hash. Whole-feed headlines
+    (``news_feed_items``) join the search-path rows only from publishers listed in
+    ``news_feed_ai_input_hosts`` (default 中央社, whose robots.txt declares ``ai-input=yes``);
+    every other feed is shown to users but never reaches a prompt.
     """
-    items = await repository.list_news_items(
-        symbol, end=as_of, start=as_of - timedelta(days=NEWS_WINDOW_DAYS - 1)
+    start = as_of - timedelta(days=NEWS_WINDOW_DAYS - 1)
+    items = await repository.list_news_items(symbol, end=as_of, start=start)
+    hosts = (
+        ai_input_hosts
+        if ai_input_hosts is not None
+        else [h.strip() for h in get_settings().news_feed_ai_input_hosts.split(",") if h.strip()]
     )
+    if hosts:
+        from quant_signal.application.news_feeds import ai_input_allowed
+        from quant_signal.application.news_media import day_start
+
+        cutoff = taipei_day_end(as_of)
+        rows = await repository.media_raw_rows(
+            start=day_start(start), end=cutoff, symbols=[symbol], known_before=cutoff
+        )
+        items = [
+            *items,
+            *(
+                NewsItem(
+                    symbol=row.symbol,
+                    headline=row.headline,
+                    url=row.url,
+                    source=row.source,
+                    published_at=row.published_at,
+                    sentiment_label=row.label,
+                    retrieved_at=row.available_at,
+                    available_at=row.available_at,
+                    classified_at=row.classified_at,
+                )
+                for row in rows
+                if ai_input_allowed(row.source, hosts)
+            ),
+        ]
     chosen: list[NewsItem] = []
     seen: set[str] = set()
     for item in sorted(items, key=lambda row: row.published_at, reverse=True):

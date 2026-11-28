@@ -192,7 +192,7 @@ async def test_poll_sends_validators_and_a_304_costs_nothing() -> None:
     assert second.not_modified and second.items == []
     assert seen[1].headers["if-none-match"] == '"v1"'
     assert seen[1].headers["if-modified-since"] == "Sat, 28 Nov 2026 15:00:00 GMT"
-    assert "quant-signal-news" in seen[0].headers["user-agent"]
+    assert seen[0].headers["user-agent"] == "research-reader/1.0 (rss; low volume)"
 
 
 @pytest.mark.parametrize("status", [403, 429])
