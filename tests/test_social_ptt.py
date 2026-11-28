@@ -341,8 +341,9 @@ NAMES = {
         # 聯發科 is not 聯發, and the longer name consumes its prefix
         ("[新聞] 聯發科 營收創高", ["2454.TW"]),
         ("[新聞] 聯發 公布 營收 股價", ["9999.TW"]),
-        # an everyday two-character word without finance context is not a company
-        ("[閒聊] 今天中鋼好吃的便當", []),
+        # 中鋼 is on the shared matcher's list of unmistakable two-character company names
+        # (application/news_matching.py), so on the Stock board it counts even in small talk
+        ("[閒聊] 今天中鋼好吃的便當", ["2002.TW"]),
         ("[請益] 看好中鋼 還能買嗎", ["2002.TW"]),
         # a ranking naming more than three stocks is a round-up, attributed to none
         ("[情報] 2330 2454 2317 2409 買賣超排行", []),
