@@ -100,7 +100,7 @@ describe("stock section", () => {
     const small: StockMedia = { ...media, window: { count: 4, bullish: 2, neutral: 1, bearish: 1 }, tone: { label: "偏多", sample: 4 } };
     const out = html(<StockSentimentView media={ready(small)} crowd={unavailable()} now={now} />);
     expect(out).toContain("樣本不足 5 則，不顯示比例");
-    expect(out).not.toContain("（");
+    expect(out).not.toContain("sent-pct");
     expect(out).not.toContain("sent-bar");
   });
   it("null-heavy payloads render dashes and no NaN", () => {
