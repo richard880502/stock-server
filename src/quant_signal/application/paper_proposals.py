@@ -318,6 +318,8 @@ class PaperProposalService:
             side=result.side if result.has_order else None,
             limit_price=result.entry_price if result.has_order else None,
             lots=result.lots if result.has_order else None,
+            unit=result.unit if result.has_order else None,
+            shares=result.shares if result.has_order else None,
             payload=served,
         )
         await self.repo.add_paper_proposal(record)  # type: ignore[attr-defined]
@@ -386,9 +388,8 @@ class PaperProposalService:
             mark=info.price if info else None,
         )
 
-    @staticmethod
     def _account_state(
-        account: PaperAccountRecord, valuation: Valuation, symbol: str, session_date: date
+        self, account: PaperAccountRecord, valuation: Valuation, symbol: str, session_date: date
     ) -> AccountState:
         held = valuation.book.held(symbol)
         reserved = _reserved_sells(valuation.working).get(symbol, 0)
@@ -399,7 +400,11 @@ class PaperProposalService:
             commission_discount=account.commission_discount,
             held_shares=held,
             sellable_shares=max(0, held - reserved - locked),
+            odd_sellable_shares=max(
+                0, held - reserved - valuation.book.bought_on(symbol, session_date)
+            ),
             symbol=symbol,
+            odd_min_commission=self.paper.odd_min_commission,
         )
 
     @staticmethod
@@ -444,12 +449,15 @@ class PaperProposalService:
             status = "expired"  # shown as expired even before the next write persists it
         order = None
         if record.side is not None and record.lots is not None and record.limit_price is not None:
+            shares = record.shares if record.shares is not None else record.lots * BOARD_LOT
             order = ProposalOrder(
                 side=record.side,
                 limit_price=float(record.limit_price),
                 lots=record.lots,
+                unit=record.unit or "lot",
+                shares=shares,
                 est_amount=int(data.get("est_amount") or 0)
-                or to_money(D(record.lots * BOARD_LOT) * record.limit_price),
+                or to_money(D(shares) * record.limit_price),
             )
         return Proposal(
             id=record.id,

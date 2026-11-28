@@ -54,6 +54,7 @@ from quant_signal.domain.paper import (
     OrderList,
     OrderPreview,
     OrderRequest,
+    OrderUnit,
     PaperAccountRecord,
     PaperFillRecord,
     PaperOrderRecord,
@@ -68,7 +69,9 @@ from quant_signal.domain.tw_trading import (
     BOARD_LOT,
     BOND_ETF_TAX_EXEMPT_THROUGH,
     DEFAULT_COSTS,
+    DEFAULT_ODD_LOT_MIN_COMMISSION,
     LEVERAGED_ETF_LIMIT_PCT,
+    ODD_LOT_MAX_SHARES,
     PRICE_LIMIT_PCT,
     price_limit_pct_for,
     tick_size,
@@ -150,6 +153,8 @@ class Evaluation:
     shares: int
     session_date: date
     queued: bool
+    unit: OrderUnit = "lot"
+    min_commission: int = DEFAULT_COSTS.min_commission
     reject_reason: str | None = None
     reference: Decimal | None = None
     limit_up: Decimal | None = None
@@ -189,7 +194,14 @@ def _bands(*, etf: bool) -> list[dict]:
     return merged
 
 
-def paper_rules(slippage_ticks: int, max_accounts: int) -> dict:
+ODD_LOT_NOTE = "零股以整股成交價模擬撮合；實際零股行情可能略有不同。"
+
+
+def paper_rules(
+    slippage_ticks: int,
+    max_accounts: int,
+    odd_lot_min_commission: int = DEFAULT_ODD_LOT_MIN_COMMISSION,
+) -> dict:
     """The effective cost / tick / limit / slippage rules as data."""
     costs = DEFAULT_COSTS
     limit_pct = float(PRICE_LIMIT_PCT)
@@ -211,10 +223,24 @@ def paper_rules(slippage_ticks: int, max_accounts: int) -> dict:
             "timezone": "Asia/Taipei",
         },
         "max_accounts": max_accounts,
+        "odd_lot": {
+            "enabled": True,
+            "min_shares": 1,
+            "max_shares": ODD_LOT_MAX_SHARES,
+            "min_commission": odd_lot_min_commission,
+            "order_types": ["limit"],
+            "note": ODD_LOT_NOTE,
+        },
         "notes": [
-            f"1 張 = {BOARD_LOT:,} 股，僅支援整張、現股做多，不可融資融券或放空。",
+            f"1 張 = {BOARD_LOT:,} 股，現股做多，不可融資融券或放空；"
+            "不足一張的部位（含股票股利配發的股數）可用盤中零股"
+            f"（1 至 {ODD_LOT_MAX_SHARES} 股）買賣。",
             f"手續費 {costs.commission_rate * 100:.4f}% 乘上帳戶折扣，"
-            f"每筆最低 NT${costs.min_commission}，小數無條件捨去。",
+            f"整張每筆最低 NT${costs.min_commission}、零股每筆最低 NT${odd_lot_min_commission}，"
+            "小數無條件捨去。",
+            "盤中零股只能下限價單（委託當日有效），升降單位、漲跌幅限制與整張相同，"
+            "不算現股當沖（當日買進的股數不可再賣出，也沒有當沖稅率）；"
+            f"{ODD_LOT_NOTE}",
             f"賣出證交稅：股票 {costs.stock_tax_rate * 100:.1f}%、"
             f"ETF {costs.etf_tax_rate * 100:.1f}%；"
             f"現股當沖（需開啟）股票 {costs.day_trade_tax_rate * 100:.2f}%。",
@@ -244,10 +270,12 @@ class PaperService:
         slippage_ticks: int = 1,
         max_accounts: int = MAX_ACCOUNTS,
         clock: Callable[[], datetime] | None = None,
+        odd_min_commission: int = DEFAULT_ODD_LOT_MIN_COMMISSION,
     ) -> None:
         self.repo = repo
         self.slippage_ticks = slippage_ticks
         self.max_accounts = max_accounts
+        self.odd_min_commission = odd_min_commission
         self.clock = clock or (lambda: datetime.now(UTC))
 
     # --- accounts ------------------------------------------------------------------
@@ -298,6 +326,7 @@ class PaperService:
             name=patch.name,
             commission_discount=patch.commission_discount,
             allow_day_trade=patch.allow_day_trade,
+            odd_min_commission=self.odd_min_commission,
         )
         if outcome == "duplicate":
             raise PaperConflict(f"已有名為「{patch.name}」的模擬帳戶")
@@ -398,6 +427,7 @@ class PaperService:
                     market=market_of(state.symbol),  # type: ignore[arg-type]
                     shares=state.shares,
                     lots=state.shares // BOARD_LOT,
+                    odd_shares=state.shares % BOARD_LOT,
                     available_shares=available,
                     avg_cost=round(float(state.avg_cost), 2),
                     cost_basis=state.cost,
@@ -526,7 +556,8 @@ class PaperService:
     ) -> Evaluation:
         symbol = await self._normalize(request.symbol)
         session_date, queued = session_for_order(now)
-        shares = request.lots * BOARD_LOT if request.lots > 0 else 0
+        shares = request.total_shares
+        min_commission = self._min_commission(request.unit)
         views = await load_market(self.repo, [symbol], with_volume=True)
         view = views.get(symbol)
         result = Evaluation(
@@ -536,6 +567,8 @@ class PaperService:
             shares=shares,
             session_date=session_date,
             queued=queued,
+            unit=request.unit,
+            min_commission=min_commission,
         )
         if view is None or not view.known:
             symbol = request.symbol.strip().upper()
@@ -563,10 +596,9 @@ class PaperService:
         info = price_info(view, now)
         last = info.price if info else None
         result.last_price = last
-        if request.lots < 1:
-            result.reject_reason = "張數必須為 1 張以上"
-        elif request.lots > MAX_LOTS_PER_ORDER:
-            result.reject_reason = f"單筆委託最多 {MAX_LOTS_PER_ORDER:,} 張"
+        size_problem = self._size_problem(request, shares)
+        if size_problem is not None:
+            result.reject_reason = size_problem
         elif result.reference is None and not limitless:
             result.reject_reason = "查無參考價，暫時無法計算漲跌停，請稍後再試"
         elif (
@@ -614,12 +646,12 @@ class PaperService:
         price = result.estimated_price
         assert price is not None
         dt_qty = 0
-        if request.side == "sell" and account.allow_day_trade:
-            book = valuation.book
+        if request.side == "sell" and account.allow_day_trade and request.unit == "lot":
+            book = valuation.book  # odd-lot trades are never 當沖: only board-lot shares count
             dt_qty = day_trade_shares(
                 result.shares,
-                bought_today=book.bought_on(result.symbol, session_date),
-                sold_today=book.sold_on(result.symbol, session_date),
+                bought_today=book.board_bought_on(result.symbol, session_date),
+                sold_today=book.board_sold_on(result.symbol, session_date),
             )
         amounts = compute_fill(
             request.side,
@@ -629,6 +661,7 @@ class PaperService:
             commission_discount=account.commission_discount,
             day_trade_qty=dt_qty,
             trade_date=session_date,
+            min_commission=result.min_commission,
         )
         result.estimated_amount = amounts.amount
         result.estimated_commission = amounts.commission
@@ -644,7 +677,9 @@ class PaperService:
                 cap = result.last_price * NO_LIMIT_RESERVE_FACTOR
             if cap is not None:
                 result.reserve_amount = to_money(D(result.shares) * cap)
-                result.reserve = reserve_for_buy(result.shares, cap, account.commission_discount)
+                result.reserve = reserve_for_buy(
+                    result.shares, cap, account.commission_discount, result.min_commission
+                )
 
     def _funds_or_shares_problem(
         self,
@@ -663,16 +698,18 @@ class PaperService:
             return None
         held = valuation.book.held(result.symbol)
         reserved = _reserved_sells(valuation.working).get(result.symbol, 0)
-        locked = (
-            0 if account.allow_day_trade else valuation.book.bought_on(result.symbol, session_date)
-        )
+        # Odd lots can never be day-traded, so an odd-lot sell leaves today's buys alone
+        # whatever the account's day-trade switch says.
+        day_trading = account.allow_day_trade and request.unit == "lot"
+        locked = 0 if day_trading else valuation.book.bought_on(result.symbol, session_date)
         available = held - reserved - locked
         if result.shares > available:
             detail = f"持有 {held:,} 股"
             if reserved:
                 detail += f"、已掛賣出 {reserved:,} 股"
             if locked:
-                detail += f"、當日買進 {locked:,} 股不可賣出（未開啟現股當沖）"
+                why = "零股不可當沖" if account.allow_day_trade else "未開啟現股當沖"
+                detail += f"、當日買進 {locked:,} 股不可賣出（{why}）"
             return f"可賣股數不足：此單 {result.shares:,} 股，{detail}"
         return None
 
@@ -714,7 +751,29 @@ class PaperService:
         return matches[0] if matches else f"{symbol}.TW"
 
     @staticmethod
+    def _size_problem(request: OrderRequest, shares: int) -> str | None:
+        if request.unit == "odd":
+            if not (1 <= shares <= ODD_LOT_MAX_SHARES):
+                return f"零股股數必須介於 1 到 {ODD_LOT_MAX_SHARES} 股之間"
+            if request.order_type != "limit":
+                return "零股只能下限價單"
+            return None
+        if request.lots < 1:
+            return "張數必須為 1 張以上"
+        if request.lots > MAX_LOTS_PER_ORDER:
+            return f"單筆委託最多 {MAX_LOTS_PER_ORDER:,} 張"
+        return None
+
+    def _min_commission(self, unit: OrderUnit) -> int:
+        return self.odd_min_commission if unit == "odd" else DEFAULT_COSTS.min_commission
+
+    @staticmethod
     def _check_shape(request: OrderRequest) -> None:
+        if request.unit == "odd":  # the REST model already enforces this; the row CHECK needs it
+            if not (1 <= request.total_shares <= ODD_LOT_MAX_SHARES) or request.lots != 0:
+                raise PaperInvalid(f"零股股數必須介於 1 到 {ODD_LOT_MAX_SHARES} 股之間")
+            if request.order_type != "limit":
+                raise PaperInvalid("零股只能下限價單")
         if request.order_type == "limit" and request.limit_price is None:
             raise PaperInvalid("限價單必須提供限價")
         if request.order_type == "market" and request.limit_price is not None:
@@ -739,6 +798,8 @@ class PaperService:
         symbol = await self._normalize(request.symbol)
         if proposal.symbol != symbol or proposal.side != request.side:
             raise PaperConflict("委託的股票或買賣方向與提案不同，無法以此提案下單")
+        if (proposal.unit or "lot") != request.unit:
+            raise PaperConflict("委託的單位（整張或零股）與提案不同，無法以此提案下單")
         return proposal
 
     async def preview(self, user_id: UUID, account_id: UUID, request: OrderRequest) -> OrderPreview:
@@ -763,8 +824,10 @@ class PaperService:
             name=result.name,
             side=request.side,
             order_type=request.order_type,
+            unit=request.unit,
             lots=request.lots,
             shares=result.shares,
+            min_commission=result.min_commission,
             reference_price=_f(result.reference),
             last_price=_f(info.price) if info else None,
             last_price_time=_utc(info.time) if info else None,
@@ -806,6 +869,8 @@ class PaperService:
             order_type=request.order_type,
             limit_price=request.limit_price if request.order_type == "limit" else None,
             lots=request.lots,
+            shares=request.total_shares,
+            unit=request.unit,
             status="rejected" if rejected else "working",
             source="manual" if proposal is None else "ai",
             session_date=result.session_date,
@@ -816,9 +881,9 @@ class PaperService:
             reserve_amount=0 if rejected or request.side == "sell" else result.reserve_amount,
             note=request.note,
         )
-        if request.lots < 1:
+        if request.unit == "lot" and request.lots < 1:
             # Keep the stored row valid (lots > 0) while still showing what was asked.
-            order = order.model_copy(update={"lots": 1})
+            order = order.model_copy(update={"lots": 1, "shares": BOARD_LOT})
         if proposal is not None and not rejected:
             # The order row and the proposal's "accepted" commit together or not at all.
             if not await self.repo.accept_paper_proposal(  # type: ignore[attr-defined]
@@ -949,6 +1014,8 @@ class PaperService:
             order_type=order.order_type,
             limit_price=_f(order.limit_price),
             lots=order.lots,
+            unit=order.unit,
+            shares=order.shares,
             status=order.status,
             source=order.source,
             session_date=order.session_date,
@@ -1028,5 +1095,5 @@ def _reserved_sells(working: list[PaperOrderRecord]) -> dict[str, int]:
     held: dict[str, int] = {}
     for order in working:
         if order.side == "sell":
-            held[order.symbol] = held.get(order.symbol, 0) + order.lots * BOARD_LOT
+            held[order.symbol] = held.get(order.symbol, 0) + order.shares
     return held

@@ -74,6 +74,7 @@ def install_paper(app: FastAPI, settings: Settings, get_repository: Callable) ->
             repository,
             slippage_ticks=live.paper_slippage_ticks,
             max_accounts=live.paper_max_accounts,
+            odd_min_commission=live.paper_odd_lot_min_commission,
         )
 
     User = Annotated[Principal, Depends(require_principal)]
@@ -83,7 +84,11 @@ def install_paper(app: FastAPI, settings: Settings, get_repository: Callable) ->
     async def rules(principal: User) -> dict:
         _user_id(principal)
         live = get_settings()
-        rules_ = paper_rules(live.paper_slippage_ticks, live.paper_max_accounts)
+        rules_ = paper_rules(
+            live.paper_slippage_ticks,
+            live.paper_max_accounts,
+            live.paper_odd_lot_min_commission,
+        )
         rules_["proposals"] = {
             "enabled": live.paper_proposals_enabled,
             "max_position_pct": live.paper_proposal_max_position_pct,

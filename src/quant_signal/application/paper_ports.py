@@ -21,6 +21,7 @@ from quant_signal.domain.paper import (
     PaperOrderRecord,
     SnapshotRecord,
 )
+from quant_signal.domain.tw_trading import DEFAULT_ODD_LOT_MIN_COMMISSION
 
 PaperOrderFinish = Literal["cancelled", "expired", "rejected"]
 
@@ -53,9 +54,11 @@ class PaperRepository(Protocol):
         name: str | None = None,
         commission_discount: Decimal | None = None,
         allow_day_trade: bool | None = None,
+        odd_min_commission: int = DEFAULT_ODD_LOT_MIN_COMMISSION,
     ) -> Literal["ok", "duplicate", "missing", "insufficient"]:
         """Apply the patch under the account lock. A new ``commission_discount`` re-sizes
-        the reserves of working buy orders in the same transaction; ``insufficient`` (and
+        the reserves of working buy orders in the same transaction (odd-lot orders with
+        ``odd_min_commission`` as their fee minimum); ``insufficient`` (and
         nothing written) when the cash would no longer cover them all."""
         ...
 

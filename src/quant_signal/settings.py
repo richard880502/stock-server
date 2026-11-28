@@ -199,6 +199,8 @@ class Settings(BaseSettings):
     paper_proposal_max_position_pct: float = Field(default=0.20, gt=0, le=1)
     # Largest loss, as a share of equity, if the proposed stop is hit (costs included).
     paper_proposal_max_risk_pct: float = Field(default=0.02, gt=0, le=1)
+    # Per-fill commission minimum of odd-lot (盤中零股) orders, NT$; board lots keep NT$20.
+    paper_odd_lot_min_commission: int = Field(default=1, ge=0, le=20)
 
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

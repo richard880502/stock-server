@@ -43,7 +43,11 @@ from quant_signal.domain.paper import (
     PaperOrderRecord,
     SnapshotRecord,
 )
-from quant_signal.domain.tw_trading import BOARD_LOT, price_limit_pct_for
+from quant_signal.domain.tw_trading import (
+    DEFAULT_COSTS,
+    DEFAULT_ODD_LOT_MIN_COMMISSION,
+    price_limit_pct_for,
+)
 from quant_signal.infrastructure.db.prices import MinuteBar
 from quant_signal.quant.paper_calendar import (
     is_trading_day,
@@ -135,8 +139,10 @@ class PaperJobs:
         slippage_ticks: int = 1,
         demand: DemandPort | None = None,
         demand_max: int = PAPER_DEMAND_MAX,
+        odd_min_commission: int = DEFAULT_ODD_LOT_MIN_COMMISSION,
     ) -> None:
         self.slippage_ticks = slippage_ticks
+        self.odd_min_commission = odd_min_commission
         self.demand = demand
         self.demand_max = demand_max
         self._last_bar_minute: datetime | None = None
@@ -457,7 +463,7 @@ class PaperJobs:
         now: datetime,
         stats: TickStats,
     ) -> bool:
-        shares = order.lots * BOARD_LOT
+        shares = order.shares
         day = order.session_date
         dt_qty = 0
         if order.side == "sell":
@@ -468,11 +474,11 @@ class PaperJobs:
                 ):
                     stats.rejected += 1
                 return False
-            if account.allow_day_trade:
+            if account.allow_day_trade and order.unit == "lot":  # odd lots are never 當沖
                 dt_qty = day_trade_shares(
                     shares,
-                    bought_today=book.bought_on(order.symbol, day),
-                    sold_today=book.sold_on(order.symbol, day),
+                    bought_today=book.board_bought_on(order.symbol, day),
+                    sold_today=book.board_sold_on(order.symbol, day),
                 )
         amounts = compute_fill(
             order.side,
@@ -482,6 +488,9 @@ class PaperJobs:
             commission_discount=account.commission_discount,
             day_trade_qty=dt_qty,
             trade_date=local(found.time).date(),
+            min_commission=(
+                self.odd_min_commission if order.unit == "odd" else DEFAULT_COSTS.min_commission
+            ),
         )
         fill = PaperFillRecord(
             order_id=order.id,

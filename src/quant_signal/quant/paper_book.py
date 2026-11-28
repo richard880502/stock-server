@@ -31,6 +31,7 @@ from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
+from quant_signal.domain.tw_trading import BOARD_LOT
 from quant_signal.quant.paper_calendar import local_date
 from quant_signal.quant.paper_matching import to_money
 
@@ -62,6 +63,10 @@ class PositionState:
     bought_on: dict[date, int] = field(default_factory=dict)  # shares bought per Taipei date
     sold_on: dict[date, int] = field(default_factory=dict)  # shares sold per Taipei date
     dividends: int = 0  # cash dividends received while this holding was open
+    # The part of bought_on / sold_on that came from odd-lot fills (a fill below one board
+    # lot can only be an odd-lot order's): 盤中零股 is never a 現股當沖.
+    odd_bought_on: dict[date, int] = field(default_factory=dict)
+    odd_sold_on: dict[date, int] = field(default_factory=dict)
 
     @property
     def avg_cost(self) -> Decimal:
@@ -88,6 +93,19 @@ class Book:
     def sold_on(self, symbol: str, day: date) -> int:
         position = self.positions.get(symbol)
         return position.sold_on.get(day, 0) if position else 0
+
+    def board_bought_on(self, symbol: str, day: date) -> int:
+        """Shares bought through board-lot orders on ``day`` (what a day trade can use)."""
+        position = self.positions.get(symbol)
+        if position is None:
+            return 0
+        return position.bought_on.get(day, 0) - position.odd_bought_on.get(day, 0)
+
+    def board_sold_on(self, symbol: str, day: date) -> int:
+        position = self.positions.get(symbol)
+        if position is None:
+            return 0
+        return position.sold_on.get(day, 0) - position.odd_sold_on.get(day, 0)
 
     def open_positions(self) -> list[PositionState]:
         return sorted((p for p in self.positions.values() if p.shares > 0), key=lambda p: p.symbol)
@@ -170,9 +188,13 @@ def _apply_fill(book: Book, fill: FillLike) -> None:
         position.cost += fill.amount + fill.commission
         day = local_date(fill.filled_at)  # type: ignore[arg-type]
         position.bought_on[day] = position.bought_on.get(day, 0) + fill.shares
+        if fill.shares < BOARD_LOT:
+            position.odd_bought_on[day] = position.odd_bought_on.get(day, 0) + fill.shares
         return
     sold_day = local_date(fill.filled_at)  # type: ignore[arg-type]
     position.sold_on[sold_day] = position.sold_on.get(sold_day, 0) + fill.shares
+    if fill.shares < BOARD_LOT:
+        position.odd_sold_on[sold_day] = position.odd_sold_on.get(sold_day, 0) + fill.shares
     sold = min(fill.shares, position.shares)
     if sold <= 0:
         book.realized_by_fill[fill.id] = 0

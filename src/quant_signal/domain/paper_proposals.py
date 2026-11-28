@@ -38,7 +38,9 @@ class ProposalRecord(BaseModel):
     action: ProposalAction
     side: Literal["buy", "sell"] | None = None
     limit_price: Decimal | None = None
-    lots: int | None = None
+    lots: int | None = None  # 0 for an odd-lot proposal
+    unit: Literal["lot", "odd"] | None = None  # None: the proposal has no order
+    shares: int | None = None
     order_id: UUID | None = None
     decided_at: datetime | None = None
     reject_reason: str | None = None
@@ -49,7 +51,9 @@ class ProposalOrder(BaseModel):
     side: Literal["buy", "sell"]
     order_type: Literal["limit"] = "limit"
     limit_price: float
-    lots: int
+    lots: int  # 0 for an odd-lot order
+    unit: Literal["lot", "odd"] = "lot"
+    shares: int = 0
     est_amount: int
 
 

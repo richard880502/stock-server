@@ -11,12 +11,16 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from quant_signal.domain.tw_trading import BOARD_LOT, ODD_LOT_MAX_SHARES
 
 Side = Literal["buy", "sell"]
 OrderType = Literal["market", "limit"]
 OrderStatus = Literal["working", "filled", "cancelled", "expired", "rejected"]
 OrderSource = Literal["manual", "ai"]
+# "lot": whole board lots (1 lot = 1,000 shares); "odd": 盤中零股, 1..999 shares, limit only.
+OrderUnit = Literal["lot", "odd"]
 PriceSource = Literal["tick", "snapshot", "minute_bar", "open"]
 LedgerKind = Literal[
     "deposit",  # the opening deposit of a new account
@@ -82,7 +86,11 @@ class PaperOrderRecord(BaseModel):
     side: Side
     order_type: OrderType
     limit_price: Decimal | None = None
-    lots: int
+    lots: int  # 0 for an odd-lot order
+    # Total shares of the order: lots x 1,000 for board lots. 0 (the default) is filled in
+    # from ``lots`` for board-lot records; an odd-lot record must carry its own.
+    shares: int = 0
+    unit: OrderUnit = "lot"
     status: OrderStatus = "working"
     source: OrderSource = "manual"
     session_date: date
@@ -94,6 +102,12 @@ class PaperOrderRecord(BaseModel):
     # commission discount recompute ``reserved_cash`` exactly.
     reserve_amount: int = 0
     note: str | None = None
+
+    @model_validator(mode="after")
+    def _shares_from_lots(self) -> PaperOrderRecord:
+        if self.unit == "lot" and self.shares == 0:
+            self.shares = self.lots * BOARD_LOT
+        return self
 
 
 class PaperFillRecord(BaseModel):
@@ -244,24 +258,47 @@ class TransferRequest(BaseModel):
 
 
 class OrderRequest(BaseModel):
+    """A paper order. ``unit="lot"`` (default): ``lots`` 1..MAX_LOTS_PER_ORDER, ``shares``
+    absent. ``unit="odd"`` (盤中零股): ``shares`` 1..999, ``lots`` absent or 0, limit only."""
+
     model_config = ConfigDict(extra="forbid")
 
     symbol: str = Field(min_length=1, max_length=16)
     side: Side
     order_type: OrderType
     limit_price: Decimal | None = None
-    lots: int
+    unit: OrderUnit = "lot"
+    lots: int = 0
+    shares: int | None = None
     note: str | None = Field(default=None, max_length=200)
     # Accepting an AI proposal (see application/paper_proposals.py): the order is placed
     # with source="ai" and the proposal is marked accepted in the same transaction.
     proposal_id: UUID | None = None
 
-    @field_validator("lots")
-    @classmethod
-    def _lots(cls, value: int) -> int:
-        if not (1 <= value <= MAX_LOTS_PER_ORDER):
-            raise ValueError(f"張數必須介於 1 到 {MAX_LOTS_PER_ORDER:,} 張之間")
-        return value
+    @model_validator(mode="after")
+    def _size(self) -> OrderRequest:
+        if self.unit == "lot":
+            if self.shares is not None:
+                raise ValueError("整張委託不可帶股數 shares；零股請設定 unit 為 odd")
+            if "lots" not in self.model_fields_set:
+                raise ValueError("請提供張數 lots")
+            if not (1 <= self.lots <= MAX_LOTS_PER_ORDER):
+                raise ValueError(f"張數必須介於 1 到 {MAX_LOTS_PER_ORDER:,} 張之間")
+            return self
+        if self.shares is None:
+            raise ValueError("零股委託必須提供股數 shares")
+        if not (1 <= self.shares <= ODD_LOT_MAX_SHARES):
+            raise ValueError(f"零股股數必須介於 1 到 {ODD_LOT_MAX_SHARES} 股之間")
+        if self.lots != 0:
+            raise ValueError("零股委託不可帶張數 lots（請省略或設為 0）")
+        if self.order_type != "limit":
+            raise ValueError("零股只能下限價單（盤中零股不接受市價單）")
+        return self
+
+    @property
+    def total_shares(self) -> int:
+        """Shares the order covers, whichever unit it was given in."""
+        return self.lots * BOARD_LOT if self.unit == "lot" else int(self.shares or 0)
 
     @field_validator("limit_price")
     @classmethod
@@ -305,6 +342,8 @@ class Order(BaseModel):
     order_type: OrderType
     limit_price: float | None
     lots: int
+    unit: OrderUnit = "lot"
+    shares: int = 0
     status: OrderStatus
     source: OrderSource
     session_date: date
@@ -321,7 +360,8 @@ class Position(BaseModel):
     name: str
     market: Literal["TW", "TWO"]
     shares: int
-    lots: int
+    lots: int  # whole board lots held (shares // 1,000)
+    odd_shares: int = 0  # the remainder (shares % 1,000), sold through odd-lot orders
     available_shares: int
     avg_cost: float
     cost_basis: int
@@ -392,8 +432,11 @@ class OrderPreview(BaseModel):
     name: str
     side: Side
     order_type: OrderType
+    unit: OrderUnit = "lot"
     lots: int
     shares: int
+    # The per-fill commission minimum this order is estimated with (NT$20 board, odd-lot setting).
+    min_commission: int = 20
     reference_price: float | None
     last_price: float | None
     last_price_time: datetime | None

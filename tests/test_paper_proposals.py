@@ -18,6 +18,7 @@ from quant_signal.application.paper_proposals import (
 from quant_signal.application.paper_trading import PaperConflict, PaperInvalid, PaperNotFound
 from quant_signal.domain.models import SignalAction
 from quant_signal.domain.paper import AccountCreate, OrderRequest
+from quant_signal.quant.paper_proposal import Limits
 
 D = Decimal
 
@@ -52,6 +53,8 @@ async def test_buy_proposal_is_normalized_and_stored() -> None:
         "order_type": "limit",
         "limit_price": 100.0,  # 100.04 snapped down to the 0.5 tick
         "lots": 1,
+        "unit": "lot",
+        "shares": 1000,
         "est_amount": 100_000,
     }
     assert proposal.stop_loss == 95.0 and proposal.take_profit == 110.0
@@ -146,7 +149,8 @@ async def test_hold_has_no_order() -> None:
 
 
 async def test_blocked_buy_keeps_the_plan_but_has_no_order() -> None:
-    h = await harness(answer(), initial_cash=100_000)  # one lot (100,000) is 100% of equity
+    h = await harness(answer(), initial_cash=100_000)
+    h.service.limits = Limits(D("0.0001"), D("0.02"))  # 10 NT$ of room: not even one share
     proposal = await h.create()
     assert proposal.order is None and proposal.action == "buy"
     assert proposal.stop_loss == 95.0 and proposal.take_profit == 110.0

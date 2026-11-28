@@ -13,6 +13,7 @@ from quant_signal.domain.paper import PaperOrderRecord
 from quant_signal.domain.paper_proposals import ProposalRecord
 from quant_signal.infrastructure.column_limits import enforce_column_limits
 from quant_signal.infrastructure.db.paper_models import PaperOrderRow, PaperProposalRow
+from quant_signal.infrastructure.memory_paper import check_order_unit
 
 
 class MemoryPaperProposalMixin:
@@ -108,6 +109,7 @@ class MemoryPaperProposalMixin:
         ):
             return False
         enforce_column_limits(PaperOrderRow, order.model_dump())
+        check_order_unit(order)
         self.paper.orders[order.id] = order.model_copy()
         proposal.status = "accepted"
         proposal.order_id = order.id
