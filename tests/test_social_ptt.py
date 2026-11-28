@@ -1031,6 +1031,8 @@ def test_rest_shapes_follow_the_contract_and_carry_no_text(client) -> None:
         "window_posts",
         "z",
         "push_ratio",
+        "sample",
+        "level",
         "sudden",
     }
     for payload in (body, market):
@@ -1050,8 +1052,8 @@ def test_rest_validates_parameters_and_respects_the_flag(client, monkeypatch) ->
     monkeypatch.setenv("SOCIAL_PTT_ENABLED", "false")
     get_settings.cache_clear()
     try:
-        off = http.get("/api/v1/stocks/2330.TW/crowd", params={"as_of": AS_OF.isoformat()}).json()
-        assert off["data_through"] is None and "關閉" in off["notice"]
+        assert http.get("/api/v1/stocks/2330.TW/crowd").status_code == 404
+        assert http.get("/api/v1/market/crowd").status_code == 404
     finally:
         monkeypatch.undo()
         get_settings.cache_clear()
@@ -1165,3 +1167,53 @@ async def test_a_poisoned_title_never_reaches_a_prompt_payload(
         assert payload["crowd_attention"]["posts_today"] == 6
     assert any(e.id == "crowd_attention" for e in report.evidence)
     assert POISON not in json.dumps(report.model_dump(mode="json"), ensure_ascii=False)
+
+
+def test_market_row_matches_the_stock_route_for_the_same_symbol_and_day(client) -> None:
+    http, _ = client
+    params = {"as_of": AS_OF.isoformat()}
+    stock = http.get("/api/v1/stocks/2330.TW/crowd", params=params).json()
+    row = http.get("/api/v1/market/crowd", params=params).json()["most_discussed"][0]
+    assert row["symbol"] == "2330.TW"
+    assert row["level"] == stock["attention"]["level"] and row["z"] == stock["attention"]["z"]
+    assert (
+        row["sample"] == stock["mood"]["sample"]
+        and row["push_ratio"] == stock["mood"]["push_ratio"]
+    )
+    assert row["posts"] == stock["today"]["posts"] and row["sudden"] == stock["attention"]["sudden"]
+
+
+async def test_small_sample_hides_the_ratio_on_market_rows() -> None:
+    repo = MemoryQuantRepository()
+    await seed(repo, {AS_OF: 1}, covered=[AS_OF], counts=(3, 1, 0))
+    row = (await CrowdService(repo).market(as_of=AS_OF)).most_discussed[0]
+    assert row.sample == 4 and row.push_ratio is None and row.level == "unknown"
+
+
+async def test_switched_off_means_no_scheduler_no_block_and_the_guard_stays(monkeypatch) -> None:
+    from quant_signal.workers import social as worker
+
+    monkeypatch.setenv("SOCIAL_PTT_ENABLED", "false")
+    get_settings.cache_clear()
+    try:
+        called = []
+
+        async def boom(*a, **k):
+            called.append(1)
+
+        monkeypatch.setattr(worker, "run_social_slot", boom)
+        await worker.tick(set())
+        assert called == []
+        repo = MemoryQuantRepository()
+        days = sessions_before(AS_OF, 20)
+        await seed(repo, dict.fromkeys(days, 2), covered=days)
+        blocks = await build_official_blocks(repo, "2330.TW", AS_OF)
+        assert blocks["crowd_attention"] is None
+        assert SOCIAL_GUARD in SYSTEM_PROMPT
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+
+
+def test_user_agent_is_generic() -> None:
+    assert ptt.USER_AGENT == "research-reader/1.0 (aggregate statistics; low volume)"

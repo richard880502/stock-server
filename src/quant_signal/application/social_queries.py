@@ -263,6 +263,8 @@ class CrowdService:
                     ),
                     z=figures.z,
                     push_ratio=mood(today.pushes, today.boos).push_ratio,
+                    sample=today.pushes + today.boos,
+                    level=figures.level,
                     sudden=figures.sudden,
                 )
             )

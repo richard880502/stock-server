@@ -48,7 +48,7 @@ from quant_signal.domain.social import KNOWN_CATEGORIES, OTHER_CATEGORY
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 BASE_URL = "https://www.ptt.cc"
-USER_AGENT = "QuantSignalResearchReader/1.0 (aggregate-statistics research; low volume)"
+USER_AGENT = "research-reader/1.0 (aggregate statistics; low volume)"
 MIN_INTERVAL_SECONDS = 3.0
 MAX_INDEX_BYTES = 512 * 1024
 MAX_POST_BYTES = 3 * 1024 * 1024

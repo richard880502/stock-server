@@ -156,6 +156,8 @@ class CrowdRow(BaseModel):
     window_posts: int = 0
     z: float | None = None
     push_ratio: float | None = None
+    sample: int = 0
+    level: Level = "unknown"
     sudden: bool = False
 
 

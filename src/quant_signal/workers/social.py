@@ -33,6 +33,8 @@ def config_from_settings(settings) -> SocialConfig:
 
 async def tick(finished: set[str]) -> None:
     settings = get_settings()
+    if not settings.social_ptt_enabled:
+        return
     config = config_from_settings(settings)
     now = datetime.now(UTC)
     slot = latest_due_slot(config.times, now)
