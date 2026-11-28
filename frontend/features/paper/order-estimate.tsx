@@ -7,6 +7,9 @@ import { formatPrice } from "@/lib/format";
 import {
   discountLabel,
   formatMoney,
+  formatQuantity,
+  oddMinCommission,
+  ODD_LOT_NOTE_DEFAULT,
   formatSessionDate,
   SIDE_LABEL,
   tickBandsFrom,
@@ -74,6 +77,7 @@ export function EstimateBlock({
           </p>
         )}
         <dl className={`paper-est${stale ? " is-refreshing" : ""}`}>
+          <Row label="數量" value={formatQuantity(preview)} />
           <Row
             label={preview.order_type === "market" ? "預估成交價（含一檔滑價）" : "預估成交價"}
             value={preview.estimated_price === null ? "—" : formatPrice(preview.estimated_price)}
@@ -152,7 +156,14 @@ export function ConfirmPanel({
       </p>
       <dl className="paper-est">
         <Row label="帳戶" value={accountName} />
-        <Row label="數量" value={`${body.lots} 張（${formatMoney(body.lots * 1000)} 股）`} />
+        <Row
+          label="數量"
+          value={
+            body.unit === "odd"
+              ? `零股 ${formatQuantity(body)}`
+              : `${formatQuantity(body)}（${formatMoney((body.lots ?? 0) * 1000)} 股）`
+          }
+        />
         <Row label="價格" value={price} />
         <Row label={sell ? "預估入帳" : "預估合計"} value={money(preview.estimated_total)} strong />
         {!sell && <Row label="圈存金額" value={money(preview.reserve)} muted />}
@@ -177,6 +188,20 @@ export function ConfirmPanel({
       </div>
     </div>
   );
+}
+
+/** The 零股 section of the rules dialog, from `rules.odd_lot`. */
+export function oddLotLines(rules: PaperRules | null | undefined): string[] {
+  const odd = rules?.odd_lot;
+  if (!odd) return [];
+  const lines = [
+    odd.enabled === false ? "目前暫停零股委託。" : null,
+    `每筆 ${odd.min_shares ?? 1}–${odd.max_shares ?? 999} 股。`,
+    "只能掛限價單，當日有效（ROD），不可當沖。",
+    `手續費每筆最低 NT$ ${oddMinCommission(rules)}（整股為 NT$ ${rules?.commission_min ?? 20}）；證交稅與整股相同。`,
+    odd.note || ODD_LOT_NOTE_DEFAULT,
+  ];
+  return lines.filter((line): line is string => line !== null);
 }
 
 const pct = (value: number) => `${Number((value * 100).toFixed(4))}%`;
@@ -230,6 +255,16 @@ export function RulesDialog({
             不檢查漲跌幅、預覽不顯示漲跌停價；撮合只用真實成交價，不會產生市場上沒有成交過的價格。
           </li>
         </ul>
+        {rules?.odd_lot && (
+          <>
+            <h3>盤中零股</h3>
+            <ul className="paper-rule-list">
+              {oddLotLines(rules).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </>
+        )}
         {loading && !rules && <span className="skeleton block" style={{ height: "6rem" }} />}
         {error && <p className="inline-error">無法載入最新規則：{error}</p>}
         {costs.length > 0 && (

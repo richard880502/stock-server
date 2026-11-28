@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { type ReactNode, useId, useState } from "react";
-import { formatDateTime, formatMoney } from "@/features/paper/paper-math";
+import { formatDateTime, formatMoney, formatQuantity } from "@/features/paper/paper-math";
 import { SimBadge } from "@/features/paper/paper-ui";
 import { BacktestLink, AI_DISCLAIMER } from "@/features/terminal/ai-parts";
 import { type Proposal, rejectProposal } from "@/lib/api/proposals";
@@ -166,7 +166,10 @@ export function ProposalCard({
 
       <dl className="prop-plan" aria-label="交易計畫">
         <LevelCell label="限價" level={order?.limit_price} reference={reference} />
-        <Cell label="張數" value={order?.lots != null ? `${order.lots} 張` : dash} />
+        <Cell
+          label={order?.unit === "odd" ? "股數" : "張數"}
+          value={order?.unit === "odd" ? (order.shares != null ? formatQuantity(order) : dash) : order?.lots != null ? formatQuantity(order) : dash}
+        />
         <Cell label="預估金額" value={order?.est_amount != null ? `NT$ ${formatMoney(order.est_amount)}` : dash} />
         <LevelCell label="停損" level={proposal.stop_loss} reference={reference} />
         <LevelCell label="停利" level={proposal.take_profit} reference={reference} />
