@@ -21,6 +21,7 @@ from quant_signal.domain.fundamentals import (
     ValuationMetrics,
 )
 from quant_signal.domain.international import InternationalPoint
+from quant_signal.domain.media import FeedNewsItem, FeedState, MediaRawRow, NewsDaily
 from quant_signal.domain.models import (
     ApiKey,
     BacktestJob,
@@ -343,6 +344,58 @@ class QuantRepository(Protocol):
     async def international_points(
         self, as_of: datetime, per_series: int = 21
     ) -> dict[str, list[InternationalPoint]]: ...
+
+    # Media layer (see ``infrastructure/db/news_media_repository.py``).
+    async def upsert_feed_news(self, items: list[FeedNewsItem]) -> int: ...
+
+    async def feed_news_by_hash(
+        self, hashes: list[str], since: datetime
+    ) -> list[tuple[str, str, str, str | None, float | None]]: ...
+
+    async def feed_news_unclassified(self, since: datetime, limit: int) -> list[FeedNewsItem]: ...
+
+    async def feed_symbols_for_hashes(self, hashes: list[str]) -> dict[str, list[str]]: ...
+
+    async def label_feed_news(
+        self, labels: dict[str, tuple[str, float]], at: datetime
+    ) -> list[tuple[str, datetime]]: ...
+
+    async def news_items_unclassified(self, since: datetime, limit: int) -> list[NewsItem]: ...
+
+    async def count_news_classified_since(self, since: datetime) -> int: ...
+
+    async def media_raw_rows(
+        self,
+        *,
+        start: datetime,
+        end: datetime,
+        symbols: list[str] | None = None,
+        known_before: datetime | None = None,
+    ) -> list[MediaRawRow]: ...
+
+    async def news_daily_latest(
+        self, days: list[date], symbols: list[str] | None = None
+    ) -> dict[tuple[str, date], NewsDaily]: ...
+
+    async def append_news_daily(self, rows: list[NewsDaily]) -> int: ...
+
+    async def news_daily_as_of(
+        self, start: date, end: date, cutoff: datetime, symbols: list[str] | None = None
+    ) -> list[NewsDaily]: ...
+
+    async def news_daily_collection_days(
+        self, start: date, end: date, cutoff: datetime
+    ) -> list[date]: ...
+
+    async def feed_states(self) -> list[FeedState]: ...
+
+    async def save_feed_state(self, state: FeedState) -> None: ...
+
+    async def feed_news_counts(self, since: datetime, until: datetime) -> dict[str, int]: ...
+
+    async def news_universe_names(self) -> dict[str, str]: ...
+
+    async def purge_news_before(self, before: datetime) -> dict[str, int]: ...
 
     async def latest_quotes(self, symbols: list[str]) -> dict[str, LatestQuote]: ...
 

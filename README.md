@@ -428,9 +428,11 @@ Falls back to the bull/bear model when left disabled.
 **Who fetches.** Only the ingest service. API, MCP and the compute worker never
 fetch news and no request ever triggers a fetch. The ingest service runs a `news`
 task of its own (not inside the Shioaji collector, so a news failure cannot stall
-prices) at each Taipei time in `NEWS_SYNC_TIME` (default `08:30,14:10`, every day;
+prices) at each Taipei time in `NEWS_SYNC_TIME` (default `10:20,15:40`, every day;
 `NEWS_SYNC_ENABLED=false` disables it). Scope is every user's watchlist plus the
-tracked instruments, watchlist first, capped by `NEWS_SYNC_MAX_SYMBOLS` (60).
+tracked instruments, watchlist first, capped by `NEWS_SYNC_MAX_SYMBOLS` (20). This
+per-company search is the *secondary* source; a 403/429 from Google ends the slot and
+is remembered for `NEWS_FEED_BACKOFF_HOURS` (6).
 Symbols are fetched one after another with a pause (`NEWS_SYNC_DELAY_SECONDS`,
 at least 1 s) between Google queries, and each (symbol, slot) is recorded once in
 `fetch_coverage`, so restarts do not refetch. News is only stored for symbols that
@@ -529,6 +531,36 @@ uv run quant-signal-manage-keys revoke --id KEY_UUID
 it as `Authorization: Bearer <key>` (the header ChatGPT/OpenAI's `mcp` tool
 uses) or `X-API-Key: <key>`. `/health` and the MCP `stdio` transport (local
 process only) never require a key.
+
+
+### Media layer (媒體面): whole feeds, daily aggregates
+
+The main source is the whole-feed path, which works with no environment change.
+`NEWS_DEFAULT_FEEDS` (merged with `NEWS_FEED_URLS`) lists public Taiwan finance RSS
+feeds: 中央社 財經 and 科技, 自由時報 財經, Yahoo奇摩股市 台股 and Yahoo新聞 財經.
+Each feed's own terms were checked on 2026-11-29: 中央社 and 自由時報 allow RSS headlines
+for non-commercial use with attribution, Yahoo allows display with source and link and
+no ads. **If this site is run commercially, get each publisher's permission or switch it
+off** with `NEWS_FEED_DISABLED_HOSTS=cna.com.tw` (a host or publisher host, no deploy).
+
+- Every `NEWS_FEED_POLL_MINUTES` (30) inside `NEWS_FEED_WINDOW` (07:00-22:00 Taipei),
+  never during 08:55-09:10 or 13:20-13:40, one conditional GET per feed (`ETag` /
+  `Last-Modified`), at most `NEWS_FEED_REQUESTS_PER_DAY` (240) in total. A 403/429 or a
+  bot-check page puts that feed away for `NEWS_FEED_BACKOFF_HOURS`; state is kept in
+  `news_feed_state` so a restart does not forget it.
+- Each headline is matched against the whole listed universe (`market_stock_daily` and
+  `etf_daily` names, `NameIndex`): at most 5 symbols per headline, market-wide headlines
+  that name no company are dropped. Rows go to `news_feed_items` (no `instruments` row
+  needed), titles cut to 120 characters, no bodies.
+- Classification is headline-only, one verdict per *distinct* headline however many
+  symbols or publishers carry it, with a catch-up that labels the backlog oldest first,
+  at most `NEWS_CLASSIFY_RUN_ROWS` per run and `NEWS_CLASSIFY_DAILY_ROWS` per Taipei day.
+- `news_daily` keeps per (symbol, Taipei day) revisions (`available_at` = newest arrival
+  or label among the rows it was built from), so "day D as known at T" is a plain read.
+  Raw headlines are deleted after `NEWS_RETENTION_DAYS` (180); aggregates stay.
+- Read: `GET /api/v1/stocks/{symbol}/media`, `GET /api/v1/market/media`, MCP
+  `get_stock_media`, and the `media_attention` AI evidence block (numbers only).
+  Attention and tone only, not a trading signal.
 
 ### Frontend login gate
 

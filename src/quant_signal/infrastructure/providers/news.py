@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import codecs
+import html
 import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree
 
 import httpx
@@ -24,6 +26,56 @@ _ENTITY_DECLARATION = re.compile(r"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
 
 class FeedError(ValueError):
     """A feed or search response that must not be parsed (too large, unsafe, malformed)."""
+
+
+class FeedBlocked(FeedError):
+    """The site refused us (403/429, a bot challenge): leave it alone for hours, never retry."""
+
+    def __init__(self, message: str, http: int | None = None) -> None:
+        super().__init__(message)
+        self.http = http
+
+
+class FeedHttpError(FeedError):
+    """Any other HTTP failure of a feed request."""
+
+    def __init__(self, message: str, http: int | None = None) -> None:
+        super().__init__(message)
+        self.http = http
+
+
+_CHALLENGE_MARKERS = ("just a moment", "cf-chl", "attention required", "captcha", "waf")
+_XML_PROLOG_ENCODING = re.compile(rb"^\s*<\?xml[^>]*encoding=[\"']([\w.:-]+)[\"']", re.IGNORECASE)
+
+
+def decode_feed(body: bytes, header_encoding: str | None = None) -> str:
+    """Bytes to text: a byte-order mark wins, then the XML prolog, then the HTTP charset,
+    then UTF-8; undecodable bytes become U+FFFD instead of failing the whole feed."""
+    if body.startswith(codecs.BOM_UTF8):
+        return body[len(codecs.BOM_UTF8) :].decode("utf-8", errors="replace")
+    if body.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return body.decode("utf-16", errors="replace")
+    candidates: list[str] = []
+    prolog = _XML_PROLOG_ENCODING.match(body[:200])
+    if prolog:
+        candidates.append(prolog.group(1).decode("ascii", errors="ignore"))
+    if header_encoding:
+        candidates.append(header_encoding)
+    candidates.append("utf-8")
+    for name in candidates:
+        try:
+            codecs.lookup(name)
+            return body.decode(name, errors="replace")
+        except LookupError:
+            continue
+    return body.decode("utf-8", errors="replace")
+
+
+def looks_like_challenge(body: bytes) -> bool:
+    head = body[:2000].lower()
+    return head.lstrip().startswith((b"<!doctype html", b"<html")) and any(
+        marker.encode() in head for marker in _CHALLENGE_MARKERS
+    )
 
 
 async def read_limited(
@@ -88,13 +140,18 @@ def _parse_feed_time(text: str) -> datetime | None:
     return moment.astimezone(UTC)
 
 
-def parse_feed(xml_text: str, *, source: str, fetched_at: datetime) -> list[RawHeadline]:
+def parse_feed(
+    xml_text: str, *, source: str, fetched_at: datetime, base_url: str | None = None
+) -> list[RawHeadline]:
     """Parse an RSS 2.0 or Atom document into headlines.
 
     Items without a title, link or a parseable time are dropped. A publish time in
-    the future (a broken feed clock) is clamped to ``fetched_at``.
+    the future (a broken feed clock) is clamped to ``fetched_at``. Titles have HTML
+    entities decoded (some feeds double-escape) and relative links are resolved against the
+    channel link or ``base_url``.
     """
     root = safe_xml_root(xml_text)
+    base = (root.findtext("./channel/link") or base_url or "").strip() or base_url or ""
     entries: list[tuple[str, str, str]] = []
     for item in root.findall("./channel/item"):
         entries.append(
@@ -122,7 +179,9 @@ def parse_feed(xml_text: str, *, source: str, fetched_at: datetime) -> list[RawH
         )
     headlines: list[RawHeadline] = []
     for title, link, stamp in entries[:MAX_FEED_ITEMS]:
-        title, link = title.strip(), link.strip()
+        title, link = html.unescape(title).strip(), link.strip()
+        if link and base and not urlsplit(link).scheme:
+            link = urljoin(base, link)
         published_at = _parse_feed_time(stamp)
         if not title or not link or published_at is None:
             continue
@@ -135,6 +194,17 @@ def parse_feed(xml_text: str, *, source: str, fetched_at: datetime) -> list[RawH
             )
         )
     return headlines
+
+
+@dataclass(frozen=True)
+class FeedPoll:
+    """Result of one conditional feed request."""
+
+    items: list[RawHeadline]
+    http: int
+    etag: str | None = None
+    last_modified: str | None = None
+    not_modified: bool = False
 
 
 class RssFeedProvider:
@@ -161,13 +231,74 @@ class RssFeedProvider:
             await self.client.aclose()
 
     @staticmethod
+    def publisher_host(url: str) -> str:
+        """The publisher a feed URL belongs to: a syndication host (feedburner for 中央社) or
+        a publisher's several subdomains (Yahoo) collapse to one name, so the same publisher
+        is one source however many of its feeds are read."""
+        parts = urlsplit(url)
+        host = (parts.hostname or "feed").lower()
+        if host == "feeds.feedburner.com" and parts.path.lower().startswith("/rsscna"):
+            return "cna.com.tw"
+        if host == "yahoo.com" or host.endswith(".yahoo.com"):
+            return "tw.yahoo.com"
+        return host
+
+    @staticmethod
     def source_for(url: str) -> str:
-        host = urlsplit(url).hostname or "feed"
-        return f"rss:{host}"[:64]
+        return f"rss:{RssFeedProvider.publisher_host(url)}"[:64]
 
     async def fetch_url(self, url: str) -> list[RawHeadline]:
         text = await read_limited(self.client, url)
-        return parse_feed(text, source=self.source_for(url), fetched_at=datetime.now(UTC))
+        return parse_feed(
+            text, source=self.source_for(url), fetched_at=datetime.now(UTC), base_url=url
+        )
+
+    async def poll(
+        self,
+        url: str,
+        *,
+        source: str | None = None,
+        etag: str | None = None,
+        last_modified: str | None = None,
+        fetched_at: datetime | None = None,
+    ) -> FeedPoll:
+        """One polite conditional GET: ``If-None-Match`` / ``If-Modified-Since`` when the
+        feed handed out validators, so an unchanged feed costs one tiny 304.
+
+        Raises ``FeedBlocked`` on 403/429 or a bot-challenge page (the caller backs off for
+        hours and never retries in a loop) and ``FeedHttpError`` on any other bad status.
+        """
+        conditional: dict[str, str] = {}
+        if etag:
+            conditional["If-None-Match"] = etag
+        if last_modified:
+            conditional["If-Modified-Since"] = last_modified
+        async with self.client.stream("GET", url, headers={**_HEADERS, **conditional}) as response:
+            status = response.status_code
+            if status == 304:
+                return FeedPoll([], 304, etag, last_modified, not_modified=True)
+            if status in (403, 429):
+                raise FeedBlocked(f"{urlsplit(url).hostname} answered HTTP {status}", status)
+            if status >= 400:
+                raise FeedHttpError(f"{urlsplit(url).hostname} answered HTTP {status}", status)
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body.extend(chunk)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise FeedError(f"response from {urlsplit(url).hostname} is too large")
+            new_etag = response.headers.get("etag")
+            new_modified = response.headers.get("last-modified")
+            encoding = response.encoding
+        if looks_like_challenge(bytes(body)):
+            raise FeedBlocked(f"{urlsplit(url).hostname} served a bot-check page", status)
+        text = decode_feed(bytes(body), encoding)
+        items = parse_feed(
+            text,
+            source=source or self.source_for(url),
+            fetched_at=fetched_at or datetime.now(UTC),
+            base_url=url,
+        )
+        return FeedPoll(items, status, new_etag, new_modified)
 
 
 class GoogleNewsRssProvider:

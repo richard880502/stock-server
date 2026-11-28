@@ -76,6 +76,7 @@ from quant_signal.infrastructure.db.models import (
     UserSessionRow,
     WatchlistItemRow,
 )
+from quant_signal.infrastructure.db.news_media_repository import NewsMediaRepositoryMixin
 from quant_signal.infrastructure.db.official_repository import OfficialDataRepositoryMixin
 from quant_signal.infrastructure.db.paper_actions_repository import PaperActionsRepositoryMixin
 from quant_signal.infrastructure.db.paper_proposal_repository import PaperProposalRepositoryMixin
@@ -110,6 +111,7 @@ class PostgresQuantRepository(
     PaperTransferRepositoryMixin,
     EtfRepositoryMixin,
     InternationalRepositoryMixin,
+    NewsMediaRepositoryMixin,
 ):
     def __init__(self, session: AsyncSession) -> None:
         self.session = session

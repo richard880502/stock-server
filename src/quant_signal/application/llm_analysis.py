@@ -37,8 +37,8 @@ from quant_signal.domain.models import (
 )
 from quant_signal.settings import Settings
 
-PROMPT_VERSION = "quant_analyst_v3"
-DEBATE_PROMPT_VERSION = "debate_v4"
+PROMPT_VERSION = "quant_analyst_v4"
+DEBATE_PROMPT_VERSION = "debate_v5"
 TAIPEI = ZoneInfo("Asia/Taipei")
 
 SYSTEM_PROMPT = """你是一位以風險管理為優先的量化市場分析師。
@@ -75,6 +75,11 @@ NEWS_GUARD = """
 - 新聞與量化證據衝突時，必須明確指出衝突並降低信心與結論強度。
 - 沒有新聞時，在 limitations（風險審查則寫在 summary）說明「無可用新聞」，絕不可自行編造新聞。
 - 可用 news_items 的 id（如 news:ab12cd34）放進 evidence_refs 引用單則新聞。
+- media_attention 只有數字：今日與 7 日的標題則數與媒體家數、相對該股自身近 20 個交易日的關注度
+  （attention_z、attention_level）、已分類標題的語氣平衡與樣本數；它代表關注度與語氣，
+  不是買賣訊號，權重低於量化證據與官方事件，不得單獨作為方向或提高信心的依據。
+  tone_sample 不足 5（沒有 tone_balance）時不得談語氣；attention_level 為 unknown 時
+  不得談關注度高低；缺少時視為未知，不得推測。
 """
 
 OFFICIAL_GUARD = """

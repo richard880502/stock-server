@@ -28,6 +28,7 @@ BLOCK_KEYS = (
     "market_derivatives",
     "international",
     "screener",
+    "media_attention",
 )
 EVENT_WINDOW_DAYS = 60
 
@@ -189,6 +190,7 @@ async def build_official_blocks(
 
     blocks["international"] = await _international_block(repository, as_of)
     blocks["screener"] = await _screener_block(repository, symbol, as_of)
+    blocks["media_attention"] = await _media_block(repository, symbol, as_of)
     return blocks
 
 
@@ -257,5 +259,45 @@ async def _screener_block(
             "scores": {key: value for key, value in entry.scores.items() if value is not None},
             "highlights": entry.highlights or None,
             "flags": entry.flags or None,
+        }
+    )
+
+
+async def _media_block(
+    repository: QuantRepository, symbol: str, as_of: date
+) -> dict[str, Any] | None:
+    """How much and in what tone the news wrote about the stock (numbers only, no text).
+
+    Counts of distinct headlines and publishers today and over 7 days, the z-score against the
+    stock's own trailing 20 trading days (``unknown`` until 5 baseline days exist), and the
+    balance of classified headlines (absent under 5). ``None`` when no tracked source has ever
+    mentioned the stock: that is unknown coverage, never a quiet zero.
+    """
+    from quant_signal.application.news_media_queries import MediaService
+
+    media = await MediaService(repository).stock(symbol, as_of=as_of, days=7)
+    if media.coverage == "none":
+        return None
+    return _clean(
+        {
+            "date": as_of.isoformat(),
+            "data_through": media.data_through.date().isoformat() if media.data_through else None,
+            "today_headlines": media.today.count,
+            "today_sources": media.today.sources,
+            "window_days": media.window.days,
+            "window_headlines": media.window.count,
+            "window_sources": media.window.sources,
+            "attention_level": media.attention.level,
+            "attention_z": media.attention.z,
+            "baseline_mean_per_day": media.attention.baseline_mean,
+            "baseline_days": media.attention.baseline_days,
+            "tone_balance": media.tone.balance,
+            "tone_label": media.tone.label,
+            "tone_sample": media.tone.sample,
+            "bullish": media.window.bullish,
+            "neutral": media.window.neutral,
+            "bearish": media.window.bearish,
+            "unclassified": media.window.unclassified,
+            "coverage": media.coverage,
         }
     )

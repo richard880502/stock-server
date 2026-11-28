@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+     <title>中央社即時新聞 科技新聞</title>
+     <link>https://www.cna.com.tw/list/ait.aspx</link>
+     <description>中央社即時新聞 科技新聞</description>
+     <language>zh-tw</language>
+     <copyright>中央通訊社</copyright>
+     <lastBuildDate>Sun, 29 Nov 2026 00:20:16 +0800</lastBuildDate>
+     <ttl>15</ttl>
+     <image>
+       <title>中央社即時新聞 科技新聞</title>
+       <width>114</width>
+       <height>67</height>
+       <link>https://www.cna.com.tw/list/ait.aspx</link>
+       <url>https://imgcdn.cna.com.tw/www/images/cna_info/cnalogo_176x117.jpg</url>
+     </image>
+     <item>
+     <title>涉向未成年人傳性暗示訊息　蘋果下架AI聊天機器人Talkie</title>
+     <link>https://www.cna.com.tw/news/ait/202611270043.aspx</link>
+     <guid isPermaLink="false">CNA/2026-11-27/202611270043</guid>
+     <pubDate>Fri, 27 Nov 2026 10:55:21 +0800</pubDate>
+     </item></channel></rss>

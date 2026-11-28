@@ -37,10 +37,11 @@ class Settings(BaseSettings):
     # queued. The second run picks up reports the exchanges publish late in the
     # evening (credit balances).
     sync_daily_time: str = Field(default="15:30,21:45", pattern=r"^\d{2}:\d{2}(,\d{2}:\d{2})*$")
-    # News (消息面) job in the ingest service: Taipei times, like sync_daily_time.
+    # Per-company Google News search (secondary source, watchlist/tracked symbols only): Taipei
+    # times like sync_daily_time. Moved off 08:30, the slot Google answered with HTTP 429.
     news_sync_enabled: bool = True
-    news_sync_time: str = Field(default="08:30,14:10", pattern=r"^\d{2}:\d{2}(,\d{2}:\d{2})*$")
-    news_sync_max_symbols: int = Field(default=60, ge=0)
+    news_sync_time: str = Field(default="10:20,15:40", pattern=r"^\d{2}:\d{2}(,\d{2}:\d{2})*$")
+    news_sync_max_symbols: int = Field(default=20, ge=0)
     # Seconds between per-company queries to Google News (be polite).
     news_sync_delay_seconds: float = Field(default=1.5, ge=1.0)
     # Comma-separated RSS/Atom feed URLs read whole and matched to symbols by code/name.
@@ -217,6 +218,35 @@ class Settings(BaseSettings):
     international_retry_minutes: float = Field(default=30.0, gt=0)
     # Pause between requests to FRED / Cboe (TAIFEX keeps its own, larger spacing).
     international_request_interval_seconds: float = Field(default=3.0, ge=1.0)
+
+    # --- News media layer (媒體面): whole-feed ingestion, classification catch-up, retention ---
+    # Public Taiwan finance RSS feeds read by default, merged with ``news_feed_urls``. 中央社 and
+    # 自由時報 allow RSS headlines for non-commercial use with attribution, Yahoo allows display
+    # with source and link (see ``application/news_feeds.py``); a feed that turns hostile, or a
+    # publisher that has not agreed to a commercial site, is switched off by host in
+    # ``news_feed_disabled_hosts`` without a code change.
+    news_default_feeds: str = (
+        "https://feeds.feedburner.com/rsscna/finance,"
+        "https://feeds.feedburner.com/rsscna/technology,"
+        "https://news.ltn.com.tw/rss/business.xml,"
+        "https://tw.stock.yahoo.com/rss?category=tw-market,"
+        "https://tw.news.yahoo.com/rss/finance"
+    )
+    # Comma-separated hosts (a feed's own host or its publisher host, e.g. cna.com.tw) to skip.
+    news_feed_disabled_hosts: str = ""
+    news_feed_enabled: bool = True
+    # Minutes between feed polls inside the Taipei window below (never at the open/close).
+    news_feed_poll_minutes: int = Field(default=30, ge=10)
+    news_feed_window: str = Field(default="07:00-22:00", pattern=r"^\d{2}:\d{2}-\d{2}:\d{2}$")
+    # Hard cap on HTTP requests to feeds per Taipei day, across every feed.
+    news_feed_requests_per_day: int = Field(default=240, ge=1)
+    # How long a feed that answered 403/429/a challenge is left alone.
+    news_feed_backoff_hours: float = Field(default=6.0, gt=0)
+    # Classification catch-up: rows labelled per Taipei day (fresh + backlog) and per run.
+    news_classify_daily_rows: int = Field(default=800, ge=0)
+    news_classify_run_rows: int = Field(default=60, ge=1)
+    # Raw headline retention in days (daily aggregates are kept).
+    news_retention_days: int = Field(default=180, ge=30)
 
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

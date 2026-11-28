@@ -70,7 +70,7 @@ from quant_signal.quant.paper_proposal import (
 log = logging.getLogger(__name__)
 D = Decimal
 
-TRADE_PROPOSAL_PROMPT_VERSION = "trade_proposal_v1"
+TRADE_PROPOSAL_PROMPT_VERSION = "trade_proposal_v2"
 CONTEXT_MARKET = "TW"
 CONTEXT_BENCHMARK = "^TWII"
 CONTEXT_STRATEGY = "regime_v1"

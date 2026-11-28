@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 from quant_signal.adapters.rest.derivatives import install_derivatives
 from quant_signal.adapters.rest.fundamentals import install_fundamentals
 from quant_signal.adapters.rest.international import install_international
+from quant_signal.adapters.rest.media import install_media
 from quant_signal.adapters.rest.paper import install_paper
 from quant_signal.adapters.rest.paper_proposals import install_paper_proposals
 from quant_signal.adapters.rest.quotes import install_quotes
@@ -242,6 +243,7 @@ def create_app() -> FastAPI:
     install_fundamentals(application)
     install_derivatives(application, get_repository)
     install_international(application, get_repository)
+    install_media(application, get_repository)
     install_paper(application, settings, get_repository)
     install_paper_proposals(application, settings, get_repository)
 

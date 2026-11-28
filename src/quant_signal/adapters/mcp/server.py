@@ -21,6 +21,7 @@ from quant_signal.application.llm_analysis import (
     create_llm_client,
 )
 from quant_signal.application.market_rankings import MarketRankingService
+from quant_signal.application.news_media_queries import MediaService
 from quant_signal.application.official_queries import MarketRiskFlagService, StockEventsService
 from quant_signal.application.screener import (
     MCP_DEFAULT_COLUMNS,
@@ -418,6 +419,24 @@ async def get_international_linkage(as_of: str | None = None) -> dict[str, Any]:
             disabled=disabled_series(get_settings()),
             thin_below=get_settings().international_thin_volume,
         ).get(as_of=date.fromisoformat(as_of) if as_of else datetime.now(TAIPEI).date())
+        return result.model_dump(mode="json")
+
+
+@mcp.tool()
+async def get_stock_media(symbol: str, as_of: str | None = None, days: int = 30) -> dict[str, Any]:
+    """Media attention and tone of one stock from Taiwan financial-news RSS headlines: today's
+    and the 7-day headline count and distinct publishers, attention z-score against the
+    stock's own trailing 20 trading days (level `unknown` under 5 baseline days), the balance
+    of bullish/neutral/bearish classified headlines (hidden under 5), the newest headlines
+    with source and link, a 30-day history, and how the stock is covered (`feeds`, `search`
+    or `none`). This is attention and tone, not a buy or sell signal. Point-in-time as of a
+    date (default today in Taipei)."""
+    async with session_factory() as session:
+        result = await MediaService(PostgresQuantRepository(session)).stock(
+            symbol,
+            as_of=date.fromisoformat(as_of) if as_of else datetime.now(TAIPEI).date(),
+            days=max(1, min(days, 90)),
+        )
         return result.model_dump(mode="json")
 
 

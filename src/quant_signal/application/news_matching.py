@@ -35,12 +35,57 @@ _RANGE_CHARS = "/~"
 
 # Two-character names are ordinary words ("大成", "中華"); they need extra evidence.
 _FINANCE_AFTER = (
-    "營收", "股價", "法說", "財報", "獲利", "訂單", "漲停", "跌停", "漲", "跌", "股票",
-    "配息", "配股", "除息", "財測", "公告", "擴產", "董事", "(", "（",
+    "營收",
+    "股價",
+    "法說",
+    "財報",
+    "獲利",
+    "訂單",
+    "漲停",
+    "跌停",
+    "漲",
+    "跌",
+    "股票",
+    "配息",
+    "配股",
+    "除息",
+    "財測",
+    "公告",
+    "擴產",
+    "董事",
+    "(",
+    "（",
 )
 _VERB_BEFORE = (
-    "看好", "看壞", "加碼", "減碼", "買超", "賣超", "外資", "投信", "自營", "法人",
-    "調升", "調降", "偏多", "偏空", "及", "與", "和", "跟", "、",
+    "看好",
+    "看壞",
+    "加碼",
+    "減碼",
+    "買超",
+    "賣超",
+    "外資",
+    "投信",
+    "自營",
+    "法人",
+    "調升",
+    "調降",
+    "偏多",
+    "偏空",
+    "及",
+    "與",
+    "和",
+    "跟",
+    "、",
+)
+
+# Two-character company names that are not ordinary words, so they match anywhere without the
+# finance-context test above (鴻海 never means anything else; 大同, 全家 or 長榮 can). A short,
+# curated list: a name missing here is only matched in context, never wrongly.
+DISTINCTIVE_SHORT_NAMES = frozenset(
+    "鴻海 聯電 友達 群創 緯創 仁寶 華碩 宏碁 廣達 神達 技嘉 微星 瑞昱 聯詠 台塑 台泥 亞泥 中鋼 "
+    "國巨 裕隆 研華 和碩 欣興 景碩 健鼎 奇鋐 雙鴻 緯穎 世芯 聯茂 嘉晶 穩懋 矽力 矽創 旺宏 萬海 "
+    "威剛 "
+    "華擎 光寶 台達".split()
 )
 
 # Short names headlines use for a company, mapped to the full symbol.
@@ -79,29 +124,32 @@ def headline_hash(headline: str) -> str:
     return hashlib.sha1(headline_key(headline).encode()).hexdigest()
 
 
+_CODE_TOKEN = re.compile(r"(?<![\d.])\d{4,6}(?!\d|\.\d)")
+
+
+def _code_ok(text: str, start: int, end: int) -> bool:
+    """Is the digit run ``text[start:end]`` a stock code rather than a quantity or a range?"""
+    before = text[start - 1] if start > 0 else ""
+    after = text[end] if end < len(text) else ""
+    after2 = text[end + 1] if end + 1 < len(text) else ""
+    spaced = text[end:].lstrip()
+    unit = spaced[:1]  # "2002 張": a unit may follow after spaces
+    if (after and after in _RANGE_CHARS) or (before and before in _RANGE_CHARS):
+        return False
+    if after == "-" and after2.isdigit():  # "2025-2027年"
+        return False
+    if before == "-" and start > 1 and text[start - 2].isdigit():
+        return False
+    if unit and unit in _CODE_BAD_NEXT:
+        return False
+    if unit == "股" and spaced[1:2] not in ("價", "票"):
+        return False
+    return not (before and before in _CODE_BAD_PREV)
+
+
 def _code_hit(text: str, code: str) -> bool:
     pattern = re.compile(rf"(?<![\d.]){re.escape(code)}(?!\d|\.\d)")
-    for match in pattern.finditer(text):
-        start, end = match.start(), match.end()
-        before = text[start - 1] if start > 0 else ""
-        after = text[end] if end < len(text) else ""
-        after2 = text[end + 1] if end + 1 < len(text) else ""
-        spaced = text[end:].lstrip()
-        unit = spaced[:1]  # "2002 張": a unit may follow after spaces
-        if (after and after in _RANGE_CHARS) or (before and before in _RANGE_CHARS):
-            continue
-        if after == "-" and after2.isdigit():  # "2025-2027年"
-            continue
-        if before == "-" and start > 1 and text[start - 2].isdigit():
-            continue
-        if unit and unit in _CODE_BAD_NEXT:
-            continue
-        if unit == "股" and spaced[1:2] not in ("價", "票"):
-            continue
-        if before and before in _CODE_BAD_PREV:
-            continue
-        return True
-    return False
+    return any(_code_ok(text, m.start(), m.end()) for m in pattern.finditer(text))
 
 
 def _is_cjk(char: str) -> bool:
@@ -120,6 +168,70 @@ def _short_name_ok(text: str, begin: int, end: int, code_present: bool) -> bool:
     return left.endswith(_VERB_BEFORE)
 
 
+class NameIndex:
+    """Alias table of the listed universe, built once and reused for every headline.
+
+    ``names`` maps *every* listed symbol (``2330.TW``) to its Chinese name. Building it is
+    the expensive part (~2,300 names); matching one headline is a single pass over the digit
+    runs for codes plus one ``str.find`` per name, longest name first, so "聯發科" is consumed
+    before "聯發" can claim it and "中華電" before "中華".
+    """
+
+    def __init__(self, names: dict[str, str], *, aliases: dict[str, str] | None = None) -> None:
+        self.symbols = frozenset(names)
+        self._codes: dict[str, list[str]] = {}
+        for symbol in names:
+            code = symbol.split(".")[0]
+            if code.isdigit() and 4 <= len(code) <= 6:
+                self._codes.setdefault(code, []).append(symbol)
+        by_name: dict[str, list[str]] = {}
+        for symbol, raw_name in names.items():
+            name = unicodedata.normalize("NFKC", raw_name or "").strip().replace("*", "")
+            name = re.sub(r"-?KY$", "", name)
+            if _CJK_RUN.match(name):
+                by_name.setdefault(name, []).append(symbol)
+        for alias, symbol in (ALIASES if aliases is None else aliases).items():
+            by_name.setdefault(alias, [])
+            if symbol not in by_name[alias]:
+                by_name[alias].append(symbol)
+        self._by_name = by_name
+        self._ordered = sorted(by_name, key=len, reverse=True)
+
+    def match(self, headline: str, *, scope: set[str] | None = None) -> list[str]:
+        """Symbols (within ``scope``) the headline is about, in order of first mention."""
+        text = unicodedata.normalize("NFKC", strip_media(headline))
+        position: dict[str, int] = {}
+        code_present: set[str] = set()
+        for token in _CODE_TOKEN.finditer(text):
+            symbols = self._codes.get(token.group())
+            if symbols and _code_ok(text, token.start(), token.end()):
+                for symbol in symbols:
+                    code_present.add(symbol)
+                    position.setdefault(symbol, token.start())
+        masked = text
+        for name in self._ordered:
+            if name not in masked:
+                continue
+            symbols = self._by_name[name]
+            start = 0
+            while (index := masked.find(name, start)) >= 0:
+                end = index + len(name)
+                start = end
+                if (
+                    len(name) == 2
+                    and name not in DISTINCTIVE_SHORT_NAMES
+                    and not _short_name_ok(
+                        text, index, end, any(symbol in code_present for symbol in symbols)
+                    )
+                ):
+                    continue
+                for symbol in symbols:
+                    position.setdefault(symbol, index)
+                masked = masked[:index] + "\0" * len(name) + masked[end:]
+        wanted = scope if scope is not None else self.symbols
+        return sorted((s for s in position if s in wanted), key=lambda s: (position[s], s))
+
+
 def match_symbols(
     headline: str,
     names: dict[str, str],
@@ -129,45 +241,40 @@ def match_symbols(
 ) -> list[str]:
     """Symbols (within ``scope``) a headline is about, by stock code or company name.
 
-    ``names`` maps *every* listed symbol (``2330.TW``) to its Chinese name: all of
-    them take part in matching, longest name first, so "中華電" is consumed before
-    "中華" can claim it; only then are matches filtered to ``scope``. Codes need
-    digit boundaries and are rejected beside units or inside ranges. Names of three
-    or more characters match as substrings; two-character names need a stock code,
-    delimiters, a finance word or a trading verb next to them. The media name
-    around a headline is ignored.
+    Convenience wrapper that builds a :class:`NameIndex` per call; loops over many
+    headlines should build the index once. Codes need digit boundaries and are rejected
+    beside units or inside ranges. Names of three or more characters match as substrings;
+    two-character names need a stock code, delimiters, a finance word or a trading verb next
+    to them. The media name around a headline is ignored. Returned sorted by symbol.
     """
-    text = unicodedata.normalize("NFKC", strip_media(headline))
-    wanted = scope if scope is not None else set(names)
-    code_present: set[str] = set()
-    for symbol in names:
-        code = symbol.split(".")[0]
-        if code.isdigit() and 4 <= len(code) <= 6 and _code_hit(text, code):
-            code_present.add(symbol)
+    return sorted(NameIndex(names, aliases=aliases).match(headline, scope=scope))
 
-    by_name: dict[str, list[str]] = {}
-    for symbol, raw_name in names.items():
-        name = unicodedata.normalize("NFKC", raw_name or "").strip().replace("*", "")
-        name = re.sub(r"-?KY$", "", name)
-        if _CJK_RUN.match(name):
-            by_name.setdefault(name, []).append(symbol)
-    for alias, symbol in (ALIASES if aliases is None else aliases).items():
-        by_name.setdefault(alias, [])
-        if symbol not in by_name[alias]:
-            by_name[alias].append(symbol)
 
-    matched = set(code_present)
-    masked = text
-    for name in sorted(by_name, key=len, reverse=True):
-        symbols = by_name[name]
-        start = 0
-        while (index := masked.find(name, start)) >= 0:
-            end = index + len(name)
-            start = end
-            if len(name) == 2 and not _short_name_ok(
-                text, index, end, any(symbol in code_present for symbol in symbols)
-            ):
-                continue
-            matched.update(symbols)
-            masked = masked[:index] + "\0" * len(name) + masked[end:]
-    return sorted(matched & wanted)
+_PUBLISHER_TAIL = re.compile(r"\s[-–—|｜]\s*([^-–—|｜]{1,20})$")
+# Publisher names as Google News prints them, mapped to the feed source of the same outlet,
+# so one outlet seen through both paths is one source, not two.
+_PUBLISHER_FEED_SOURCE = (
+    ("中央社", "rss:cna.com.tw"),
+    ("自由時報", "rss:news.ltn.com.tw"),
+    ("自由財經", "rss:news.ltn.com.tw"),
+    ("Yahoo", "rss:tw.yahoo.com"),
+)
+
+
+def source_key(source: str, headline: str) -> str:
+    """Publisher identity of a stored row, for counting distinct sources.
+
+    Feed rows already carry one (``rss:host``). Google News search rows all say
+    ``google_news_rss`` but print the outlet after the title ("… - 經濟日報"), which is the
+    real source; a known outlet maps onto its feed source.
+    """
+    if source != "google_news_rss":
+        return source
+    match = _PUBLISHER_TAIL.search(unicodedata.normalize("NFKC", clean_text(headline)))
+    if match is None:
+        return source
+    name = match.group(1).strip()
+    for needle, feed_source in _PUBLISHER_FEED_SOURCE:
+        if needle in name:
+            return feed_source
+    return f"gn:{name}"

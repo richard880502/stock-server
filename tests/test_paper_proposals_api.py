@@ -130,7 +130,7 @@ def test_create_returns_the_contract_shape(client) -> None:
     }  # fmt: skip
     assert body["expires_at"] == "2026-11-27T05:30:00Z"  # 13:30 Taipei
     assert body["as_of"] == "2026-11-26" and body["order_id"] is None
-    assert body["model"] == "fake-trader" and body["prompt_version"] == "trade_proposal_v1"
+    assert body["model"] == "fake-trader" and body["prompt_version"] == "trade_proposal_v2"
     # the exact served object is kept for the report / frontend fixtures
     print(json.dumps(body, ensure_ascii=False, indent=2))
 

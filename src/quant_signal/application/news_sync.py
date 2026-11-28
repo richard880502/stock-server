@@ -10,6 +10,8 @@ from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import httpx
+
 from quant_signal.application.news_matching import (
     clean_text,
     headline_hash,
@@ -57,6 +59,14 @@ NEWS_CLASSIFICATION_PROMPT = """你是一位新聞情緒分類員。
 
 class NewsFetchError(RuntimeError):
     """Every source failed for a symbol (or every feed for a slot): not "zero news"."""
+
+
+class NewsSourceBlocked(NewsFetchError):
+    """The search source answered 403/429: stop the whole slot and back off for hours."""
+
+    def __init__(self, message: str, http: int) -> None:
+        super().__init__(message)
+        self.http = http
 
 
 class LLMClassifier(Protocol):
@@ -225,9 +235,7 @@ class NewsSentimentSyncService:
             written[symbol] = await self.ingest(symbol, headlines)
         return written
 
-    async def ingest(
-        self, symbol: str, raw: list[RawHeadline], *, limit: int = MAX_BATCH
-    ) -> int:
+    async def ingest(self, symbol: str, raw: list[RawHeadline], *, limit: int = MAX_BATCH) -> int:
         fetched_at = datetime.now(UTC)
         async with self._repo() as repo:
             existing = await repo.list_news_items(
@@ -268,15 +276,17 @@ class NewsSentimentSyncService:
             for item in existing
             if item.sentiment_label is None and fetched_at - item.published_at <= RECLASSIFY_WINDOW
         ]
-        room = max(MAX_BATCH - len(fresh), 0)
-        retry = pending[:room] if self.llm_client is not None else []
+        # Retries get their own batch: sharing one with the fresh headlines left them no room
+        # whenever a feed returned a full batch of new ones (the usual case), so a row whose
+        # first classification failed was never tried again.
+        retry = pending[:MAX_BATCH] if self.llm_client is not None else []
         if not fresh and not retry:
             return 0
 
-        texts = [item.headline for item in fresh] + [item.headline for item in retry]
-        verdicts = await self._classify(symbol, texts)
+        verdicts = await self._classify(symbol, [item.headline for item in fresh])
+        retry_verdicts = await self._classify(symbol, [item.headline for item in retry])
         items: list[NewsItem] = []
-        for headline, verdict in zip(fresh, verdicts[: len(fresh)], strict=True):
+        for headline, verdict in zip(fresh, verdicts, strict=True):
             items.append(
                 NewsItem(
                     symbol=symbol,
@@ -292,7 +302,7 @@ class NewsSentimentSyncService:
                     classified_at=fetched_at if verdict else None,
                 )
             )
-        for item, verdict in zip(retry, verdicts[len(fresh) :], strict=True):
+        for item, verdict in zip(retry, retry_verdicts, strict=True):
             if verdict is None:
                 continue
             items.append(
@@ -324,39 +334,64 @@ class NewsSentimentSyncService:
         return symbol
 
     async def _fetch_all(self, query: str) -> list[RawHeadline]:
-        """Query every source; only a total failure raises (a partial one is logged)."""
+        """Query every source; only a total failure raises (a partial one is logged).
+
+        A 403/429 from a source raises ``NewsSourceBlocked`` instead, so the caller stops
+        hammering a site that already said no.
+        """
         sources: list[Any] = [self.rss_provider]
         if self.searxng_provider is not None:
             sources.append(self.searxng_provider)
         raw: list[RawHeadline] = []
         failures = 0
+        blocked: int | None = None
         for source in sources:
             try:
                 raw.extend(await source.fetch(query))
+            except httpx.HTTPStatusError as error:
+                failures += 1
+                if error.response.status_code in (403, 429):
+                    blocked = error.response.status_code
+                logger.warning(
+                    "%s fetch for %s answered HTTP %s",
+                    type(source).__name__,
+                    query,
+                    error.response.status_code,
+                )
             except Exception:
                 failures += 1
                 logger.exception("%s fetch failed for %s", type(source).__name__, query)
         if failures == len(sources):
+            if blocked is not None:
+                raise NewsSourceBlocked(f"news search blocked (HTTP {blocked})", blocked)
             raise NewsFetchError(f"every news source failed for {query!r}")
         return raw
 
     async def _classify(self, symbol: str, headlines: list[str]) -> list[Verdict | None]:
         """One LLM call for the whole batch; ``None`` entries stay unclassified."""
-        if not headlines:
-            return []
-        if self.llm_client is None:
-            return [None] * len(headlines)
-        keys = _batch_keys(len(headlines))
-        payload = {
-            "symbol": symbol,
-            "headlines": [
-                {"id": key, "headline": clean_text(text, limit=HEADLINE_LIMIT)}
-                for key, text in zip(keys, headlines, strict=True)
-            ],
-        }
-        try:
-            result = await self.llm_client.complete_json(NEWS_CLASSIFICATION_PROMPT, payload)
-        except Exception:
-            logger.exception("batched sentiment classification failed for %s", symbol)
-            return [None] * len(headlines)
-        return parse_classification(result, keys)
+        return await classify_headlines(self.llm_client, symbol, headlines)
+
+
+async def classify_headlines(
+    llm_client: LLMClassifier | None, symbol: str, headlines: list[str]
+) -> list[Verdict | None]:
+    """Classify headlines about one symbol in a single call; ``None`` = unclassified (no
+    client, the call failed, or the answer for that id was missing or invalid)."""
+    if not headlines:
+        return []
+    if llm_client is None:
+        return [None] * len(headlines)
+    keys = _batch_keys(len(headlines))
+    payload = {
+        "symbol": symbol,
+        "headlines": [
+            {"id": key, "headline": clean_text(text, limit=HEADLINE_LIMIT)}
+            for key, text in zip(keys, headlines, strict=True)
+        ],
+    }
+    try:
+        result = await llm_client.complete_json(NEWS_CLASSIFICATION_PROMPT, payload)
+    except Exception:
+        logger.exception("batched sentiment classification failed for %s", symbol)
+        return [None] * len(headlines)
+    return parse_classification(result, keys)
