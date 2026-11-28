@@ -4,9 +4,10 @@ Every endpoint below was requested live on 2026-11-28 (a handful of polite reque
 least a second apart); none needs a key or cookie. What was *rejected* after testing is as
 important as what is used:
 
-- **TX after-hours (night) session** - TAIFEX ``/cht/3/futDataDown`` with
-  ``commodity_id=TX`` (the same download ``taifex.py`` uses for all products; filtering to TX
-  makes it ~50 KB for four weeks). Rows carry 交易時段 一般 / 盤後. A 盤後 row dated D is the
+- **Night sessions** - TAIFEX ``/cht/3/futDataDown`` with ``commodity_id=all`` (the same
+  download ``taifex.py`` uses; ~176 KB per day) carries TX plus the US-index futures UNF
+  (Nasdaq-100), SPF (S&P 500), UDF (Dow), SOF (SOX) and CDF (TSMC): all published right after
+  05:00, i.e. before Taiwan's open. Rows carry 交易時段 一般 / 盤後. A 盤後 row dated D is the
   night session that *ended at 05:00 on the calendar day after the previous trading day*
   (the Friday night session is booked under Monday); its 漲跌價 is measured from the
   previous day session's 結算價. At most a 28-day span per request (a ~120-day query
@@ -69,8 +70,9 @@ FRED_SERIES = {"nasdaq100": "NASDAQ100", "sp500": "SP500"}
 Publication = Callable[[date], datetime]
 
 
-def tx_night_form(start: date, end: date) -> dict[str, str]:
-    return tx.range_form(start, end, down_type="1", commodity_id="TX")
+def night_form(start: date, end: date) -> dict[str, str]:
+    """All futures products: one download carries TX and the US-index / TSMC futures."""
+    return tx.range_form(start, end, down_type="1", commodity_id="all")
 
 
 def fred_url(series: str, start: date) -> str:
@@ -88,39 +90,58 @@ def _dec(cell: str) -> Decimal | None:
     return value if value.is_finite() else None
 
 
-# --- TX night session ---------------------------------------------------------------------
+# --- Night sessions (TX and the TAIFEX-listed US-index / TSMC futures) ------------------------
+
+# TAIFEX product code -> series. UNF 美國那斯達克100期貨, SPF 美國標普500期貨, UDF 美國道瓊期貨,
+# SOF 美國費城半導體期貨, CDF 台積電期貨 (a 2,000-share stock future).
+NIGHT_PRODUCTS = {
+    "TX": "tx_night",
+    "CDF": "tsmc_night",
+    "SOF": "sox_night",
+    "UNF": "ndx_night",
+    "SPF": "spx_night",
+    "UDF": "dji_night",
+}
 
 
-def parse_tx_night(text: str, publication: Publication) -> list[InternationalPoint]:
-    """One row per trading date: the near-month TX contract's after-hours (盤後) session.
+def parse_night_sessions(text: str, publication: Publication) -> list[InternationalPoint]:
+    """One row per product and trading date: the front month's after-hours (盤後) session.
 
-    The near month is the earliest delivery month with a traded night session that date
-    (spreads ``a/b`` and months without a trade, shown as ``-``, are ignored). The
-    reference price is ``close - 漲跌價``, the previous day session's 結算價.
+    Front month = the earliest *plain* delivery month (``YYYYMM``; spreads ``a/b`` are
+    ignored) that has any row for that product on that date. A contract disappears from the
+    file the day after it expires, so the roll happens by itself, and a front month whose
+    night session did not trade (``-``) yields **no point** - the series never falls back to
+    the next month, so a close and its reference always belong to the same contract.
+    The reference price is ``close - 漲跌價`` (the previous day session's 結算價).
     """
-    best: dict[date, tuple[str, list[str]]] = {}
+    front: dict[tuple[date, str], str] = {}
+    nights: dict[tuple[date, str, str], list[str]] = {}
     for row in tx._rows(text, required=("到期月份", "交易時段", "漲跌價")):
-        if len(row) < 18 or row[1].strip() != "TX" or row[17].strip() != "盤後":
+        if len(row) < 18:
             continue
-        day, month = tx._day(row[0]), row[2].strip()
-        if day is None or not re.fullmatch(r"\d{6}", month) or _dec(row[6]) is None:
+        code, month, day = row[1].strip(), row[2].strip(), tx._day(row[0])
+        if code not in NIGHT_PRODUCTS or day is None or not re.fullmatch(r"\d{6}", month):
             continue
-        if day not in best or month < best[day][0]:
-            best[day] = (month, row)
+        key = (day, code)
+        front[key] = min(front.get(key, month), month)
+        if row[17].strip() == "盤後":
+            nights[(day, code, month)] = row
     out: list[InternationalPoint] = []
-    for day, (month, row) in sorted(best.items()):
-        close, change = _dec(row[6]), _dec(row[7])
+    for (day, code), month in sorted(front.items()):
+        row = nights.get((day, code, month))
+        close = _dec(row[6]) if row else None
+        if row is None or close is None:
+            continue
+        change = _dec(row[7])
         out.append(
             InternationalPoint(
-                series="tx_night",
+                series=NIGHT_PRODUCTS[code],
                 trade_date=day,
-                close=close,  # type: ignore[arg-type]
+                close=close,
                 open=_dec(row[3]),
                 high=_dec(row[4]),
                 low=_dec(row[5]),
-                reference_price=close - change
-                if close is not None and change is not None
-                else None,
+                reference_price=close - change if change is not None else None,
                 contract=month,
                 volume=tx._int(row[9]),
                 source=SOURCE_TAIFEX,
@@ -128,6 +149,11 @@ def parse_tx_night(text: str, publication: Publication) -> list[InternationalPoi
             )
         )
     return out
+
+
+def parse_tx_night(text: str, publication: Publication) -> list[InternationalPoint]:
+    """Only the TX rows of :func:`parse_night_sessions`."""
+    return [p for p in parse_night_sessions(text, publication) if p.series == "tx_night"]
 
 
 # --- USD/TWD ------------------------------------------------------------------------------

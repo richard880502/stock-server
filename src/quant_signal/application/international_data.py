@@ -37,7 +37,7 @@ from zoneinfo import ZoneInfo
 from quant_signal.application.data_sync import TAIPEI
 from quant_signal.application.derivatives_data import Fetcher, is_session
 from quant_signal.application.publication_time import publication_moment, stamp_available_at
-from quant_signal.domain.international import InternationalPoint
+from quant_signal.domain.international import NIGHT_SERIES, InternationalPoint
 from quant_signal.domain.models import FetchCoverage
 from quant_signal.infrastructure.providers import international as src
 from quant_signal.infrastructure.providers.international import InternationalBlocked
@@ -183,7 +183,7 @@ def fx_dates(now: datetime, count: int) -> list[date]:
 def expected_date(series: str, at: datetime) -> date | None:
     """The newest trade date whose value should exist at ``at`` (its publication has passed)."""
     local = at.astimezone(TAIPEI).date()
-    if series == "tx_night":
+    if series in NIGHT_SERIES:
         found = _newest(is_session, lambda d: night_publication(d) <= at, local + timedelta(5), 1)
     elif series in US_LAG:
         publication = us_publication(series)
@@ -214,11 +214,11 @@ class Dataset:
 
 def build_datasets(taifex: Fetcher, us: Fetcher, enabled: dict[str, bool]) -> list[Dataset]:
     async def fetch_night(missing: list[date]) -> list[InternationalPoint]:
-        form = src.tx_night_form(min(missing), max(missing))
+        form = src.night_form(min(missing), max(missing))
         text = src.tx.ensure_download(
             await taifex.fetch(src.TAIFEX_NIGHT_URL, form), src.TAIFEX_NIGHT_URL, form
         )
-        return src.parse_tx_night(text, night_publication)
+        return src.parse_night_sessions(text, night_publication)
 
     async def fetch_fx(missing: list[date]) -> list[InternationalPoint]:
         return src.parse_taifex_fx(await taifex.fetch(src.TAIFEX_FX_URL), fx_publication)

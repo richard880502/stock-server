@@ -19,7 +19,7 @@ from quant_signal.adapters.rest.security import Principal, require_principal
 from quant_signal.application import international_data as sched
 from quant_signal.application.international_queries import InternationalService
 from quant_signal.application.official_evidence import BLOCK_KEYS, build_official_blocks
-from quant_signal.domain.international import InternationalPoint
+from quant_signal.domain.international import NIGHT_SERIES, InternationalPoint
 from quant_signal.domain.models import MarketStockDay
 from quant_signal.infrastructure.memory import MemoryQuantRepository
 from quant_signal.infrastructure.providers import international as src
@@ -108,7 +108,7 @@ def test_tx_night_parser_rejects_pages_that_are_not_the_download() -> None:
         src.parse_tx_night(refused, sched.night_publication)
     with pytest.raises(TaifexRangeRefused):
         tx.ensure_download(
-            refused, src.TAIFEX_NIGHT_URL, src.tx_night_form(date(2026, 1, 1), date(2026, 11, 1))
+            refused, src.TAIFEX_NIGHT_URL, src.night_form(date(2026, 1, 1), date(2026, 11, 1))
         )
     with pytest.raises(ValueError):
         src.parse_tx_night("", sched.night_publication)
@@ -204,6 +204,88 @@ def test_expected_dates_and_publication_moments() -> None:
     assert sched.expected_date("sp500", tp(11, 28, 7)) == date(2026, 11, 25)
     assert sched.expected_date("usdtwd", tp(11, 28, 7)) == date(2026, 11, 27)
     assert sched.expected_date("unknown", tp(11, 28, 7)) is None
+
+
+# --- night sessions of the US-index / TSMC futures --------------------------------------------
+
+
+def products() -> list[InternationalPoint]:
+    return src.parse_night_sessions(text("taifex_night_products_1127.csv"), sched.night_publication)
+
+
+def test_night_parser_reads_all_six_products_from_the_real_file() -> None:
+    by_series = {p.series: p for p in products()}
+    assert set(by_series) == {
+        "tx_night",
+        "tsmc_night",
+        "sox_night",
+        "ndx_night",
+        "spx_night",
+        "dji_night",
+    }
+    ndx = by_series["ndx_night"]
+    assert (ndx.close, ndx.reference_price, ndx.volume, ndx.contract) == (
+        Decimal("26250"),
+        Decimal("26387"),  # 26250 - (-137)
+        162,
+        "202612",
+    )
+    spx = by_series["spx_night"]
+    assert (spx.close, spx.reference_price, spx.volume) == (
+        Decimal("7245"),
+        Decimal("7252.5"),
+        8,
+    )
+    assert (by_series["dji_night"].close, by_series["dji_night"].volume) == (Decimal("50100"), 21)
+    sox = by_series["sox_night"]
+    assert (sox.close, sox.reference_price, sox.volume) == (Decimal("12796"), Decimal("12868"), 4)
+    tsmc = by_series["tsmc_night"]
+    assert (tsmc.close, tsmc.reference_price, tsmc.volume) == (
+        Decimal("2168"),
+        Decimal("2159"),
+        801,
+    )
+    # the same file still gives TX; every product's night is dated 11/27 and published 06:00
+    assert by_series["tx_night"].close == Decimal("39492")
+    assert {p.trade_date for p in products()} == {date(2026, 11, 27)}
+    assert all(p.available_at == tp(11, 27, 6) for p in products())
+    # the near month, never a spread, never the following month, never a different product
+    assert {p.contract for p in products()} == {"202612"}
+    assert len(products()) == 6
+
+
+def test_night_parser_never_rolls_to_the_next_month_when_the_front_month_did_not_trade() -> None:
+    lines = text("taifex_night_products_1127.csv").splitlines()
+    # SOF front month 202612 night session: no trade ("-"); 202701 did trade 2 lots
+    broken = [
+        "2026/11/27,SOF,202612  ,-,-,-,-,-,-,0,-,-,-,-,16137,10800,,盤後,,"
+        if line.startswith("2026/11/27,SOF,202612  ,") and line.endswith("盤後,,")
+        else line
+        for line in lines
+    ]
+    got = {
+        p.series: p for p in src.parse_night_sessions("\n".join(broken), sched.night_publication)
+    }
+    assert "sox_night" not in got  # no value, not 202701's 12870 and not yesterday's
+    assert got["ndx_night"].close == Decimal("26250") and len(got) == 5
+
+
+def test_night_roll_rule_follows_the_contracts_listed_that_day() -> None:
+    # 11/18 is the 202611 expiry: both months are listed, the expiring one is the front month
+    points = src.parse_night_sessions(text("taifex_tx_night.csv"), sched.night_publication)
+    by_day = {p.trade_date: p for p in points}
+    assert by_day[date(2026, 11, 18)].contract == "202611"
+    # the next day 202611 is gone from the file: 202612 with its own reference (no mixing)
+    nxt = by_day[date(2026, 11, 19)]
+    assert (nxt.contract, nxt.reference_price) == ("202612", Decimal("40332"))
+    # reference and close always come from the same row: close - change of that contract
+    assert nxt.close - nxt.reference_price == Decimal("-345")
+
+
+def test_night_form_asks_for_all_products_in_one_request() -> None:
+    form = src.night_form(date(2026, 11, 27), date(2026, 11, 27))
+    assert form["commodity_id"] == "all" and form["down_type"] == "1"
+    assert form["queryStartDate"] == form["queryEndDate"] == "2026/11/27"
 
 
 # --- scheduler --------------------------------------------------------------------------------
@@ -509,7 +591,7 @@ async def test_service_values_changes_stale_flags_and_notices() -> None:
         as_of=date(2026, 11, 30), now=tp(11, 30, 8)
     )
     by_key = {s.key: s for s in result.series}
-    assert [s.key for s in result.series] == ["tx_night", "nasdaq100", "vix", "usdtwd"]
+    assert [s.key for s in result.series] == ["tx_night", "vix", "nasdaq100", "usdtwd"]
     night = by_key["tx_night"]
     assert (night.value, night.reference_price, night.change) == (39153.0, 39350.0, -197.0)
     assert night.change_pct == pytest.approx(-197 / 39350 * 100)  # -0.5006 %, TAIFEX shows -0.50%
@@ -524,7 +606,11 @@ async def test_service_values_changes_stale_flags_and_notices() -> None:
     assert by_key["usdtwd"].change is None  # a single point has no previous value
     assert [p.value for p in by_key["vix"].history] == [26.8, 23.81]
     notice = "\n".join(result.notice)
-    assert "S&P 500：來源已停用" in notice and "費城半導體" in notice and "台積電 ADR" in notice
+    assert (
+        "S&P 500（前一交易日收盤）：來源已停用" in notice
+        and "費城半導體" in notice
+        and "台積電 ADR" in notice
+    )
     assert "VIX" not in notice and result.tsm_adr_premium is None
     assert any("資料日" in note for note in result.notes)
 
@@ -544,7 +630,7 @@ async def test_service_is_point_in_time_and_keeps_twenty_points() -> None:
     assert early.series[0].date == date(2026, 10, 5) and len(early.series[0].history) == 5
     # before everything: no series, every collected source listed as missing
     none = await InternationalService(repo).get(as_of=date(2026, 9, 1), now=FAR)
-    assert none.series == [] and sum("尚無資料" in n for n in none.notice) == 5
+    assert none.series == [] and sum("尚無資料" in n for n in none.notice) == 10
 
 
 def test_change_and_pct_helpers() -> None:
@@ -603,6 +689,146 @@ async def test_service_computes_the_adr_premium_only_with_every_input() -> None:
     assert "tsm_adr" in [s.key for s in result.series]
 
 
+# --- thin, no-trade and spot comparison ---------------------------------------------------------
+
+
+async def night_repo(**volumes: int | None) -> MemoryQuantRepository:
+    repo = MemoryQuantRepository()
+    rows = []
+    for series, volume in volumes.items():
+        rows.append(
+            point(
+                series,
+                date(2026, 11, 27),
+                "100",
+                at=tp(11, 27, 6),
+                reference_price=Decimal("99"),
+                volume=volume,
+                contract="202612",
+            )
+        )
+    await repo.upsert_international_points(rows)
+    return repo
+
+
+async def test_thin_flag_is_below_the_threshold_only() -> None:
+    repo = await night_repo(spx_night=29, ndx_night=30, dji_night=31, sox_night=0, tx_night=None)
+    result = await InternationalService(repo, thin_below=30).get(as_of=date(2026, 11, 27), now=FAR)
+    thin = {s.key: s.thin for s in result.series}
+    assert thin == {
+        "tx_night": False,  # unknown volume is not called thin
+        "sox_night": True,
+        "ndx_night": False,
+        "spx_night": True,
+        "dji_night": False,
+    }
+    assert {s.key for s in result.series if s.thin} == {"sox_night", "spx_night"}
+    lenient = await InternationalService(repo, thin_below=0).get(as_of=date(2026, 11, 27), now=FAR)
+    assert not any(s.thin for s in lenient.series)
+    assert Settings().international_thin_volume == 30
+
+
+async def test_a_night_without_a_trade_has_no_value_and_is_not_carried_forward() -> None:
+    repo = await night_repo(tx_night=500, sox_night=4)
+    # SOF traded the night of 11/26 only; on 11/27 TX traded and SOF did not
+    await repo.upsert_international_points(
+        [point("sox_night", date(2026, 11, 26), "12868", at=tp(11, 26, 6), volume=9)]
+    )
+    await repo.upsert_international_points(
+        [point("tx_night", date(2026, 11, 30), "39153", at=tp(11, 28, 6), volume=45928)]
+    )
+    result = await InternationalService(repo).get(as_of=date(2026, 11, 30), now=FAR)
+    sox = next(s for s in result.series if s.key == "sox_night")
+    assert sox.no_trade and sox.value is None and sox.change is None and not sox.thin
+    assert sox.date == date(2026, 11, 30)  # the night it did not trade
+    assert [p.date for p in sox.history] == [date(2026, 11, 26), date(2026, 11, 27)]
+    tx = next(s for s in result.series if s.key == "tx_night")
+    assert tx.value == 39153.0 and not tx.no_trade
+
+
+async def test_tsmc_night_is_compared_with_2330s_last_official_close() -> None:
+    repo = await night_repo(tsmc_night=801)
+    await repo.upsert_international_points(
+        [point("tsmc_night", date(2026, 11, 30), "2168", at=tp(11, 28, 6), volume=801)]
+    )
+
+    def stock(day: date, close: float, at: datetime) -> MarketStockDay:
+        return MarketStockDay(
+            symbol="2330.TW",
+            name="台積電",
+            market="TW",
+            trading_date=day,
+            open=close,
+            high=close,
+            low=close,
+            close=close,
+            volume=1,
+            turnover_value=1.0,
+            available_at=at,
+            source="twse_official",
+        )
+
+    # Friday's close is public from 18:00 Friday; Monday's own close must not be used
+    await repo.upsert_market_stock_days(
+        [
+            stock(date(2026, 11, 27), 2160.0, tp(11, 27, 18)),
+            stock(date(2026, 11, 30), 9999.0, tp(11, 30, 18)),
+        ]
+    )
+    result = await InternationalService(repo).get(as_of=date(2026, 11, 30), now=FAR)
+    item = next(s for s in result.series if s.key == "tsmc_night")
+    # 2168 / 2160 - 1 = +0.3704 %
+    assert item.vs_spot_pct == pytest.approx(0.3704, abs=1e-3)
+    assert (item.spot_close, item.spot_date) == (2160.0, date(2026, 11, 27))
+    others = [s for s in result.series if s.key != "tsmc_night"]
+    assert all(s.vs_spot_pct is None for s in others)
+    # no stock row visible: the field is simply absent
+    bare = await night_repo(tsmc_night=801)
+    got = await InternationalService(bare).get(as_of=date(2026, 11, 27), now=FAR)
+    assert got.series[0].vs_spot_pct is None
+
+
+async def test_night_series_are_point_in_time_through_available_at() -> None:
+    repo = await night_repo(ndx_night=162)
+    before = await InternationalService(repo).get(as_of=date(2026, 11, 26), now=FAR)
+    assert before.series == []
+    after = await InternationalService(repo).get(as_of=date(2026, 11, 27), now=FAR)
+    assert [s.key for s in after.series] == ["ndx_night"]
+    assert after.series[0].label == "那斯達克100期貨夜盤（期交所）"
+
+
+async def test_notice_names_the_proxies_and_keeps_sox_and_adr_unavailable() -> None:
+    result = await InternationalService(MemoryQuantRepository()).get(
+        as_of=date(2026, 11, 30), now=FAR
+    )
+    joined = "\n".join(result.notice)
+    assert "費城半導體指數本身" in joined and "台積電 ADR" in joined
+    assert (
+        "費半期貨夜盤是開盤前的替代參考" in joined and "台積電期貨夜盤是開盤前的替代參考" in joined
+    )
+
+
+async def test_evidence_lists_thin_night_series_separately_and_the_guard_says_why() -> None:
+    from quant_signal.application.llm_analysis import OFFICIAL_GUARD
+
+    repo = await night_repo(tx_night=25940, spx_night=8, sox_night=4, ndx_night=162)
+    block = (await build_official_blocks(repo, "2330.TW", date(2026, 11, 27)))["international"]
+    assert block is not None
+    assert set(block["thin_night"]) == {"spx_night", "sox_night"}
+    assert block["thin_night"]["spx_night"]["volume"] == 8
+    assert "spx_night" not in block and "sox_night" not in block
+    assert block["tx_night"]["volume"] == 25940 and block["ndx_night"]["volume"] == 162
+    assert "thin_night" in OFFICIAL_GUARD and "價格只供參考" in OFFICIAL_GUARD
+    # a night that did not trade is named, with no value
+    await repo.upsert_international_points(
+        [point("tx_night", date(2026, 11, 30), "39153", at=tp(11, 28, 6), volume=900)]
+    )
+    later = (await build_official_blocks(repo, "2330.TW", date(2026, 11, 30)))["international"]
+    assert set(later["no_night_trade"]) == {"spx_night", "sox_night", "ndx_night"}
+    assert all(k not in later for k in ("spx_night", "sox_night", "ndx_night"))
+    assert len(json.dumps(later, ensure_ascii=False)) < 1200
+
+
 # --- REST / MCP / settings --------------------------------------------------------------------
 
 
@@ -636,6 +862,11 @@ def test_endpoint_shape_and_point_in_time() -> None:
             "volume",
             "high",
             "low",
+            "thin",
+            "no_trade",
+            "vs_spot_pct",
+            "spot_close",
+            "spot_date",
             "history",
         }
         assert night["date"] == "2026-11-30" and night["history"] == [
@@ -659,8 +890,8 @@ async def test_mcp_tool_is_registered() -> None:
 def test_disabled_series_follows_the_settings_flags() -> None:
     assert disabled_series(Settings()) == set()
     assert disabled_series(Settings(international_fred_enabled=False)) == {"nasdaq100", "sp500"}
-    assert disabled_series(Settings(international_night_enabled=False)) == {"tx_night"}
-    assert len(disabled_series(Settings(international_enabled=False))) == 5
+    assert disabled_series(Settings(international_night_enabled=False)) == set(NIGHT_SERIES)
+    assert len(disabled_series(Settings(international_enabled=False))) == 10
     defaults = Settings()
     assert defaults.international_enabled and defaults.international_backfill_sessions == 60
 
@@ -682,6 +913,7 @@ async def test_international_block_is_compact_dated_and_absent_without_data() ->
         "change": -197.0,
         "change_pct": -0.5006,
         "contract": "202612",
+        "volume": 45928,
     }
     assert block["vix"]["date"] == "2026-11-27" and block["usdtwd"]["value"] == 32.935
     assert "sp500" not in block and "tsm_adr_premium_pct" not in block

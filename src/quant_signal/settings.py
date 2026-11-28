@@ -209,6 +209,8 @@ class Settings(BaseSettings):
     international_fred_enabled: bool = True  # FRED Nasdaq-100 and S&P 500
     # Expected dates back-filled (newest first, never during the Taiwan session); max 60.
     international_backfill_sessions: int = Field(default=60, ge=0, le=60)
+    # Night-session volume (contracts) below which a night series is marked thin (成交稀少).
+    international_thin_volume: int = Field(default=30, ge=0)
     international_requests_per_tick: int = Field(default=5, ge=1, le=20)
     international_retry_minutes: float = Field(default=30.0, gt=0)
     # Pause between requests to FRED / Cboe (TAIFEX keeps its own, larger spacing).

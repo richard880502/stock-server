@@ -11,7 +11,18 @@ import { apiUrl, fetchJson } from "./client";
 
 type Init = RequestInit;
 
-export type InternationalSeriesKey = "tx_night" | "nasdaq100" | "sp500" | "vix" | "tsm_adr" | "usdtwd";
+export type InternationalSeriesKey =
+  | "tx_night"
+  | "tsmc_night"
+  | "sox_night"
+  | "ndx_night"
+  | "spx_night"
+  | "dji_night"
+  | "vix"
+  | "nasdaq100"
+  | "sp500"
+  | "tsm_adr"
+  | "usdtwd";
 
 export type InternationalPoint = { date: string; value: number };
 
@@ -34,6 +45,14 @@ export type InternationalSeries = {
   volume: number | null;
   high: number | null;
   low: number | null;
+  /** Night-session volume is below the server's threshold: the price is indicative only. */
+  thin?: boolean;
+  /** The front month did not trade that night: no value (never the previous night's). */
+  no_trade?: boolean;
+  /** 台積電期貨夜盤 only: night close / 2330's previous official close - 1, in percent. */
+  vs_spot_pct?: number | null;
+  spot_close?: number | null;
+  spot_date?: string | null;
   /** The last 20 points, oldest first (sparkline). */
   history: InternationalPoint[];
 };

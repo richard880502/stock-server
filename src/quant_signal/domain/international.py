@@ -18,21 +18,60 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
-SeriesKey = Literal["tx_night", "nasdaq100", "sp500", "vix", "usdtwd", "tsm_adr"]
+SeriesKey = Literal[
+    "tx_night",
+    "tsmc_night",
+    "sox_night",
+    "ndx_night",
+    "spx_night",
+    "dji_night",
+    "nasdaq100",
+    "sp500",
+    "vix",
+    "usdtwd",
+    "tsm_adr",
+]
 
-# Display order of the series; ``tsm_adr`` has no source yet (see ``UNAVAILABLE``).
-SERIES_ORDER: tuple[str, ...] = ("tx_night", "nasdaq100", "sp500", "vix", "tsm_adr", "usdtwd")
+# TAIFEX night-session series (front month, 盤後 row): all published right after 05:00.
+NIGHT_SERIES: tuple[str, ...] = (
+    "tx_night",
+    "tsmc_night",
+    "sox_night",
+    "ndx_night",
+    "spx_night",
+    "dji_night",
+)
+
+# Display order; ``tsm_adr`` has no source yet (see ``UNAVAILABLE``).
+SERIES_ORDER: tuple[str, ...] = (
+    *NIGHT_SERIES,
+    "vix",
+    "nasdaq100",
+    "sp500",
+    "tsm_adr",
+    "usdtwd",
+)
 
 SERIES_LABELS = {
     "tx_night": "台指期夜盤",
-    "nasdaq100": "那斯達克 100",
-    "sp500": "S&P 500",
-    "vix": "VIX 恐慌指數",
+    "tsmc_night": "台積電期貨夜盤",
+    "sox_night": "費半期貨夜盤（期交所）",
+    "ndx_night": "那斯達克100期貨夜盤（期交所）",
+    "spx_night": "標普500期貨夜盤（期交所）",
+    "dji_night": "道瓊期貨夜盤（期交所）",
+    "vix": "VIX 恐慌指數（前一交易日收盤）",
+    "nasdaq100": "那斯達克 100（前一交易日收盤）",
+    "sp500": "S&P 500（前一交易日收盤）",
     "tsm_adr": "台積電 ADR",
     "usdtwd": "美元/台幣",
 }
 SERIES_UNITS = {
     "tx_night": "點",
+    "tsmc_night": "台幣",
+    "sox_night": "點",
+    "ndx_night": "點",
+    "spx_night": "點",
+    "dji_night": "點",
     "nasdaq100": "點",
     "sp500": "點",
     "vix": "點",
@@ -43,8 +82,10 @@ SERIES_UNITS = {
 # Series that exist in the model but have no reliable key-less source; listed so a missing
 # value is explained, never silently dropped (and never invented).
 UNAVAILABLE: dict[str, str] = {
-    "sox": "費城半導體指數：沒有穩定且免金鑰的官方來源，未收錄。",
-    "tsm_adr": "台積電 ADR（TSM）：沒有穩定且免金鑰的官方來源，未收錄，因此不計算 ADR 溢價。",
+    "sox": "費城半導體指數本身：沒有穩定且免金鑰的官方來源，未收錄；"
+    "期交所的費半期貨夜盤是開盤前的替代參考。",
+    "tsm_adr": "台積電 ADR（TSM）：沒有穩定且免金鑰的官方來源，未收錄，因此不計算 ADR 溢價；"
+    "台積電期貨夜盤是開盤前的替代參考。",
 }
 
 
@@ -94,12 +135,21 @@ class InternationalSeries(BaseModel):
     available_at: datetime | None = None
     stale: bool = False
     source: str | None = None
-    # TX night session only.
+    # Night sessions only: the previous day session's settlement the change is measured from.
     reference_price: float | None = None
     contract: str | None = None
     volume: int | None = None
     high: float | None = None
     low: float | None = None
+    # Night-session volume (contracts) below the configured threshold: the price is indicative.
+    thin: bool = False
+    # A night series whose front month did not trade on the night the other night series
+    # have: no value (never the previous night's), ``date`` is that night.
+    no_trade: bool = False
+    # 台積電期貨夜盤 only: night close / the previous 2330 official close - 1, in percent.
+    vs_spot_pct: float | None = None
+    spot_close: float | None = None
+    spot_date: Date | None = None
     history: list[SeriesPoint] = []
 
 

@@ -199,21 +199,38 @@ async def _international_block(repository: QuantRepository, as_of: date) -> dict
     of series older than expected are listed in ``stale``.
     """
     from quant_signal.application.international_queries import InternationalService
+    from quant_signal.settings import get_settings
 
-    linkage = await InternationalService(repository).get(as_of=as_of, history=1)
+    linkage = await InternationalService(
+        repository, thin_below=get_settings().international_thin_volume
+    ).get(as_of=as_of, history=1)
     if not linkage.series:
         return None
-    block: dict[str, Any] = {"date": max(s.date for s in linkage.series if s.date).isoformat()}
+    dated = [s.date for s in linkage.series if s.date and not s.no_trade]
+    block: dict[str, Any] = {"date": max(dated).isoformat()} if dated else {}
+    thin: dict[str, Any] = {}
     for item in linkage.series:
-        block[item.key] = _clean(
+        if item.no_trade:
+            continue
+        entry = _clean(
             {
                 "date": item.date.isoformat() if item.date else None,
                 "value": item.value,
                 "change": item.change,
                 "change_pct": item.change_pct,
                 "contract": item.contract,
+                "volume": item.volume if item.key.endswith("_night") else None,
+                "vs_spot_pct": item.vs_spot_pct,
             }
         )
+        (thin if item.thin else block)[item.key] = entry
+    if not block and not thin:
+        return None
+    if thin:
+        block["thin_night"] = thin  # thinly traded: indicative only
+    no_trade = [item.key for item in linkage.series if item.no_trade]
+    if no_trade:
+        block["no_night_trade"] = no_trade
     if linkage.tsm_adr_premium is not None:
         block["tsm_adr_premium_pct"] = round(linkage.tsm_adr_premium.premium_pct, 2)
     stale = [item.key for item in linkage.series if item.stale]

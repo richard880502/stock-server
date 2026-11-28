@@ -121,6 +121,8 @@ export type Headline = {
   share?: number | null;
   /** The value is older than expected: the row gets a muted warning style. */
   stale?: boolean;
+  /** Thinly traded night session: 「成交稀少」 is shown next to the value. */
+  thin?: boolean;
 };
 
 /** Newest day with a real number for `pick`; an API one release behind may omit the field entirely. */
@@ -174,15 +176,30 @@ type IntlSpec = { key: string; label: string; digits: number; changeDigits: numb
 /** The series the card always shows (a missing one is "—"), in display order. */
 const INTL_SERIES: IntlSpec[] = [
   { key: "tx_night", label: "台指期夜盤", digits: 0, changeDigits: 0 },
-  { key: "nasdaq100", label: "那斯達克 100", digits: 2, changeDigits: 2 },
-  { key: "sp500", label: "S&P 500", digits: 2, changeDigits: 2 },
-  { key: "vix", label: "VIX 恐慌指數", digits: 2, changeDigits: 2 },
+  { key: "tsmc_night", label: "台積電期貨夜盤", digits: 0, changeDigits: 0 },
+  { key: "sox_night", label: "費半期貨夜盤（期交所）", digits: 0, changeDigits: 0 },
+  { key: "ndx_night", label: "那斯達克100期貨夜盤（期交所）", digits: 0, changeDigits: 0 },
+  { key: "spx_night", label: "標普500期貨夜盤（期交所）", digits: 2, changeDigits: 2 },
+  { key: "dji_night", label: "道瓊期貨夜盤（期交所）", digits: 0, changeDigits: 0 },
+  { key: "vix", label: "VIX（前一交易日收盤）", digits: 2, changeDigits: 2 },
+  { key: "nasdaq100", label: "那斯達克 100（前一交易日收盤）", digits: 2, changeDigits: 2 },
+  { key: "sp500", label: "S&P 500（前一交易日收盤）", digits: 2, changeDigits: 2 },
   { key: "usdtwd", label: "美元/台幣", digits: 3, changeDigits: 3 },
 ];
+const isNight = (key: string) => key.endsWith("_night");
 const ADR_SPEC: IntlSpec = { key: "tsm_adr", label: "台積電 ADR（美元）", digits: 2, changeDigits: 2 };
 
 function intlRow(spec: IntlSpec, series: InternationalSeries | undefined): Headline {
   const value = finite(series?.value);
+  if (series?.no_trade === true) {
+    return {
+      key: spec.key,
+      label: spec.label,
+      value: "—",
+      tone: "flat",
+      note: `夜盤無成交${series.date ? `・資料日 ${shortDate(series.date)}` : ""}`,
+    };
+  }
   if (!series || value == null) {
     return { key: spec.key, label: spec.label, value: "—", tone: "flat", note: "尚無資料" };
   }
@@ -197,7 +214,10 @@ function intlRow(spec: IntlSpec, series: InternationalSeries | undefined): Headl
   const stale = series.stale === true;
   const parts = [
     move,
-    spec.key === "tx_night" && series.contract ? `近月 ${series.contract}` : null,
+    isNight(spec.key) && series.contract ? `近月 ${series.contract}` : null,
+    finite(series.vs_spot_pct) != null
+      ? `對 2330 收盤 ${formatSigned(series.vs_spot_pct as number, 2)}%`
+      : null,
     series.date ? `資料日 ${shortDate(series.date)}` : null,
     stale ? "可能過期" : null,
   ].filter((part): part is string => part != null);
@@ -209,6 +229,7 @@ function intlRow(spec: IntlSpec, series: InternationalSeries | undefined): Headl
     tone: driver != null ? directionOf(driver) : "flat",
     note: parts.join("・"),
     stale,
+    thin: series.thin === true,
   };
 }
 
@@ -220,12 +241,12 @@ export function internationalHeadlines(data: InternationalLinkage | null | undef
   const byKey = new Map((data?.series ?? []).map((series) => [series.key, series]));
   const rows = INTL_SERIES.map((spec) => intlRow(spec, byKey.get(spec.key)));
   const adr = byKey.get(ADR_SPEC.key);
-  if (adr) rows.splice(4, 0, intlRow(ADR_SPEC, adr));
+  if (adr) rows.splice(rows.findIndex((row) => row.key === "usdtwd"), 0, intlRow(ADR_SPEC, adr));
   const premium = data?.tsm_adr_premium;
   const premiumPct = finite(premium?.premium_pct);
   if (premium && premiumPct != null) {
     const at = rows.findIndex((row) => row.key === ADR_SPEC.key);
-    rows.splice(at >= 0 ? at + 1 : 4, 0, {
+    rows.splice(at >= 0 ? at + 1 : rows.findIndex((row) => row.key === "usdtwd"), 0, {
       key: "adr_premium",
       label: "ADR 溢價（對 2330）",
       value: `${formatSigned(premiumPct, 2)}%`,
@@ -242,7 +263,10 @@ export function internationalFootnote(data: InternationalLinkage | null | undefi
   const series = data.series ?? [];
   const parts: string[] = [];
   if (!series.some((item) => item.key === ADR_SPEC.key)) {
-    parts.push("費城半導體與台積電 ADR 沒有穩定的免費來源，未收錄。");
+    parts.push("費城半導體指數與台積電 ADR 沒有穩定的免費來源，未收錄；夜盤期貨是期交所的期貨契約，為開盤前的替代參考。");
+  }
+  if (series.some((item) => item.thin === true)) {
+    parts.push("「成交稀少」的夜盤價格僅供參考。");
   }
   if (series.some((item) => item.stale === true)) {
     parts.push("「可能過期」表示該項最新一個應已公布的交易日仍沒有資料。");

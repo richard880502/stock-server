@@ -14,16 +14,16 @@ from quant_signal.adapters.rest.security import require_principal
 from quant_signal.application.data_sync import TAIPEI
 from quant_signal.application.international_queries import InternationalService
 from quant_signal.application.ports import QuantRepository
-from quant_signal.domain.international import InternationalLinkage
+from quant_signal.domain.international import NIGHT_SERIES, InternationalLinkage
 from quant_signal.settings import Settings, get_settings
 
 
 def disabled_series(settings: Settings) -> set[str]:
     """Series whose source is switched off by configuration (for the response notice)."""
     if not settings.international_enabled:
-        return {"tx_night", "usdtwd", "vix", "nasdaq100", "sp500"}
+        return {*NIGHT_SERIES, "usdtwd", "vix", "nasdaq100", "sp500"}
     flags = {
-        "tx_night": settings.international_night_enabled,
+        **dict.fromkeys(NIGHT_SERIES, settings.international_night_enabled),
         "usdtwd": settings.international_fx_enabled,
         "vix": settings.international_vix_enabled,
         "nasdaq100": settings.international_fred_enabled,
@@ -43,8 +43,11 @@ def install_international(app, get_repository: Callable) -> None:
         """Overnight context for Taiwan's open: TAIFEX night session, US closes, VIX and
         USD/TWD, each with the date it refers to, point-in-time as of ``as_of`` (default:
         today in Taipei, so the morning's data is not cut off by a UTC server clock)."""
+        settings = get_settings()
         return await InternationalService(
-            repository, disabled=disabled_series(get_settings())
+            repository,
+            disabled=disabled_series(settings),
+            thin_below=settings.international_thin_volume,
         ).get(as_of=as_of or datetime.now(TAIPEI).date())
 
     app.include_router(router)

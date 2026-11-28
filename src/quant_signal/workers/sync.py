@@ -304,9 +304,7 @@ async def tick(
         except Exception as exc:  # the side feeds still run; the failure is re-raised below
             job_error = exc
             await _rollback_quietly(repository)
-        await run_side_feeds(
-            repository, twse, tpex, taifex, datetime.now(UTC), international
-        )
+        await run_side_feeds(repository, twse, tpex, taifex, datetime.now(UTC), international)
         if job_error is not None:
             raise job_error
         quiet = not trading_session_open(now)

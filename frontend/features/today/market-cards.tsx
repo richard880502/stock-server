@@ -69,7 +69,10 @@ export function HeadlineList({ items }: { items: Headline[] }) {
       {items.map((item) => (
         <div key={item.key} className={`today-headline${item.stale ? " is-stale" : ""}`}>
           <dt>{item.label}</dt>
-          <dd className={`num ${item.tone === "flat" ? "" : `text-${item.tone}`}`}>{item.value}</dd>
+          <dd className={`num ${item.tone === "flat" ? "" : `text-${item.tone}`}`}>
+            {item.value}
+            {item.thin && <span className="today-thin">成交稀少</span>}
+          </dd>
           {item.share != null && (
             <dd className="today-ratio" role="img" aria-label={`上漲占漲跌家數 ${formatNumber(item.share * 100, 0)}%`}>
               <span className="today-ratio-up" style={{ width: `${item.share * 100}%` }} />

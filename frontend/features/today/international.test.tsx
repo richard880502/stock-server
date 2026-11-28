@@ -45,8 +45,43 @@ describe("internationalHeadlines", () => {
   const rows = internationalHeadlines(full);
   const byKey = Object.fromEntries(rows.map((row) => [row.key, row]));
 
-  it("lists the five collected series in order", () => {
-    expect(rows.map((row) => row.key)).toEqual(["tx_night", "nasdaq100", "sp500", "vix", "usdtwd"]);
+  it("lists the night sessions first, then the previous US close, then the rate", () => {
+    expect(rows.map((row) => row.key)).toEqual([
+      "tx_night",
+      "tsmc_night",
+      "sox_night",
+      "ndx_night",
+      "spx_night",
+      "dji_night",
+      "vix",
+      "nasdaq100",
+      "sp500",
+      "usdtwd",
+    ]);
+  });
+
+  it("labels the US closes as the previous trading day's and the futures as TAIFEX's", () => {
+    expect(byKey.nasdaq100.label).toBe("那斯達克 100（前一交易日收盤）");
+    expect(byKey.sp500.label).toBe("S&P 500（前一交易日收盤）");
+    expect(byKey.vix.label).toContain("前一交易日收盤");
+    expect(byKey.ndx_night.label).toBe("那斯達克100期貨夜盤（期交所）");
+    expect(byKey.sox_night.label).toBe("費半期貨夜盤（期交所）");
+    expect(byKey.tsmc_night.label).toBe("台積電期貨夜盤");
+  });
+
+  it("marks thin night sessions, shows the TSMC futures against 2330, and says no-trade", () => {
+    const night = internationalHeadlines(
+      linkage([
+        series("spx_night", { value: 7245, change: -7.5, change_pct: -0.1, thin: true, date: "2026-11-27" }),
+        series("tsmc_night", { value: 2168, change: 9, change_pct: 0.42, vs_spot_pct: 0.37, date: "2026-11-27" }),
+        series("sox_night", { value: null, change: null, change_pct: null, no_trade: true, date: "2026-11-27" }),
+      ]),
+    );
+    const by = Object.fromEntries(night.map((row) => [row.key, row]));
+    expect(by.spx_night.thin).toBe(true);
+    expect(by.tsmc_night.thin).toBe(false);
+    expect(by.tsmc_night.note).toContain("對 2330 收盤 +0.37%");
+    expect(by.sox_night).toMatchObject({ value: "—", note: "夜盤無成交・資料日 11/27" });
   });
 
   it("formats value, signed change and its own data date; up is up, down is down", () => {
@@ -71,17 +106,19 @@ describe("internationalHeadlines", () => {
     const sparse = internationalHeadlines(linkage([series("vix")]));
     const night = sparse.find((row) => row.key === "tx_night");
     expect(night).toMatchObject({ value: "—", tone: "flat", note: "尚無資料" });
-    expect(sparse).toHaveLength(5);
+    expect(sparse).toHaveLength(10);
   });
 
   it("tolerates an API that omits fields (frontend newer than the API)", () => {
     const bare = { key: "vix", value: 20 } as unknown as InternationalSeries;
-    const [night, , , vix] = internationalHeadlines({ series: [bare] } as unknown as InternationalLinkage);
+    const rows3 = internationalHeadlines({ series: [bare] } as unknown as InternationalLinkage);
+    const night = rows3[0];
+    const vix = rows3.find((row) => row.key === "vix")!;
     expect(night.value).toBe("—");
     expect(vix.value).toBe("20.00");
     expect(vix.tone).toBe("flat");
     expect(vix.note).toBe("");
-    expect(internationalHeadlines(null)).toHaveLength(5);
+    expect(internationalHeadlines(null)).toHaveLength(10);
     expect(internationalHeadlines(undefined).every((row) => row.value === "—")).toBe(true);
   });
 
@@ -127,6 +164,7 @@ describe("internationalFootnote", () => {
     const text = internationalFootnote(full);
     expect(text).toContain("費城半導體");
     expect(text).toContain("可能過期");
+    expect(internationalFootnote(linkage([series("spx_night", { thin: true })]))).toContain("成交稀少");
   });
   it("is quiet when the ADR is covered and nothing is stale", () => {
     expect(internationalFootnote(linkage([series("tsm_adr")]))).toBeNull();
@@ -139,7 +177,7 @@ describe("international card body", () => {
 
   it("renders every row with its data date and the stale hint", () => {
     const out = html(<InternationalBody data={full} />);
-    for (const label of ["台指期夜盤", "那斯達克 100", "S&amp;P 500", "VIX 恐慌指數", "美元/台幣"]) {
+    for (const label of ["台指期夜盤", "那斯達克 100（前一交易日收盤）", "S&amp;P 500（前一交易日收盤）", "美元/台幣"]) {
       expect(out).toContain(label);
     }
     expect(out).toContain("資料日 11/30");
@@ -149,6 +187,21 @@ describe("international card body", () => {
     expect(out).toContain("text-up");
     expect(out).toContain("text-down");
     expect(out).not.toContain("NaN");
+  });
+
+  it("renders 「成交稀少」 beside a thin night value and 「夜盤無成交」 for a night without a trade", () => {
+    const out = html(
+      <InternationalBody
+        data={linkage([
+          series("spx_night", { value: 7245, change: -7.5, change_pct: -0.1, thin: true }),
+          series("sox_night", { value: null, no_trade: true }),
+        ])}
+      />,
+    );
+    expect(out).toContain("成交稀少");
+    expect(out).toContain("夜盤無成交");
+    expect(out.match(/成交稀少/g)?.length).toBe(2); // the value tag and the footnote
+    expect(html(<InternationalBody data={full} />)).not.toContain('class="today-thin"');
   });
 
   it("no data yet: a plain notice instead of five dashes", () => {

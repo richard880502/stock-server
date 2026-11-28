@@ -401,17 +401,22 @@ async def get_market_derivatives(as_of: str | None = None, days: int = 20) -> di
 
 @mcp.tool()
 async def get_international_linkage(as_of: str | None = None) -> dict[str, Any]:
-    """Overnight context for Taiwan's open, not a forecast: the TAIFEX night session of the
-    near-month TX future (close, change vs the day session's settlement), the previous US
-    session's Nasdaq-100, S&P 500 and VIX, and the USD/TWD reference rate. Every series has
-    the date it refers to, when it became known (available_at), a short history and a stale
-    flag; the response lists sources that are missing or switched off. Point-in-time as of a
-    date. SOX and the TSM ADR have no reliable key-less source and are not included."""
+    """Overnight context for Taiwan's open, not a forecast: the TAIFEX night session (ends
+    05:00, before the open) of the front-month TX, TSMC, SOX, Nasdaq-100, S&P 500 and Dow
+    futures (close, change vs the day session's settlement; `thin` marks night volume below a
+    threshold, i.e. indicative prices only), the previous US session's Nasdaq-100, S&P 500 and
+    VIX closes (published after the Taiwan open), and the USD/TWD reference rate. Every
+    series has the date it refers to, when it became known (available_at), a short history
+    and a stale flag; the response lists sources that are missing or switched off.
+    Point-in-time as of a date. The SOX index itself and the TSM ADR have no reliable
+    key-less source and are not included."""
     from quant_signal.adapters.rest.international import disabled_series
 
     async with session_factory() as session:
         result = await InternationalService(
-            PostgresQuantRepository(session), disabled=disabled_series(get_settings())
+            PostgresQuantRepository(session),
+            disabled=disabled_series(get_settings()),
+            thin_below=get_settings().international_thin_volume,
         ).get(as_of=date.fromisoformat(as_of) if as_of else datetime.now(TAIPEI).date())
         return result.model_dump(mode="json")
 
