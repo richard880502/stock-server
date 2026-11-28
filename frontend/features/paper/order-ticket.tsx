@@ -20,7 +20,7 @@ import {
 import { formatPrice, formatSignedPct } from "@/lib/format";
 import type { LiveQuote } from "@/lib/live-quotes";
 import type { RecentSymbol } from "@/lib/recent-symbols";
-import { ConfirmPanel, EstimateBlock, RULE_LINE, RulesDialog } from "./order-estimate";
+import { ConfirmPanel, EstimateBlock, ODD_RULE_LINE, RULE_LINE, RulesDialog } from "./order-estimate";
 import {
   buildOrderBody,
   formatHolding,
@@ -621,7 +621,7 @@ export function OrderTicket({
           />
 
           <p className="paper-rule-line">
-            {RULE_LINE}{" "}
+            {odd ? ODD_RULE_LINE : RULE_LINE}{" "}
             <button type="button" className="button link" onClick={() => setRulesOpen(true)}>
               撮合規則
             </button>

@@ -18,6 +18,8 @@ import { PaperDialog, SIM_DISCLAIMER, SimBadge } from "./paper-ui";
 import { TRANSFER_RULE } from "./transfer-math";
 
 export const RULE_LINE = "市價單以下一筆成交價加一檔滑價成交；限價單在市場成交價到達你的價格時成交。整股、當日有效。";
+/** The same line while the ticket is in 零股 mode: limit only, shares, no day trade. */
+export const ODD_RULE_LINE = "零股只能掛限價單，在市場成交價到達你的價格時成交。每筆 1–999 股、當日有效、不可當沖。";
 
 function Row({ label, value, strong = false, muted = false }: { label: string; value: string; strong?: boolean; muted?: boolean }) {
   return (
