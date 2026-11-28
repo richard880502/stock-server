@@ -201,3 +201,28 @@ async def test_a_failing_price_job_does_not_starve_the_side_feeds(tick_env, monk
     with pytest.raises(RuntimeError, match="job exploded"):
         await asyncio.wait_for(sync.tick(object(), object(), object()), timeout=20)  # type: ignore[arg-type]
     assert "start refresh_short_data" in log  # the side feeds still got their turn
+
+
+async def test_international_feed_has_its_own_budget_and_its_master_flag(
+    tick_env, monkeypatch
+) -> None:
+    log = tick_env
+
+    async def hang(*args, **kwargs):
+        log.append("start international")
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(sync, "refresh_international_data", hang)
+    outcome = await asyncio.wait_for(
+        sync.tick(object(), object(), object(), object()),  # type: ignore[arg-type]
+        timeout=20,
+    )
+    assert outcome is True and "start international" in log
+    assert log.index("start international") > log.index("process")  # after the price sync
+    log.clear()
+    switched_off = Settings().model_copy(
+        update={"side_feed_budget_seconds": 0.2, "international_enabled": False}
+    )
+    monkeypatch.setattr(sync, "get_settings", lambda: switched_off)
+    await asyncio.wait_for(sync.tick(object(), object(), object(), object()), timeout=20)  # type: ignore[arg-type]
+    assert "start international" not in log

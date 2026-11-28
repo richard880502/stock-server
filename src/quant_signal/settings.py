@@ -200,6 +200,20 @@ class Settings(BaseSettings):
     # Largest loss, as a share of equity, if the proposed stop is hit (costs included).
     paper_proposal_max_risk_pct: float = Field(default=0.02, gt=0, le=1)
 
+    # International linkage data (國際連動資料): TAIFEX night session, US closes, USD/TWD. The
+    # master flag and one flag per source, so one broken source can be switched off alone.
+    international_enabled: bool = True
+    international_night_enabled: bool = True  # TAIFEX after-hours TX session
+    international_fx_enabled: bool = True  # TAIFEX daily USD/TWD reference rate
+    international_vix_enabled: bool = True  # Cboe VIX history file
+    international_fred_enabled: bool = True  # FRED Nasdaq-100 and S&P 500
+    # Expected dates back-filled (newest first, never during the Taiwan session); max 60.
+    international_backfill_sessions: int = Field(default=60, ge=0, le=60)
+    international_requests_per_tick: int = Field(default=5, ge=1, le=20)
+    international_retry_minutes: float = Field(default=30.0, gt=0)
+    # Pause between requests to FRED / Cboe (TAIFEX keeps its own, larger spacing).
+    international_request_interval_seconds: float = Field(default=3.0, ge=1.0)
+
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 

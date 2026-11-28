@@ -79,12 +79,15 @@ NEWS_GUARD = """
 
 OFFICIAL_GUARD = """
 官方資料區塊規則（valuation、revenue_trend、earnings、holders、short_interest、stock_futures、
-upcoming_events、market_derivatives、screener）：
+upcoming_events、market_derivatives、international、screener）：
 - 這些區塊是程式依官方資料計算的事實，各自附資料日期；引用時須寫出區塊名稱與日期
   （例如 valuation 2026-11-27），並留意日期是否過舊。只能把這些區塊當證據，不得補造其他數字。
 - official_blocks_missing 列出的區塊代表「未知」，不是中性也不是零，不得推測其數值或方向；
   重要的缺漏要寫進 limitations（風險審查寫在 summary）。
 - short_interest（借券、當沖）與 stock_futures 的數字不得單獨用來推論多空方向，只能搭配其他證據。
+- international 是台股開盤前的隔夜背景（台指期夜盤、前一美股交易日的那斯達克 100／S&P 500／VIX、
+  美元兌台幣），是大盤環境，不是個股證據；各序列有自己的資料日，stale 列出落後的序列，
+  不得把它寫成個股的利多或利空，也不得推算未提供的數字（例如費半、台積電 ADR）。
 - 不得更改或重新計算任何量化數字。
 """
 

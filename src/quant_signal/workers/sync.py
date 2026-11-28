@@ -11,6 +11,7 @@ from quant_signal.application.fundamentals_data import (
     trading_session_open,
 )
 from quant_signal.application.holders_data import refresh_holders_data
+from quant_signal.application.international_data import refresh_international_data
 from quant_signal.application.market_industry import refresh_industries
 from quant_signal.application.official_events import refresh_official_data
 from quant_signal.application.ports import QuantRepository
@@ -24,6 +25,7 @@ from quant_signal.application.sync_jobs import (
     retry_delay_seconds,
 )
 from quant_signal.infrastructure.db import PostgresQuantRepository, session_factory
+from quant_signal.infrastructure.providers.international import InternationalClient
 from quant_signal.infrastructure.providers.taifex import TaifexClient
 from quant_signal.infrastructure.providers.tpex import TpexProvider
 from quant_signal.infrastructure.providers.twse import TwseProvider
@@ -84,6 +86,7 @@ _short_data_attempts: dict[str, datetime] = {}
 _fundamentals_attempts: dict[str, datetime] = {}
 _derivatives_attempts: dict[str, datetime] = {}
 _derivatives_specs: dict[str, object] = {}
+_international_attempts: dict[str, datetime] = {}
 
 
 async def _rollback_quietly(repository: QuantRepository) -> None:
@@ -126,6 +129,7 @@ async def run_side_feeds(
     tpex: TpexProvider,
     taifex: TaifexClient | None,
     now: datetime,
+    international: InternationalClient | None = None,
 ) -> None:
     """The official-data side feeds, one after another, each within its own time budget."""
     settings = get_settings()
@@ -224,10 +228,36 @@ async def run_side_feeds(
                 retry_after=timedelta(minutes=settings.derivatives_retry_minutes),
             ),
         )
+    if settings.international_enabled and taifex is not None and international is not None:
+        await _run_feed(
+            "international data",
+            repository,
+            budget,
+            lambda: refresh_international_data(
+                repository,
+                taifex,
+                international,
+                now=now,
+                attempts=_international_attempts,
+                enabled={
+                    "tx_night": settings.international_night_enabled,
+                    "usdtwd": settings.international_fx_enabled,
+                    "vix": settings.international_vix_enabled,
+                    "nasdaq100": settings.international_fred_enabled,
+                    "sp500": settings.international_fred_enabled,
+                },
+                backfill_sessions=settings.international_backfill_sessions,
+                request_budget=settings.international_requests_per_tick,
+                retry_after=timedelta(minutes=settings.international_retry_minutes),
+            ),
+        )
 
 
 async def tick(
-    twse: TwseProvider, tpex: TpexProvider, taifex: TaifexClient | None = None
+    twse: TwseProvider,
+    tpex: TpexProvider,
+    taifex: TaifexClient | None = None,
+    international: InternationalClient | None = None,
 ) -> bool | None:
     """One scheduling pass: recover stuck jobs, queue the daily refresh, run one job, then
     the side feeds.
@@ -274,7 +304,9 @@ async def tick(
         except Exception as exc:  # the side feeds still run; the failure is re-raised below
             job_error = exc
             await _rollback_quietly(repository)
-        await run_side_feeds(repository, twse, tpex, taifex, datetime.now(UTC))
+        await run_side_feeds(
+            repository, twse, tpex, taifex, datetime.now(UTC), international
+        )
         if job_error is not None:
             raise job_error
         quiet = not trading_session_open(now)
@@ -316,10 +348,18 @@ async def run_forever() -> None:
     taifex_client = TaifexClient(
         request_interval_seconds=settings.derivatives_request_interval_seconds
     )
-    async with TwseProvider() as twse, TpexProvider() as tpex, taifex_client as taifex:
+    international_client = InternationalClient(
+        request_interval_seconds=settings.international_request_interval_seconds
+    )
+    async with (
+        TwseProvider() as twse,
+        TpexProvider() as tpex,
+        taifex_client as taifex,
+        international_client as international,
+    ):
         while True:
             try:
-                outcome = await tick(twse, tpex, taifex)
+                outcome = await tick(twse, tpex, taifex, international)
             except Exception:
                 logger.exception("sync worker tick failed")
                 outcome = False

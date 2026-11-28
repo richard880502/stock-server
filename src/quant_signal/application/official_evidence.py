@@ -26,6 +26,7 @@ BLOCK_KEYS = (
     "stock_futures",
     "upcoming_events",
     "market_derivatives",
+    "international",
     "screener",
 )
 EVENT_WINDOW_DAYS = 60
@@ -186,8 +187,39 @@ async def build_official_blocks(
         )
         blocks["market_derivatives"] = block if _has_values(block, "date") else None
 
+    blocks["international"] = await _international_block(repository, as_of)
     blocks["screener"] = await _screener_block(repository, symbol, as_of)
     return blocks
+
+
+async def _international_block(repository: QuantRepository, as_of: date) -> dict[str, Any] | None:
+    """Overnight context (TAIFEX night session, US closes, VIX, USD/TWD) as of ``as_of``.
+
+    Market-wide, not about the stock: every series keeps its own data date, and the names
+    of series older than expected are listed in ``stale``.
+    """
+    from quant_signal.application.international_queries import InternationalService
+
+    linkage = await InternationalService(repository).get(as_of=as_of, history=1)
+    if not linkage.series:
+        return None
+    block: dict[str, Any] = {"date": max(s.date for s in linkage.series if s.date).isoformat()}
+    for item in linkage.series:
+        block[item.key] = _clean(
+            {
+                "date": item.date.isoformat() if item.date else None,
+                "value": item.value,
+                "change": item.change,
+                "change_pct": item.change_pct,
+                "contract": item.contract,
+            }
+        )
+    if linkage.tsm_adr_premium is not None:
+        block["tsm_adr_premium_pct"] = round(linkage.tsm_adr_premium.premium_pct, 2)
+    stale = [item.key for item in linkage.series if item.stale]
+    if stale:
+        block["stale"] = stale
+    return block
 
 
 async def _screener_block(

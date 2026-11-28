@@ -67,7 +67,7 @@ export function HeadlineList({ items }: { items: Headline[] }) {
   return (
     <dl className="today-headlines">
       {items.map((item) => (
-        <div key={item.key} className="today-headline">
+        <div key={item.key} className={`today-headline${item.stale ? " is-stale" : ""}`}>
           <dt>{item.label}</dt>
           <dd className={`num ${item.tone === "flat" ? "" : `text-${item.tone}`}`}>{item.value}</dd>
           {item.share != null && (
