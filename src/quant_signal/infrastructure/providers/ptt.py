@@ -243,11 +243,21 @@ def valid_post_key(key: str) -> bool:
 
 # --- response classification ---------------------------------------------------------------------
 
+# Markers that only ever appear on a Cloudflare interstitial.
 _CHALLENGE_MARKERS = (
-    "challenge-platform",
     "cf-chl-",
     "Just a moment...",
     "cf-browser-verification",
+)
+# Cloudflare also injects its passive detection script (``/cdn-cgi/challenge-platform/…/jsd/…``)
+# into ordinary 200 pages, so on its own this is a challenge only when the page carries no
+# board or post markup (seen live 2026-11-29: the normal index page contains it).
+_PASSIVE_SCRIPT_MARKERS = ("challenge-platform",)
+_CONTENT_MARKERS = (
+    'class="r-ent"',
+    'id="main-container"',
+    'id="main-content"',
+    'class="bbs-screen',
 )
 _AGE_GATE_MARKERS = ("/ask/over18", 'name="over18"')
 
@@ -260,11 +270,17 @@ def classify_response(status: int, location: str | None, text: str) -> None:
         raise PttBlocked(f"unexpected redirect ({status})")
     if status in (403, 429):
         raise PttBlocked(f"HTTP {status}")
-    if status == 503 and any(marker in text for marker in _CHALLENGE_MARKERS):
+    if status == 503 and any(
+        marker in text for marker in (*_CHALLENGE_MARKERS, *_PASSIVE_SCRIPT_MARKERS)
+    ):
         raise PttBlocked("challenge page")
     if any(marker in text for marker in _AGE_GATE_MARKERS):
         raise PttBlocked("age confirmation page", AGE_GATE_HOLD_HOURS)
     if any(marker in text for marker in _CHALLENGE_MARKERS):
+        raise PttBlocked("challenge page")
+    if any(marker in text for marker in _PASSIVE_SCRIPT_MARKERS) and not any(
+        marker in text for marker in _CONTENT_MARKERS
+    ):
         raise PttBlocked("challenge page")
     if status == 404:
         raise PttGone("HTTP 404")

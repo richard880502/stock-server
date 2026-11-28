@@ -1218,3 +1218,14 @@ async def test_switched_off_means_no_scheduler_no_block_and_the_guard_stays(monk
 
 def test_user_agent_is_generic() -> None:
     assert ptt.USER_AGENT == "research-reader/1.0 (aggregate statistics; low volume)"
+
+
+def test_passive_cloudflare_script_on_a_normal_page_is_not_a_challenge() -> None:
+    """Seen live: the ordinary board index carries Cloudflare's passive detection script."""
+    script = '<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>'
+    board = '<div id="main-container"><div class="r-ent"></div></div>'
+    page = f"<html><body>{board}{script}</body></html>"
+    assert ptt.classify_response(200, None, page) is None
+    # the same script with no board markup is still treated as an interstitial
+    with pytest.raises(ptt.PttBlocked):
+        ptt.classify_response(200, None, f"<html><body>{script}</body></html>")
