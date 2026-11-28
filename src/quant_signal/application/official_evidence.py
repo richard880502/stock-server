@@ -11,12 +11,14 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from quant_signal.application.official_queries import as_of_cutoff
 from quant_signal.application.ports import QuantRepository
 from quant_signal.quant.derivatives import build_market_days
 from quant_signal.quant.screener import EX_KINDS, holder_metrics
 
+TAIPEI = ZoneInfo("Asia/Taipei")
 BLOCK_KEYS = (
     "valuation",
     "revenue_trend",
@@ -28,6 +30,7 @@ BLOCK_KEYS = (
     "market_derivatives",
     "international",
     "screener",
+    "crowd_attention",
 )
 EVENT_WINDOW_DAYS = 60
 
@@ -189,6 +192,7 @@ async def build_official_blocks(
 
     blocks["international"] = await _international_block(repository, as_of)
     blocks["screener"] = await _screener_block(repository, symbol, as_of)
+    blocks["crowd_attention"] = await _crowd_block(repository, symbol, as_of)
     return blocks
 
 
@@ -257,5 +261,39 @@ async def _screener_block(
             "scores": {key: value for key, value in entry.scores.items() if value is not None},
             "highlights": entry.highlights or None,
             "flags": entry.flags or None,
+        }
+    )
+
+
+async def _crowd_block(
+    repository: QuantRepository, symbol: str, as_of: date
+) -> dict[str, Any] | None:
+    """PTT Stock board attention as numbers only (no title or text ever leaves this function).
+
+    ``None`` when the reader is switched off, has no successful run by the cutoff, or the
+    stock has neither a graded baseline nor any post in the last 7 days (nothing to say).
+    """
+    from quant_signal.application.social_queries import CrowdService
+    from quant_signal.settings import get_settings
+
+    if not get_settings().social_ptt_enabled:
+        return None
+    crowd = await CrowdService(repository).stock(symbol, as_of=as_of, days=7)
+    if crowd.data_through is None:
+        return None
+    if crowd.attention.level == "unknown" and crowd.window.posts == 0:
+        return None
+    return _clean(
+        {
+            "date": crowd.data_through.astimezone(TAIPEI).date().isoformat(),
+            "data_time": crowd.data_through.isoformat(timespec="minutes"),
+            "posts_today": crowd.today.posts,
+            "posts_7d": crowd.window.posts,
+            "attention_z": crowd.attention.z,
+            "attention_level": crowd.attention.level,
+            "baseline_days": crowd.attention.baseline_days,
+            "sudden": crowd.attention.sudden,
+            "push_ratio": crowd.mood.push_ratio,
+            "mood_sample": crowd.mood.sample,
         }
     )

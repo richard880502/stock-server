@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from quant_signal.application.llm_analysis import (
     NEWS_GUARD,
     OFFICIAL_GUARD,
+    SOCIAL_GUARD,
     AnalysisContextService,
     LLMClient,
     LLMProviderError,
@@ -70,7 +71,7 @@ from quant_signal.quant.paper_proposal import (
 log = logging.getLogger(__name__)
 D = Decimal
 
-TRADE_PROPOSAL_PROMPT_VERSION = "trade_proposal_v1"
+TRADE_PROPOSAL_PROMPT_VERSION = "trade_proposal_v2"
 CONTEXT_MARKET = "TW"
 CONTEXT_BENCHMARK = "^TWII"
 CONTEXT_STRATEGY = "regime_v1"
@@ -118,6 +119,7 @@ account（帳戶權益、可用資金、此股目前持有狀況）與 trading_r
 """
     + NEWS_GUARD
     + OFFICIAL_GUARD
+    + SOCIAL_GUARD
 )
 
 Line = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]

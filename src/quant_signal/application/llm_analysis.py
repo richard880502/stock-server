@@ -37,8 +37,8 @@ from quant_signal.domain.models import (
 )
 from quant_signal.settings import Settings
 
-PROMPT_VERSION = "quant_analyst_v3"
-DEBATE_PROMPT_VERSION = "debate_v4"
+PROMPT_VERSION = "quant_analyst_v4"
+DEBATE_PROMPT_VERSION = "debate_v5"
 TAIPEI = ZoneInfo("Asia/Taipei")
 
 SYSTEM_PROMPT = """你是一位以風險管理為優先的量化市場分析師。
@@ -92,6 +92,17 @@ upcoming_events、market_derivatives、international、screener）：
   指數本身；thin_night 內的夜盤成交稀少，價格只供參考，不得單獨作為方向依據；no_night_trade
   列出當晚無成交的夜盤，不得沿用前一晚。
 - 不得更改或重新計算任何量化數字。
+"""
+
+SOCIAL_GUARD = """
+群眾面區塊規則（crowd_attention）：
+- crowd_attention 只含股票板（PTT Stock）討論的數字：貼文數、關注度 z 值與等級、推噓比例與樣本數、
+  資料時間；不含任何貼文標題或內文，不得推測、描述或補造貼文內容。
+- 這是群眾的關注度與語氣，是背景脈絡，不是買賣訊號：權重低於量化證據與官方資料，
+  絕不可作為提高信心或加強結論強度的理由；與量化或官方證據衝突時，以量化與官方證據為準。
+- attention_level 為 unknown 代表基準天數不足，不得解讀為偏高或偏低；沒有 push_ratio 代表樣本不足。
+- crowd_attention 出現在 official_blocks_missing 時，只在 limitations（風險審查寫在 summary）
+  簡短註明「無可用社群資料」，不得編造，也不必因此降低信心。
 """
 
 NEWS_LIMIT = 8
@@ -203,6 +214,7 @@ for _name in (
     "STREAM_GUIDANCE_PROMPT",
 ):
     globals()[_name] += OFFICIAL_GUARD
+    globals()[_name] += SOCIAL_GUARD
 
 
 async def select_news_items(

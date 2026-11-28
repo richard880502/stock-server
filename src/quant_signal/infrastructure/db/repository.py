@@ -88,6 +88,7 @@ from quant_signal.infrastructure.db.prices import (
     read_minutes,
 )
 from quant_signal.infrastructure.db.short_data_repository import ShortDataRepositoryMixin
+from quant_signal.infrastructure.db.social_repository import SocialRepositoryMixin
 
 KEEP_FIRST_SEEN = {"available_at", "retrieved_at"}
 MARKET_EXCHANGES = ("TW", "TWO")
@@ -110,6 +111,7 @@ class PostgresQuantRepository(
     PaperTransferRepositoryMixin,
     EtfRepositoryMixin,
     InternationalRepositoryMixin,
+    SocialRepositoryMixin,
 ):
     def __init__(self, session: AsyncSession) -> None:
         self.session = session

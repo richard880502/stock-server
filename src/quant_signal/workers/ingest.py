@@ -4,7 +4,8 @@ Three writers live here, deployed together from the same commit:
 
 * the official exchange sync (TWSE / TPEx daily bars, institutional flows, the
   whole-market day, industry classification),
-* the news (消息面) job: twice a day, headlines for watchlist + tracked symbols, and
+* the news (消息面) job: twice a day, headlines for watchlist + tracked symbols,
+* the crowd (群眾面) job: a few polite reads of the PTT Stock board a day, and
 * the Shioaji collector (live ticks -> minute bars and latest prices, official
   minute backfill, whole-market snapshots), when quotes are enabled.
 
@@ -94,6 +95,10 @@ async def run_forever() -> None:
     if settings.news_sync_enabled:
         # Own task: a slow or failing news fetch can never stall prices.
         jobs.append(asyncio.create_task(news_worker.run_forever(), name="news"))
+    if settings.social_ptt_enabled:
+        from quant_signal.workers import social as social_worker
+
+        jobs.append(asyncio.create_task(social_worker.run_forever(), name="social-ptt"))
     if settings.paper_trading_enabled:
         from quant_signal.workers import paper as paper_worker
 

@@ -27,6 +27,7 @@ from quant_signal.adapters.rest.paper_proposals import install_paper_proposals
 from quant_signal.adapters.rest.quotes import install_quotes
 from quant_signal.adapters.rest.security import Principal, enforce_quota, require_principal
 from quant_signal.adapters.rest.short_data import install_short_data
+from quant_signal.adapters.rest.social import install_social
 from quant_signal.application.data_sync import (
     DataSyncPending,
     TpexDataSyncService,
@@ -242,6 +243,7 @@ def create_app() -> FastAPI:
     install_fundamentals(application)
     install_derivatives(application, get_repository)
     install_international(application, get_repository)
+    install_social(application, get_repository)
     install_paper(application, settings, get_repository)
     install_paper_proposals(application, settings, get_repository)
 
