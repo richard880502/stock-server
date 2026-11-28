@@ -100,6 +100,17 @@ upcoming_events、market_derivatives、international、screener）：
 - 不得更改或重新計算任何量化數字。
 """
 
+SOCIAL_GUARD = """
+群眾面區塊規則（crowd_attention）：
+- crowd_attention 只含股票板（PTT Stock）討論的數字：貼文數、關注度 z 值與等級、推噓比例與樣本數、
+  資料時間；不含任何貼文標題或內文，不得推測、描述或補造貼文內容。
+- 這是群眾的關注度與語氣，是背景脈絡，不是買賣訊號：權重低於量化證據與官方資料，
+  絕不可作為提高信心或加強結論強度的理由；與量化或官方證據衝突時，以量化與官方證據為準。
+- attention_level 為 unknown 代表基準天數不足，不得解讀為偏高或偏低；沒有 push_ratio 代表樣本不足。
+- crowd_attention 出現在 official_blocks_missing 時，只在 limitations（風險審查寫在 summary）
+  簡短註明「無可用社群資料」，不得編造，也不必因此降低信心。
+"""
+
 NEWS_LIMIT = 8
 NEWS_WINDOW_DAYS = 7
 NEWS_HEADLINE_CHARS = 120
@@ -209,6 +220,7 @@ for _name in (
     "STREAM_GUIDANCE_PROMPT",
 ):
     globals()[_name] += OFFICIAL_GUARD
+    globals()[_name] += SOCIAL_GUARD
 
 
 async def select_news_items(

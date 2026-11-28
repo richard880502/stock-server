@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from quant_signal.application.llm_analysis import (
     NEWS_GUARD,
     OFFICIAL_GUARD,
+    SOCIAL_GUARD,
     AnalysisContextService,
     LLMClient,
     LLMProviderError,
@@ -118,6 +119,7 @@ account（帳戶權益、可用資金、此股目前持有狀況）與 trading_r
 """
     + NEWS_GUARD
     + OFFICIAL_GUARD
+    + SOCIAL_GUARD
 )
 
 Line = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]

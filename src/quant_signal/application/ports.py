@@ -58,6 +58,14 @@ from quant_signal.domain.models import (
     SyncJobKind,
     User,
 )
+from quant_signal.domain.social import (
+    PushCandidate,
+    SocialLatest,
+    SocialObservation,
+    SocialPost,
+    SocialPostView,
+    SocialRun,
+)
 from quant_signal.infrastructure.db.prices import LatestQuote, MinuteBar
 
 
@@ -396,6 +404,38 @@ class QuantRepository(Protocol):
     async def news_universe_names(self) -> dict[str, str]: ...
 
     async def purge_news_before(self, before: datetime) -> dict[str, int]: ...
+    # Crowd layer / PTT Stock board (see ``infrastructure/db/social_repository.py``).
+    async def social_known_post_ids(self, post_ids: list[str]) -> set[str]: ...
+
+    async def add_social_posts(self, posts: list[SocialPost]) -> int: ...
+
+    async def touch_social_posts(self, post_ids: list[str], at: datetime) -> None: ...
+
+    async def social_latest(self, post_ids: list[str]) -> dict[str, SocialLatest]: ...
+
+    async def add_social_observations(self, rows: list[SocialObservation]) -> int: ...
+
+    async def social_push_candidates(self, since: datetime) -> list[PushCandidate]: ...
+
+    async def social_post_views(
+        self, start: date, end: date, cutoff: datetime, symbol: str | None = None
+    ) -> list[SocialPostView]: ...
+
+    async def record_social_run(self, run: SocialRun) -> None: ...
+
+    async def social_runs(
+        self, since: datetime, until: datetime | None = None
+    ) -> list[SocialRun]: ...
+
+    async def social_last_run(
+        self, until: datetime | None = None, *, ok_only: bool = False
+    ) -> SocialRun | None: ...
+
+    async def social_blocked_until(self) -> datetime | None: ...
+
+    async def set_social_blocked_until(self, until: datetime | None, at: datetime) -> None: ...
+
+    async def purge_social_text(self, titles_before: datetime, keys_before: datetime) -> int: ...
 
     async def latest_quotes(self, symbols: list[str]) -> dict[str, LatestQuote]: ...
 

@@ -790,4 +790,5 @@ from quant_signal.infrastructure.db import (  # noqa: E402,F401,I001
     international_models,
     news_media_models,
     paper_models,
+    social_models,
 )

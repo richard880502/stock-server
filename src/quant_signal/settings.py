@@ -253,6 +253,19 @@ class Settings(BaseSettings):
     # counted in the aggregates but never sent to a model. Empty = no feed headline reaches a
     # prompt (the behaviour before the media layer).
     news_feed_ai_input_hosts: str = "cna.com.tw"
+    # Crowd layer (群眾面): the PTT Stock board, aggregates only (robots/terms findings:
+    # infrastructure/providers/ptt.py). Anonymous GETs, one at a time, never closer than the
+    # interval (floor 3 s, enforced in code), a hard daily request budget, run times outside the
+    # 08:55-09:10 / 13:20-13:40 Taipei open/close windows (enforced in code too).
+    social_ptt_enabled: bool = True
+    social_ptt_daily_budget: int = Field(default=120, ge=0, le=500)
+    social_ptt_times: str = Field(
+        default="09:40,13:50,18:10,22:30", pattern=r"^\d{2}:\d{2}(,\d{2}:\d{2})*$"
+    )
+    social_ptt_request_interval_seconds: float = Field(default=3.0, ge=3.0)
+    social_ptt_max_index_pages: int = Field(default=3, ge=1, le=10)
+    social_ptt_title_retention_days: int = Field(default=30, ge=1, le=365)
+    social_ptt_block_hours: float = Field(default=12.0, ge=1.0, le=72.0)
 
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
