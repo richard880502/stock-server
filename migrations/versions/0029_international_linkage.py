@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0029_international_linkage"
-down_revision = "0027_paper_transfers"
+down_revision = "0028_paper_odd_lots"
 branch_labels = None
 depends_on = None
 
