@@ -56,7 +56,9 @@ function trimNumber(value: number): string {
 export function attentionLine(todayCount: number | null | undefined, attention: Attention | null | undefined): string | null {
   const mean = num(attention?.baseline_mean);
   const today = num(todayCount);
-  if (mean !== null && mean > 0 && today !== null && today >= 0) return `為平常的 ${trimNumber(today / mean)} 倍`;
+  // Nothing yet today (early in the day, a weekend): "0 倍" would read as a collapse.
+  if (today === 0) return mean !== null && mean > 0 ? `今日尚無；平常每日約 ${trimNumber(mean)}` : "今日尚無";
+  if (mean !== null && mean > 0 && today !== null && today > 0) return `為平常的 ${trimNumber(today / mean)} 倍`;
   const z = num(attention?.z);
   return z === null ? null : `z 值 ${trimNumber(z)}`;
 }
