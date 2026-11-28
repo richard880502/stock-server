@@ -189,6 +189,14 @@ const INTL_SERIES: IntlSpec[] = [
 const isNight = (key: string) => key.endsWith("_night");
 const ADR_SPEC: IntlSpec = { key: "tsm_adr", label: "台積電 ADR（美元）", digits: 2, changeDigits: 2 };
 
+/**
+ * TAIFEX books a night session under the NEXT trading day (Friday night is dated Monday), so
+ * calling that date 「資料日」 would read as data from the future on a weekend.
+ */
+function dateNote(key: string, date: string): string {
+  return isNight(key) ? `屬 ${shortDate(date)} 交易日` : `資料日 ${shortDate(date)}`;
+}
+
 function intlRow(spec: IntlSpec, series: InternationalSeries | undefined): Headline {
   const value = finite(series?.value);
   if (series?.no_trade === true) {
@@ -197,7 +205,7 @@ function intlRow(spec: IntlSpec, series: InternationalSeries | undefined): Headl
       label: spec.label,
       value: "—",
       tone: "flat",
-      note: `夜盤無成交${series.date ? `・資料日 ${shortDate(series.date)}` : ""}`,
+      note: `夜盤無成交${series.date ? `・${dateNote(spec.key, series.date)}` : ""}`,
     };
   }
   if (!series || value == null) {
@@ -218,7 +226,7 @@ function intlRow(spec: IntlSpec, series: InternationalSeries | undefined): Headl
     finite(series.vs_spot_pct) != null
       ? `對 2330 收盤 ${formatSigned(series.vs_spot_pct as number, 2)}%`
       : null,
-    series.date ? `資料日 ${shortDate(series.date)}` : null,
+    series.date ? dateNote(spec.key, series.date) : null,
     stale ? "可能過期" : null,
   ].filter((part): part is string => part != null);
   const driver = change ?? pct;

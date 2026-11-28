@@ -34,7 +34,7 @@ export function InternationalCard() {
   return (
     <Card
       title="國際盤勢"
-      sub="台指期夜盤、前一美股交易日與匯率，各列附資料日"
+      sub="期交所夜盤（清晨 5 點收盤）、前一美股交易日收盤與匯率；各列標明所屬日期"
       className="today-card today-intl"
     >
       {resource.error ? (

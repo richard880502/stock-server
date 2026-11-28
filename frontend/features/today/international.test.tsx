@@ -81,7 +81,7 @@ describe("internationalHeadlines", () => {
     expect(by.spx_night.thin).toBe(true);
     expect(by.tsmc_night.thin).toBe(false);
     expect(by.tsmc_night.note).toContain("對 2330 收盤 +0.37%");
-    expect(by.sox_night).toMatchObject({ value: "—", note: "夜盤無成交・資料日 11/27" });
+    expect(by.sox_night).toMatchObject({ value: "—", note: "夜盤無成交・屬 11/27 交易日" });
   });
 
   it("formats value, signed change and its own data date; up is up, down is down", () => {
@@ -89,7 +89,7 @@ describe("internationalHeadlines", () => {
     expect(byKey.tx_night.tone).toBe("down");
     expect(byKey.tx_night.note).toContain("−197（−0.50%）");
     expect(byKey.tx_night.note).toContain("近月 202612");
-    expect(byKey.tx_night.note).toContain("資料日 11/30");
+    expect(byKey.tx_night.note).toContain("屬 11/30 交易日");
     expect(byKey.nasdaq100.tone).toBe("up");
     expect(byKey.nasdaq100.note).toContain("+679.49（+2.61%）");
     expect(byKey.usdtwd.value).toBe("32.935");
@@ -180,7 +180,7 @@ describe("international card body", () => {
     for (const label of ["台指期夜盤", "那斯達克 100（前一交易日收盤）", "S&amp;P 500（前一交易日收盤）", "美元/台幣"]) {
       expect(out).toContain(label);
     }
-    expect(out).toContain("資料日 11/30");
+    expect(out).toContain("屬 11/30 交易日");
     expect(out).toContain("資料日 11/25");
     expect(out).toContain("可能過期");
     expect(out).toContain("is-stale");
