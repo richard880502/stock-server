@@ -7,6 +7,7 @@ import { useDashboard } from "@/lib/dashboard-context";
 import { listAccounts } from "@/lib/api/paper";
 import { useWatchlist } from "@/lib/use-watchlist";
 import { CandidatesCard } from "./candidates-card";
+import { InternationalCard } from "./international-card";
 import { MarketCards } from "./market-cards";
 import { PaperCard } from "./paper-card";
 import { RecentCard } from "./recent-card";
@@ -50,6 +51,7 @@ export function TodayView() {
         <SessionLine />
       </div>
       <MarketCards />
+      <InternationalCard />
       <div className="today-main">
         <WatchlistCard />
         <CandidatesCard />
