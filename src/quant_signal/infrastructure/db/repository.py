@@ -1411,6 +1411,7 @@ class PostgresQuantRepository(
                 tuple((day, int(count), at) for day, count, at in days),
                 (int(industries[0]), industries[1]),
             ),
+            newest_available_at=days[-1][2] if days else None,
         )
 
     async def list_market_sector_days(

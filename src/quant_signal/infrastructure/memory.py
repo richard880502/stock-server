@@ -97,7 +97,7 @@ class MemoryQuantRepository(
         self.intraday_snapshots: dict[tuple[str, datetime], IntradaySnapshot] = {}
         # Bumped by every whole-market write; the data version the result caches key on.
         self._market_rev = 0
-        self._newest_cache: tuple[int, date | None] = (-1, None)
+        self._newest_cache: tuple[int, date | None, datetime | None] = (-1, None, None)
         self.cache_namespace = f"mem:{uuid4()}"
         # Test seams for the ingest-owned price layers (``quote_latest``, ``minute_bars``).
         self.quotes_latest: dict[str, LatestQuote] = {}
@@ -819,7 +819,15 @@ class MemoryQuantRepository(
     async def market_data_version(self) -> MarketDataVersion:
         if self._newest_cache[0] != self._market_rev:
             newest = max((key[1] for key in self.market_stock_days), default=None)
-            self._newest_cache = (self._market_rev, newest)
+            released = max(
+                (
+                    row.available_at
+                    for key, row in self.market_stock_days.items()
+                    if key[1] == newest
+                ),
+                default=None,
+            )
+            self._newest_cache = (self._market_rev, newest, released)
         return MarketDataVersion(
             newest_date=self._newest_cache[1],
             fingerprint=(
@@ -828,6 +836,7 @@ class MemoryQuantRepository(
                 len(self.market_industries),
                 len(self.intraday_snapshots),
             ),
+            newest_available_at=self._newest_cache[2],
         )
 
     async def market_session_summary(self, market: str) -> tuple[int, date | None]:

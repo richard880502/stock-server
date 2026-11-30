@@ -146,10 +146,14 @@ class MarketDataVersion(NamedTuple):
 
     ``newest_date`` is the latest stored session (None when empty); ``fingerprint`` is
     opaque but hashable and changes whenever a sync adds or updates the newest rows.
+    ``newest_available_at`` is when the newest session's rows are released (stored
+    after the close, released later), so a point-in-time view can tell it went stale
+    without any new write.
     """
 
     newest_date: date | None
     fingerprint: tuple[Any, ...]
+    newest_available_at: datetime | None = None
 
 
 class MarketRankingRow(BaseModel):
