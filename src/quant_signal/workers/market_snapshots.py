@@ -154,6 +154,20 @@ class MarketSnapshots:
         self.now = now
         self._task: asyncio.Task | None = None
         self._seeded: dict[str, date] = {}
+        # Snapshot queries that failed in a row (the collector logs in again past a
+        # threshold). Budget stops and storage errors are not the session's fault.
+        self.query_failures = 0
+
+    async def _fetch(self, symbols: list[str]) -> list[LatestQuote]:
+        try:
+            quotes = await self.fetch_quotes(symbols)
+        except (BudgetExhausted, asyncio.CancelledError):
+            raise
+        except Exception:
+            self.query_failures += 1
+            raise
+        self.query_failures = 0
+        return quotes
 
     async def tick(self) -> bool:
         """Start a whole-market pass when one is due and none is running. Never raises."""
@@ -177,7 +191,7 @@ class MarketSnapshots:
                 if not await self.usage.ok():
                     log.info("Shioaji traffic reserve reached; snapshot pass stopped")
                     break
-                quotes = await self.fetch_quotes(symbols[index : index + BATCH])
+                quotes = await self._fetch(symbols[index : index + BATCH])
                 async with session_factory() as session:
                     stored += await store_latest(session, quotes)
                     await session.commit()
@@ -199,7 +213,7 @@ class MarketSnapshots:
         try:
             if not await self.usage.ok():
                 return False
-            quotes = await self.fetch_quotes([symbol])
+            quotes = await self._fetch([symbol])
             if not quotes:
                 return False
             async with session_factory() as session:
