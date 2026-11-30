@@ -619,6 +619,8 @@ async def test_collector_schedules_backfill_after_subscribing_and_cancels_it(mon
             return None
 
     class Snapshots:
+        query_failures = 0
+
         def __init__(self, *args, **kwargs):
             pass
 

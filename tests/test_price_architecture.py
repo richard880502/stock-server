@@ -244,3 +244,89 @@ def test_minute_bars_cost_less_than_the_old_rows():
     new = 24 + 8 + 4 * 4 + 4 + 2 + 1 + 4 + 24  # header, minute, ints, volume, id, flag
     assert new < old * 0.6
     _ = timedelta
+
+
+# --- the Shioaji session --------------------------------------------------------------
+
+
+def test_the_collector_logs_in_again_every_morning_whatever_is_subscribed():
+    from quant_signal.workers.quotes import relogin_reason
+
+    # Logged in Sunday evening: still fine Monday 08:29, refreshed at 08:30 even with
+    # only stocks subscribed (the token lasts about a day).
+    sunday = taipei(2026, 11, 29, 17, 30)
+    assert relogin_reason(sunday, taipei(2026, 11, 30, 8, 29), 0) is None
+    assert relogin_reason(sunday, taipei(2026, 11, 30, 8, 30), 0) == "scheduled"
+    # A login that is more than a day old is always due.
+    assert relogin_reason(taipei(2026, 11, 29, 7, 36), taipei(2026, 11, 30, 9, 0), 0) == (
+        "scheduled"
+    )
+
+
+def test_failing_queries_trigger_a_new_login_but_never_a_login_loop():
+    from quant_signal.workers.quotes import RELOGIN_AFTER_FAILURES, relogin_reason
+
+    login = taipei(2026, 11, 30, 8, 30)
+    later = taipei(2026, 11, 30, 9, 10)
+    assert relogin_reason(login, later, RELOGIN_AFTER_FAILURES - 1) is None
+    assert relogin_reason(login, later, RELOGIN_AFTER_FAILURES) == "failing"
+    # Right after a login the failures wait: a provider outage costs one login per
+    # RELOGIN_MIN_AGE at most.
+    assert relogin_reason(login, taipei(2026, 11, 30, 8, 35), 50) is None
+
+
+async def test_snapshots_count_failed_queries_and_reset_on_success(monkeypatch):
+    calls = {"mode": "fail"}
+
+    async def fetch(symbols):
+        if calls["mode"] == "fail":
+            raise RuntimeError("Shioaji snapshots query failed")
+        if calls["mode"] == "budget":
+            raise BudgetExhausted("used up")
+        return [quote(symbol=s) for s in symbols]
+
+    async def universe():
+        return ["2330.TW"]
+
+    stored = {"fail": False}
+
+    async def store(session, quotes):
+        if stored["fail"]:
+            raise RuntimeError("database down")
+        return len(quotes)
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def commit(self):
+            pass
+
+    async def publish(event):
+        pass
+
+    monkeypatch.setattr(ms, "session_factory", Session)
+    monkeypatch.setattr(ms, "store_latest", store)
+    monitor = ms.UsageMonitor(_Usage(10**9), FakeRedis(), 0)
+    snapshots = ms.MarketSnapshots(
+        FakeRedis(),
+        Settings(),
+        fetch,
+        universe,
+        monitor,
+        publish,
+        now=lambda: taipei(2026, 11, 30, 9, 1),
+    )
+    assert await snapshots._pass("2026-11-30 09:00") == 0
+    assert await snapshots.seed("2330.TW") is False
+    assert snapshots.query_failures == 2
+    calls["mode"] = "budget"  # a budget stop is not the session's fault
+    await snapshots._pass("2026-11-30 09:10")
+    assert snapshots.query_failures == 2
+    calls["mode"] = "ok"
+    stored["fail"] = True  # neither is a storage error, but the query itself worked
+    await snapshots._pass("2026-11-30 09:20")
+    assert snapshots.query_failures == 0

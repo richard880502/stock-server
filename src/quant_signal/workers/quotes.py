@@ -16,7 +16,6 @@ from quant_signal.application.quote_cache import (
     HEALTH,
     LOCK,
     PREFIX,
-    is_futures,
     volume_unit,
 )
 from quant_signal.infrastructure.db.database import session_factory
@@ -30,9 +29,16 @@ from quant_signal.settings import get_settings
 
 log = logging.getLogger(__name__)
 TAIPEI = ZoneInfo("Asia/Taipei")
-# Log in again before each futures session so the continuous near-month contract
-# (TXFR1) follows the monthly roll: contracts are downloaded at login.
+# Log in again before each session, whatever is subscribed: the login token lasts about
+# a day (an expired one leaves the SDK answering "Not ready" to every query while the
+# connection looks fine), and contracts, with today's reference prices and the
+# continuous near-month futures contract (TXFR1), are downloaded at login.
 SESSION_REFRESH = ((8, 30), (14, 55))
+# Safety net between scheduled logins: this many failed snapshot queries in a row means
+# the session is broken, so log in again, but never sooner than RELOGIN_MIN_AGE after
+# the last login (a provider outage must not turn into a login loop).
+RELOGIN_AFTER_FAILURES = 2
+RELOGIN_MIN_AGE = timedelta(minutes=10)
 RENEW = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
  return redis.call('EXPIRE', KEYS[1], 30)
@@ -194,6 +200,15 @@ def last_session_refresh(now):
     return max(moment for moment in candidates if moment <= local)
 
 
+def relogin_reason(connected_at, now, query_failures):
+    """Why the collector should log in again now, or None to keep the session."""
+    if connected_at < last_session_refresh(now):
+        return "scheduled"
+    if query_failures >= RELOGIN_AFTER_FAILURES and now - connected_at >= RELOGIN_MIN_AGE:
+        return "failing"
+    return None
+
+
 async def collect(redis, settings, owner, stop, health=None):
     from quant_signal.infrastructure.providers.shioaji_budget import ShioajiBudget
     from quant_signal.infrastructure.providers.shioaji_feed import ShioajiFeed
@@ -258,10 +273,14 @@ async def collect(redis, settings, owner, stop, health=None):
             if health:
                 health.connected = True
             while not stop.is_set() and not disconnected.is_set():
-                if any(is_futures(s) for s in subscribed) and connected_at < last_session_refresh(
-                    datetime.now(TAIPEI)
-                ):
-                    log.info("Refreshing the Shioaji session before the futures session")
+                reason = relogin_reason(
+                    connected_at, datetime.now(TAIPEI), snapshots.query_failures
+                )
+                if reason == "scheduled":
+                    log.info("Refreshing the Shioaji session before the next session")
+                    break
+                if reason == "failing":
+                    log.warning("Shioaji queries keep failing; logging in again")
                     break
                 if backfiller and time.monotonic() - close_checked > 60:
                     await backfiller.check_after_close(subscribed)
@@ -337,7 +356,12 @@ async def collect(redis, settings, owner, stop, health=None):
     finally:
         if health:
             health.connected = False
-        await asyncio.to_thread(feed.close)
+        try:
+            await asyncio.to_thread(feed.close)
+        except Exception:
+            # An expired session cannot log out; the feed has dropped it either way, and
+            # the minutes below must still be flushed.
+            log.warning("Shioaji logout failed; session dropped")
         if await redis.get(LOCK) == owner:
             await redis.set(HEALTH, "unavailable", ex=15)
             await bars.flush()
