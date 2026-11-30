@@ -287,7 +287,21 @@ class SectorRotationService:
             # Today's row is not stored yet: the intraday snapshot stands in for it.
             minutes = local_now.hour * 60 + local_now.minute
             slot = (local_now.date(), minutes // INTRADAY_SLOT_MINUTES)
-        return (self.repository.cache_namespace, version.fingerprint, as_of, present, slot)
+        # The newest rows are stored before they are released (after-close sync at
+        # 15:30, available from 18:00): the release changes the view without any write.
+        released = (
+            not present
+            or version.newest_available_at is None
+            or version.newest_available_at <= now
+        )
+        return (
+            self.repository.cache_namespace,
+            version.fingerprint,
+            as_of,
+            present,
+            slot,
+            released,
+        )
 
     async def _load(self, as_of: date | None, now: datetime) -> _Loaded:
         local_now = now.astimezone(TAIPEI)

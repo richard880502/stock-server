@@ -219,6 +219,17 @@ async def test_rows_not_yet_available_are_ignored_at_query_time(repository) -> N
     assert result.data_through == _sessions()[-2]
 
 
+async def test_rows_appear_once_they_become_available_without_any_new_write(repository) -> None:
+    # The day's rows are written before they are released (stored 15:30, available
+    # 18:00 Taipei). A view computed before the release must not outlive it.
+    before = datetime.combine(FRIDAY, time(9, 59), tzinfo=UTC)
+    after = datetime.combine(FRIDAY, time(10, 1), tzinfo=UTC)
+    early = await _service(repository, before).rotation(window=1)
+    assert early.data_through == _sessions()[-2]
+    late = await _service(repository, after).rotation(window=1)
+    assert late.data_through == FRIDAY
+
+
 async def test_intraday_snapshot_replaces_missing_today_row(repository) -> None:
     taken = datetime(2026, 11, 2, 2, 30, tzinfo=UTC)  # 10:30 Taipei
     prices = {"2330.TW": 1.03, "2454.TW": 1.01, "2501.TW": 0.98, "2504.TWO": 0.99}
