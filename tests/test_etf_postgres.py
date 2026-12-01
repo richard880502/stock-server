@@ -136,7 +136,7 @@ class _Provider:
     async def fetch_market_stock_day(self, day: date):
         return await self._stocks(day)
 
-    async def fetch_market_day_rows(self, day: date):
+    async def fetch_market_day_rows(self, day: date, *, flow_sink=None):
         return await self._stocks(day), [_row("009998.TW", day, 12.0)]
 
     async def fetch_market_etf_day(self, day: date):

@@ -59,7 +59,14 @@ class FakeProvider:
         return [a for a in self.actions if start <= a.ex_date <= end]
 
     async def fetch_institutional_flows(
-        self, symbol: str, *, start: date, end: date, concurrency: int = 4
+        self,
+        symbol: str,
+        *,
+        start: date,
+        end: date,
+        concurrency: int = 4,
+        market_sink=None,
+        skip_ratio_days: frozenset[date] = frozenset(),
     ) -> list[InstitutionalFlow]:
         self.flow_calls.append((start, end))
         return [

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict, deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Protocol
 from zoneinfo import ZoneInfo
@@ -70,6 +70,11 @@ def _months_between(start: date, end: date) -> list[date]:
         months.append(current)
         current = _month_end(current) + timedelta(days=1)
     return months
+
+
+# A stored institutional row is trusted without refetching once its day is this far past: the
+# exchanges publish and may revise the report after the close, so recent rows are asked again.
+STORED_FLOW_SETTLE = timedelta(days=2)
 
 
 def _fetched_after(entry: FetchCoverage | None, closed_on: date) -> bool:
@@ -155,6 +160,14 @@ class WritableMarketRepository(Protocol):
         flows: list[InstitutionalFlow],
     ) -> int: ...
 
+    async def list_institutional_flows(
+        self,
+        symbol: str,
+        *,
+        end: date | None = None,
+        start: date | None = None,
+    ) -> list[InstitutionalFlow]: ...
+
 
 class OfficialMarketProvider(Protocol):
     instrument_names: dict[str, str]
@@ -199,6 +212,8 @@ class OfficialMarketProvider(Protocol):
         start: date,
         end: date,
         concurrency: int = 4,
+        market_sink: Callable[[list[InstitutionalFlow]], Awaitable[object]] | None = None,
+        skip_ratio_days: frozenset[date] = frozenset(),
     ) -> list[InstitutionalFlow]: ...
 
 
@@ -414,15 +429,30 @@ class TwseDataSyncService:
             normalized,
             [day.isoformat() for day in weekdays],
         )
+        # The reports are whole-market: an earlier job (any stock) or the daily market
+        # ingest may already have stored this stock's row, so those days need no download.
+        stored = await self.repository.list_institutional_flows(normalized, start=start, end=end)
+        stored = [item for item in stored if item.source == self.provider_source]
+        final_before = self._clock().astimezone(TAIPEI).date() - STORED_FLOW_SETTLE
+        stored_days = {item.trading_date for item in stored if item.trading_date <= final_before}
+        ratio_days = frozenset(
+            item.trading_date for item in stored if item.foreign_holding_ratio is not None
+        )
         pending = [
-            day for day in weekdays if not _fetched_after(coverage.get(day.isoformat()), day)
+            day
+            for day in weekdays
+            if day not in stored_days and not _fetched_after(coverage.get(day.isoformat()), day)
         ]
         received = inserted = 0
         for run in _consecutive_runs(
             pending, step=lambda day: day + timedelta(days=3 if day.weekday() == 4 else 1)
         ):
             flows = await self.provider.fetch_institutional_flows(
-                normalized, start=run[0], end=run[-1]
+                normalized,
+                start=run[0],
+                end=run[-1],
+                market_sink=self.repository.upsert_institutional_flows,
+                skip_ratio_days=ratio_days,
             )
             inserted += await self.repository.upsert_institutional_flows(flows)
             received += len(flows)

@@ -19,6 +19,7 @@ from quant_signal.infrastructure.providers.market_snapshot import (
     to_int,
 )
 from quant_signal.infrastructure.providers.twse import (
+    FlowSink,
     TwseDailyMarket,
     TwseSecurityQuote,
     _available_at,
@@ -224,9 +225,13 @@ class TpexProvider:
         return (await self.fetch_market_day_rows(trading_date))[0]
 
     async def fetch_market_day_rows(
-        self, trading_date: date
+        self, trading_date: date, *, flow_sink: FlowSink | None = None
     ) -> tuple[list[MarketStockDay], list[EtfDay]]:
-        """The day's stock rows and ETF rows from one dailyQuotes download."""
+        """The day's stock rows and ETF rows from one dailyQuotes download.
+
+        Each stock's gross institutional flows from the report fetched alongside go to
+        ``flow_sink`` so a per-stock job never downloads the day again.
+        """
         payload = await self._daily_quotes_payload(trading_date)
         etfs = self.parse_etf_day(payload, trading_date)
         parsed = self.parse_daily_quotes(payload)
@@ -241,6 +246,9 @@ class TpexProvider:
             "/www/zh-tw/margin/balance",
             {"date": requested, "response": "json"},
         )
+        if flow_sink is not None:
+            if all_flows := self.parse_market_institutional_flows(flow_payload, trading_date):
+                await flow_sink(all_flows)
         stocks = build_market_stock_days(
             parsed[1],
             market="TWO",
@@ -303,16 +311,7 @@ class TpexProvider:
         trading_date: date,
     ) -> InstitutionalFlow | None:
         code = symbol.strip().upper().removesuffix(".TWO")
-        payload = await self._get_daily_report(
-            "/www/zh-tw/insti/dailyTrade",
-            {
-                "type": "Daily",
-                "sect": "EW",
-                "date": trading_date.strftime("%Y/%m/%d"),
-                "response": "json",
-            },
-            trading_date,
-        )
+        payload = await self._institutional_payload(trading_date)
         return self.parse_stock_institutional_flow(
             payload,
             f"{code}.TWO",
@@ -326,21 +325,48 @@ class TpexProvider:
         start: date,
         end: date,
         concurrency: int = 4,
+        market_sink: FlowSink | None = None,
+        skip_ratio_days: frozenset[date] = frozenset(),  # noqa: ARG002 - TPEx has no ratio
     ) -> list[InstitutionalFlow]:
-        semaphore = asyncio.Semaphore(concurrency)
-        dates: list[date] = []
-        current = start
-        while current <= end:
-            if current.weekday() < 5:
-                dates.append(current)
-            current = date.fromordinal(current.toordinal() + 1)
+        """``symbol``'s flows over ``start``..``end``, oldest first.
 
-        async def fetch_one(item: date) -> InstitutionalFlow | None:
-            async with semaphore:
-                return await self.fetch_institutional_flow(symbol, item)
+        The report covers the whole market: every stock's rows parsed from a download go to
+        ``market_sink`` so the next stock does not download the same day again.
+        """
+        code = symbol.strip().upper().removesuffix(".TWO")
+        days = [
+            date.fromordinal(ordinal)
+            for ordinal in range(start.toordinal(), end.toordinal() + 1)
+            if date.fromordinal(ordinal).weekday() < 5
+        ]
+        own: list[InstitutionalFlow] = []
+        for offset in range(0, len(days), max(concurrency, 1)):
+            batch = days[offset : offset + max(concurrency, 1)]
+            payloads = await asyncio.gather(
+                *(self._institutional_payload(day) for day in batch)
+            )
+            for day, payload in zip(batch, payloads, strict=True):
+                market = self.parse_market_institutional_flows(payload, day)
+                if market_sink is not None and market:
+                    await market_sink(market)
+                mine = self.parse_stock_institutional_flow(
+                    payload, f"{code}.TWO", trading_date=day
+                )
+                if mine is not None:
+                    own.append(mine)
+        return own
 
-        result = await asyncio.gather(*(fetch_one(item) for item in dates))
-        return [item for item in result if item is not None]
+    async def _institutional_payload(self, trading_date: date) -> dict[str, Any]:
+        return await self._get_daily_report(
+            "/www/zh-tw/insti/dailyTrade",
+            {
+                "type": "Daily",
+                "sect": "EW",
+                "date": trading_date.strftime("%Y/%m/%d"),
+                "response": "json",
+            },
+            trading_date,
+        )
 
     async def enrich_market_day(self, parsed: TwseDailyMarket) -> TwseDailyMarket:
         requested = parsed.trading_date.strftime("%Y/%m/%d")
@@ -577,6 +603,25 @@ class TpexProvider:
         return values["foreign"], values["trust"], values["dealer"]
 
     @staticmethod
+    def _flow_from_row(row: list[Any], code: str, trading_date: date) -> InstitutionalFlow:
+        return InstitutionalFlow(
+            symbol=f"{code}.TWO",
+            trading_date=trading_date,
+            foreign_buy=_integer(row[2]),
+            foreign_sell=_integer(row[3]),
+            foreign_net=_integer(row[4]),
+            investment_trust_buy=_integer(row[11]),
+            investment_trust_sell=_integer(row[12]),
+            investment_trust_net=_integer(row[13]),
+            dealer_buy=_integer(row[20]),
+            dealer_sell=_integer(row[21]),
+            dealer_net=_integer(row[22]),
+            total_net=_integer(row[23]),
+            available_at=_available_at(trading_date),
+            source=TPEX_SOURCE,
+        )
+
+    @staticmethod
     def parse_stock_institutional_flow(
         payload: dict[str, Any],
         symbol: str,
@@ -590,25 +635,27 @@ class TpexProvider:
             try:
                 if str(row[0]).strip() != code:
                     continue
-                return InstitutionalFlow(
-                    symbol=f"{code}.TWO",
-                    trading_date=trading_date,
-                    foreign_buy=_integer(row[2]),
-                    foreign_sell=_integer(row[3]),
-                    foreign_net=_integer(row[4]),
-                    investment_trust_buy=_integer(row[11]),
-                    investment_trust_sell=_integer(row[12]),
-                    investment_trust_net=_integer(row[13]),
-                    dealer_buy=_integer(row[20]),
-                    dealer_sell=_integer(row[21]),
-                    dealer_net=_integer(row[22]),
-                    total_net=_integer(row[23]),
-                    available_at=_available_at(trading_date),
-                    source=TPEX_SOURCE,
-                )
+                return TpexProvider._flow_from_row(row, code, trading_date)
             except (IndexError, TypeError, ValueError):
                 return None
         return None
+
+    @staticmethod
+    def parse_market_institutional_flows(
+        payload: dict[str, Any], trading_date: date
+    ) -> list[InstitutionalFlow]:
+        """Every four-digit stock in the report (the rows ``parse_stock_...`` would build)."""
+        tables = payload.get("tables") or []
+        rows = (tables[0].get("data") or []) if tables else []
+        flows: list[InstitutionalFlow] = []
+        for row in rows:
+            try:
+                code = str(row[0]).strip()
+                if len(code) == 4 and code.isdigit():
+                    flows.append(TpexProvider._flow_from_row(row, code, trading_date))
+            except (IndexError, TypeError, ValueError):
+                continue
+        return flows
 
     @staticmethod
     def parse_margin_balances(payload: dict[str, Any]) -> tuple[float, float]:
