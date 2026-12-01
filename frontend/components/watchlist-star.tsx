@@ -15,10 +15,13 @@ import { StarIcon } from "./icons";
 export function WatchlistStar({
   symbol,
   variant = "labeled",
+  size = "small",
   stopPropagation = false,
 }: {
   symbol: string;
   variant?: "labeled" | "icon";
+  /** Labeled only: match the neighbouring buttons ("regular" next to full-size buttons). */
+  size?: "small" | "regular";
   /** Keep the click from reaching a clickable table row. */
   stopPropagation?: boolean;
 }) {
@@ -51,7 +54,7 @@ export function WatchlistStar({
     <span className={`star-wrap ${variant}`}>
       <button
         type="button"
-        className={`${variant === "icon" ? "icon-button small" : "button small"} star-button`}
+        className={`${variant === "icon" ? "icon-button small" : size === "small" ? "button small" : "button"} star-button`}
         aria-pressed={member}
         aria-label={variant === "icon" ? `${label}：${symbol}` : undefined}
         aria-disabled={inert || undefined}
