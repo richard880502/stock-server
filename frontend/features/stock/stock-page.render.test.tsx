@@ -18,7 +18,9 @@ vi.mock("@/features/terminal/ai-rail", () => ({
   ),
 }));
 vi.mock("@/components/as-of-control", () => ({ AsOfControl: () => <div data-testid="asof" /> }));
-vi.mock("@/components/watchlist-star", () => ({ WatchlistStar: () => <button data-testid="star" /> }));
+vi.mock("@/components/watchlist-star", () => ({
+  WatchlistStar: ({ size }: { size?: string }) => <button data-testid="star" data-size={size ?? "small"} />,
+}));
 
 import { StockPage } from "./stock-page";
 
@@ -84,6 +86,8 @@ describe("StockPage states", () => {
     expect(out).toContain('data-variant="page"');
     expect(out).toContain("下一步");
     expect(out).toContain("回測這檔");
+    // the closing row's buttons are full size, so the watchlist star must be too
+    expect(out).toContain('data-size="regular"');
     expect(out).not.toContain("用歷史資料檢驗策略");
   });
 

@@ -232,7 +232,7 @@ function StockPageBody({ symbol }: { symbol: string }) {
                 模擬買進
               </Link>
               {/* The watchlist does not take ETFs yet. */}
-              {!etf && <WatchlistStar symbol={symbol} />}
+              {!etf && <WatchlistStar symbol={symbol} size="regular" />}
             </div>
           </div>
         </Cell>
