@@ -66,14 +66,16 @@ def corporate_action_windows(
 
     Years that ended before ``today`` are requested as full calendar years so the
     payload is identical for every stock and can be cached; the current (or a
-    future) year is clipped to ``end`` and never cached.
+    future) year is clipped to ``start``/``end`` and never cached, so a stock that
+    only needs this month asks for this month, as before.
     """
     windows: list[tuple[date, date, bool]] = []
     for year in range(start.year, end.year + 1):
         if year < today.year:
             windows.append((date(year, 1, 1), date(year, 12, 31), True))
         else:
-            windows.append((date(year, 1, 1), min(date(year, 12, 31), end), False))
+            first = max(date(year, 1, 1), start)
+            windows.append((first, min(date(year, 12, 31), end), False))
     return windows
 
 
@@ -278,7 +280,9 @@ class TwseProvider:
                         "endDate": window_end.strftime("%Y%m%d"),
                     },
                 )
-                if immutable:
+                # Only a good answer is kept: an error page cached for a past year would
+                # silently drop that year's events from every later adjustment.
+                if immutable and payload.get("stat") == "OK":
                     self._corporate_action_payloads[key] = payload
             if payload.get("stat") == "OK":
                 actions.extend(self.parse_corporate_actions(payload, f"{code}.TW"))

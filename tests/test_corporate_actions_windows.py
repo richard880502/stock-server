@@ -149,3 +149,40 @@ def test_tpex_long_range_is_split_and_cached() -> None:
     calls.clear()
     asyncio.run(provider.fetch_corporate_actions("2330.TWO", start=start, end=end))
     assert calls == [(date(2026, 1, 1), date(2026, 12, 1))]
+
+
+def test_a_recent_range_asks_only_for_that_range() -> None:
+    # A stock with stored history only needs this month: no whole-year request.
+    calls: list[tuple[date, date]] = []
+    provider = _twse(calls)
+
+    asyncio.run(
+        provider.fetch_corporate_actions("1341.TW", start=date(2026, 11, 1), end=date(2026, 12, 1))
+    )
+
+    assert calls == [(date(2026, 11, 1), date(2026, 12, 1))]
+
+
+def test_an_error_answer_for_a_past_year_is_not_cached() -> None:
+    calls: list[tuple[date, date]] = []
+    answers = iter([{"stat": "很抱歉，查詢失敗"}])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        start = datetime.strptime(params["startDate"], "%Y%m%d").date()
+        end = datetime.strptime(params["endDate"], "%Y%m%d").date()
+        calls.append((start, end))
+        return httpx.Response(200, json=next(answers, None) or _twse_payload(start, end))
+
+    client = httpx.AsyncClient(
+        base_url="https://www.twse.com.tw", transport=httpx.MockTransport(handler)
+    )
+    provider = TwseProvider(client=client, request_interval_seconds=0, clock=lambda: NOW)
+    year = (date(2025, 1, 1), date(2025, 12, 31))
+
+    first = asyncio.run(provider.fetch_corporate_actions("1341.TW", start=year[0], end=year[1]))
+    second = asyncio.run(provider.fetch_corporate_actions("1341.TW", start=year[0], end=year[1]))
+
+    assert first == []  # the error page carried no events
+    assert calls == [year, year]  # asked again instead of trusting the error
+    assert [a.ex_date for a in second] == [date(2025, 1, 1)]

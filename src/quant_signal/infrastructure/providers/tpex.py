@@ -180,7 +180,13 @@ class TpexProvider:
                         "response": "json",
                     },
                 )
-                if immutable:
+                # Only a good answer is kept: an error answer cached for a past year would
+                # silently drop that year's events from every later adjustment.
+                if (
+                    immutable
+                    and str(payload.get("stat", "")).lower() == "ok"
+                    and payload.get("tables")
+                ):
                     self._corporate_action_payloads[key] = payload
             actions.extend(self.parse_corporate_actions(payload, f"{code}.TWO"))
         return [action for action in actions if start <= action.ex_date <= end]
