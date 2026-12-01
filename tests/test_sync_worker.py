@@ -121,7 +121,54 @@ async def test_stale_running_jobs_are_requeued() -> None:
     assert (await repository.claim_next_sync_job()) is not None
 
 
+async def test_institutions_jobs_are_claimed_only_when_nothing_else_is_queued() -> None:
+    repository = MemoryQuantRepository()
+    flows, _ = await repository.enqueue_sync_job(SyncJobKind.INSTITUTIONS, "1341.TW")
+    first, _ = await repository.enqueue_sync_job(SyncJobKind.SYMBOL, "1341.TW")
+    second, _ = await repository.enqueue_sync_job(SyncJobKind.SYMBOL, "1815.TWO")
+
+    order = [(await repository.claim_next_sync_job()).id for _ in range(3)]  # type: ignore[union-attr]
+
+    assert order == [first.id, second.id, flows.id]  # bars FIFO, flows last
+
+
+async def test_has_queued_sync_jobs_tracks_the_queue() -> None:
+    repository = MemoryQuantRepository()
+    assert not await repository.has_queued_sync_jobs()
+    await repository.enqueue_sync_job(SyncJobKind.SYMBOL, "2330.TW")
+    assert await repository.has_queued_sync_jobs()
+    await repository.claim_next_sync_job()
+    assert not await repository.has_queued_sync_jobs()
+
+
 def test_retry_delay_backs_off_and_is_capped() -> None:
     assert retry_delay_seconds(5, 1) == 10
     assert retry_delay_seconds(5, 3) == 40
     assert retry_delay_seconds(5, 20) == 120
+
+
+async def test_startup_requeues_orphaned_running_jobs(monkeypatch) -> None:
+    from contextlib import asynccontextmanager
+
+    from quant_signal.workers import sync
+
+    repository = MemoryQuantRepository()
+    job, _ = await repository.enqueue_sync_job(SyncJobKind.SYMBOL, "1341.TW")
+    await repository.claim_next_sync_job()
+
+    @asynccontextmanager
+    async def fake_session():
+        yield object()
+
+    monkeypatch.setattr(sync, "session_factory", fake_session)
+    monkeypatch.setattr(sync, "PostgresQuantRepository", lambda session: repository)
+
+    await sync._requeue_orphaned_jobs()
+
+    assert repository.sync_jobs[job.id].status is JobStatus.QUEUED
+
+    def boom(session):
+        raise ConnectionError("db not ready")
+
+    monkeypatch.setattr(sync, "PostgresQuantRepository", boom)
+    await sync._requeue_orphaned_jobs()  # logged, not raised

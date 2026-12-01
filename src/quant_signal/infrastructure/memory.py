@@ -564,7 +564,8 @@ class MemoryQuantRepository(
     async def claim_next_sync_job(self) -> SyncJob | None:
         queued = sorted(
             (job for job in self.sync_jobs.values() if job.status == JobStatus.QUEUED),
-            key=lambda job: job.created_at,
+            # Institutions flows only run when nothing else is queued (see the Postgres twin).
+            key=lambda job: (job.kind == SyncJobKind.INSTITUTIONS, job.created_at),
         )
         if not queued:
             return None
@@ -577,6 +578,9 @@ class MemoryQuantRepository(
         )
         self.sync_jobs[claimed.id] = claimed
         return claimed
+
+    async def has_queued_sync_jobs(self) -> bool:
+        return any(job.status == JobStatus.QUEUED for job in self.sync_jobs.values())
 
     async def complete_sync_job(self, job_id: UUID) -> None:
         self.sync_jobs[job_id] = self.sync_jobs[job_id].model_copy(

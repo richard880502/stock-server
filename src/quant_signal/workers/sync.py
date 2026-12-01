@@ -52,6 +52,11 @@ SCREENER_GAPS_PER_UPKEEP = 2
 # so a first ETF fill (``ETF_BACKFILL_DAYS`` per run) takes consecutive jobs, not 30 min each.
 MARKET_REPAIR_EVERY = timedelta(minutes=30)
 _market_repair_attempt: dict[str, datetime] = {"at": datetime.min.replace(tzinfo=UTC)}
+# While jobs are queued the side feeds are skipped so a user waiting on bars is not held up
+# by up to a whole feed round (each feed may take its full budget). They still run at least
+# this often, so a long backlog (e.g. a market backfill) cannot starve them.
+SIDE_FEEDS_MAX_DEFER = timedelta(seconds=120)
+_side_feeds_ran: dict[str, datetime] = {"at": datetime.min.replace(tzinfo=UTC)}
 
 
 async def _refresh_screener(
@@ -304,7 +309,20 @@ async def tick(
         except Exception as exc:  # the side feeds still run; the failure is re-raised below
             job_error = exc
             await _rollback_quietly(repository)
-        await run_side_feeds(repository, twse, tpex, taifex, datetime.now(UTC), international)
+        side_now = datetime.now(UTC)
+        defer_feeds = False
+        if job_error is None and outcome is not None:
+            try:
+                defer_feeds = (
+                    await repository.has_queued_sync_jobs()
+                    and side_now - _side_feeds_ran["at"] < SIDE_FEEDS_MAX_DEFER
+                )
+            except Exception:
+                logger.exception("queue check failed; running the side feeds")
+                await _rollback_quietly(repository)
+        if not defer_feeds:
+            _side_feeds_ran["at"] = side_now
+            await run_side_feeds(repository, twse, tpex, taifex, side_now, international)
         if job_error is not None:
             raise job_error
         quiet = not trading_session_open(now)
@@ -335,6 +353,22 @@ async def tick(
         return outcome
 
 
+async def _requeue_orphaned_jobs() -> None:
+    """Requeue jobs a previous process left ``running`` (a redeploy killed it mid-job).
+
+    The worker is single-instance, so at startup anything still running is orphaned; waiting
+    for ``sync_stale_after_seconds`` would leave the user's page stuck for that long.
+    """
+    try:
+        async with session_factory() as session:
+            recovered = await PostgresQuantRepository(session).requeue_stale_sync_jobs(
+                older_than_seconds=0
+            )
+        logger.info("requeued %s orphaned running sync jobs at startup", recovered)
+    except Exception:
+        logger.exception("could not requeue orphaned sync jobs at startup")
+
+
 async def run_forever() -> None:
     """Drain the sync queue through one shared, throttled provider pair.
 
@@ -349,6 +383,7 @@ async def run_forever() -> None:
     international_client = InternationalClient(
         request_interval_seconds=settings.international_request_interval_seconds
     )
+    await _requeue_orphaned_jobs()
     async with (
         TwseProvider() as twse,
         TpexProvider() as tpex,

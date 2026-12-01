@@ -110,6 +110,29 @@ async def test_stale_running_jobs_are_requeued(sessions) -> None:
         assert await repo.requeue_stale_sync_jobs(older_than_seconds=0) >= 1
 
 
+async def test_institutions_jobs_are_claimed_last_and_orphans_requeue_at_once(sessions) -> None:
+    async with sessions() as session:
+        repo = PostgresQuantRepository(session)
+        # Drain whatever other tests left queued so the claim order is ours alone.
+        while (left := await repo.claim_next_sync_job()) is not None:
+            await repo.complete_sync_job(left.id)
+        symbol = _symbol()
+        flows, _ = await repo.enqueue_sync_job(SyncJobKind.INSTITUTIONS, symbol)
+        bars, _ = await repo.enqueue_sync_job(SyncJobKind.SYMBOL, symbol)
+        assert await repo.has_queued_sync_jobs()
+        first = await repo.claim_next_sync_job()
+        assert first is not None and first.id == bars.id
+        # `bars` is now running, as after a killed process: a startup requeue frees it.
+        assert await repo.requeue_stale_sync_jobs(older_than_seconds=0) == 1
+        again = await repo.claim_next_sync_job()
+        assert again is not None and again.id == bars.id
+        await repo.complete_sync_job(bars.id)
+        last = await repo.claim_next_sync_job()
+        assert last is not None and last.id == flows.id
+        await repo.complete_sync_job(flows.id)
+        assert not await repo.has_queued_sync_jobs()
+
+
 async def test_coverage_upsert_and_lookup(sessions) -> None:
     symbol = _symbol()
     entry = FetchCoverage(

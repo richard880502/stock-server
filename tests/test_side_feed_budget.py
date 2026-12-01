@@ -226,3 +226,33 @@ async def test_international_feed_has_its_own_budget_and_its_master_flag(
     monkeypatch.setattr(sync, "get_settings", lambda: switched_off)
     await asyncio.wait_for(sync.tick(object(), object(), object(), object()), timeout=20)  # type: ignore[arg-type]
     assert "start international" not in log
+
+
+async def test_side_feeds_wait_while_jobs_are_queued_but_never_starve(
+    tick_env, monkeypatch
+) -> None:
+    from quant_signal.domain.models import SyncJobKind
+
+    log = tick_env
+    queue_repo = MemoryQuantRepository()
+    await queue_repo.enqueue_sync_job(SyncJobKind.SYMBOL, "2330.TW")
+
+    async def queued(self) -> bool:
+        return await queue_repo.has_queued_sync_jobs()
+
+    monkeypatch.setattr(_Repo, "has_queued_sync_jobs", queued)
+    monkeypatch.setattr(sync, "_side_feeds_ran", {"at": datetime.now(UTC)})
+
+    await asyncio.wait_for(sync.tick(object(), object(), object()), timeout=20)  # type: ignore[arg-type]
+    assert "process" in log
+    assert not any(entry.startswith("start ") and "industries" not in entry for entry in log)
+
+    # the feeds ran too long ago: they go now even though a job is still queued
+    log.clear()
+    monkeypatch.setattr(
+        sync,
+        "_side_feeds_ran",
+        {"at": datetime.now(UTC) - sync.SIDE_FEEDS_MAX_DEFER - timedelta(seconds=1)},
+    )
+    await asyncio.wait_for(sync.tick(object(), object(), object()), timeout=20)  # type: ignore[arg-type]
+    assert "start refresh_short_data" in log

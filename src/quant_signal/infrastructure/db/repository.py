@@ -1021,7 +1021,12 @@ class PostgresQuantRepository(
         statement = (
             select(SyncJobRow)
             .where(SyncJobRow.status == JobStatus.QUEUED.value)
-            .order_by(SyncJobRow.created_at)
+            # Institutions flows are a nice-to-have (a whole-market crawl); they only run
+            # when nothing else is queued, so a page waiting on bars is never behind them.
+            .order_by(
+                case((SyncJobRow.kind == SyncJobKind.INSTITUTIONS.value, 1), else_=0),
+                SyncJobRow.created_at,
+            )
             .with_for_update(skip_locked=True)
             .limit(1)
         )
@@ -1034,6 +1039,12 @@ class PostgresQuantRepository(
         await self.session.commit()
         await self.session.refresh(row)
         return self._sync_job_from_row(row)
+
+    async def has_queued_sync_jobs(self) -> bool:
+        statement = (
+            select(SyncJobRow.id).where(SyncJobRow.status == JobStatus.QUEUED.value).limit(1)
+        )
+        return (await self.session.execute(statement)).first() is not None
 
     async def complete_sync_job(self, job_id: UUID) -> None:
         row = await self.session.get(SyncJobRow, job_id)
