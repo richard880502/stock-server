@@ -424,30 +424,43 @@ class PostgresQuantRepository(
         self,
         flows: list[InstitutionalFlow],
     ) -> int:
+        """Store flows for any number of symbols (a whole-market day is ~1000 rows).
+
+        Statements are batched. A row without a foreign holding ratio never erases one
+        already stored: the ratio comes from a separate report that not every writer fetches.
+        """
         if not flows:
             return 0
-        symbol = flows[0].symbol.upper()
-        if any(item.symbol.upper() != symbol for item in flows):
-            raise ValueError("one institutional upsert may contain only one symbol")
-        instrument_id = await self._ensure_instrument(symbol)
-        inserted = 0
+        latest: dict[tuple[str, date, str, int], InstitutionalFlow] = {}
         for item in flows:
-            values = item.model_dump(mode="python", exclude={"symbol"})
-            payload_hash = self._payload_hash(item.model_dump(mode="json"))
-            statement = (
-                insert(InstitutionalFlowRow)
-                .values(
-                    instrument_id=instrument_id,
-                    **values,
-                    payload_hash=payload_hash,
-                )
-                .on_conflict_do_update(
-                    constraint="uq_institutional_flow_version",
-                    set_={
-                        **values,
-                        "payload_hash": payload_hash,
+            latest[(item.symbol.upper(), item.trading_date, item.source, item.revision)] = item
+        instrument_ids = await self._ensure_instruments(sorted({key[0] for key in latest}))
+        rows = [
+            {
+                "instrument_id": instrument_ids[item.symbol.upper()],
+                **item.model_dump(mode="python", exclude={"symbol"}),
+                "payload_hash": self._payload_hash(item.model_dump(mode="json")),
+            }
+            for item in latest.values()
+        ]
+        inserted = 0
+        for offset in range(0, len(rows), 500):
+            statement = insert(InstitutionalFlowRow).values(rows[offset : offset + 500])
+            excluded = statement.excluded
+            keys = {"instrument_id", "trading_date", "source", "revision"}
+            statement = statement.on_conflict_do_update(
+                constraint="uq_institutional_flow_version",
+                set_={
+                    **{
+                        column: getattr(excluded, column)
+                        for column in rows[0]
+                        if column not in keys
                     },
-                )
+                    "foreign_holding_ratio": func.coalesce(
+                        excluded.foreign_holding_ratio,
+                        InstitutionalFlowRow.foreign_holding_ratio,
+                    ),
+                },
             )
             result = await self.session.execute(statement)
             inserted += result.rowcount or 0
@@ -1786,6 +1799,24 @@ class PostgresQuantRepository(
             .returning(InstrumentRow.id)
         )
         return (await self.session.execute(statement)).scalar_one()
+
+    async def _ensure_instruments(self, symbols: list[str]) -> dict[str, UUID]:
+        """Instrument ids for many symbols in one statement per 500 (sorted: no lock cycles)."""
+        ids: dict[str, UUID] = {}
+        for offset in range(0, len(symbols), 500):
+            statement = insert(InstrumentRow).values(
+                [
+                    {"symbol": item, "name": None, "market": None}
+                    for item in symbols[offset : offset + 500]
+                ]
+            )
+            statement = statement.on_conflict_do_update(
+                index_elements=[InstrumentRow.symbol],
+                set_={"symbol": statement.excluded.symbol},
+            ).returning(InstrumentRow.symbol, InstrumentRow.id)
+            for symbol, instrument_id in (await self.session.execute(statement)).all():
+                ids[symbol] = instrument_id
+        return ids
 
     @staticmethod
     def _payload_hash(payload: dict) -> str:

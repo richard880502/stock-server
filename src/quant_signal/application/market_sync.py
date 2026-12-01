@@ -20,7 +20,7 @@ from quant_signal.application.publication_time import (
     stamp_available_at,
 )
 from quant_signal.domain.etf import EtfDay
-from quant_signal.domain.models import FetchCoverage, MarketStockDay
+from quant_signal.domain.models import FetchCoverage, InstitutionalFlow, MarketStockDay
 from quant_signal.quant.paper_calendar import in_session, is_trading_day
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,8 @@ class MarketSnapshotRepository(Protocol):
 
     async def upsert_etf_days(self, rows: list[EtfDay]) -> int: ...
 
+    async def upsert_institutional_flows(self, flows: list[InstitutionalFlow]) -> int: ...
+
     async def list_fetch_coverage(
         self, source: str, dataset: str, symbol: str, periods: list[str]
     ) -> dict[str, FetchCoverage]: ...
@@ -57,7 +59,10 @@ class EtfSnapshotProvider(Protocol):
     """What a provider adds to ``MarketSnapshotProvider`` to supply ETF rows."""
 
     async def fetch_market_day_rows(
-        self, trading_date: date
+        self,
+        trading_date: date,
+        *,
+        flow_sink: Callable[[list[InstitutionalFlow]], Awaitable[object]] | None = None,
     ) -> tuple[list[MarketStockDay], list[EtfDay]]: ...
 
     async def fetch_market_etf_day(self, trading_date: date) -> list[EtfDay]: ...
@@ -122,7 +127,10 @@ class MarketSnapshotSyncService:
         for index, day in enumerate(sorted(pending, reverse=True), start=1):
             etfs: list[EtfDay] | None = None
             if self._etf_provider is not None:
-                rows, etfs = await self._etf_provider.fetch_market_day_rows(day)
+                # The same T86 / dailyTrade download also yields every stock's gross flows.
+                rows, etfs = await self._etf_provider.fetch_market_day_rows(
+                    day, flow_sink=self.repository.upsert_institutional_flows
+                )
             else:
                 rows = await self.provider.fetch_market_stock_day(day)
             stored += await self.repository.upsert_market_stock_days(rows)

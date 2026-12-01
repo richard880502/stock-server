@@ -203,16 +203,21 @@ class MemoryQuantRepository(
     ) -> int:
         for item in flows:
             existing = self.institutional_flows.setdefault(item.symbol.upper(), [])
-            existing = [
-                row
-                for row in existing
-                if not (
-                    row.trading_date == item.trading_date
-                    and row.source == item.source
-                    and row.revision == item.revision
-                )
-            ]
-            self.institutional_flows[item.symbol.upper()] = [*existing, item]
+            kept: list[InstitutionalFlow] = []
+            for row in existing:
+                if (row.trading_date, row.source, row.revision) == (
+                    item.trading_date,
+                    item.source,
+                    item.revision,
+                ):
+                    # A row without a holding ratio never erases a stored one.
+                    if item.foreign_holding_ratio is None and row.foreign_holding_ratio is not None:
+                        item = item.model_copy(
+                            update={"foreign_holding_ratio": row.foreign_holding_ratio}
+                        )
+                else:
+                    kept.append(row)
+            self.institutional_flows[item.symbol.upper()] = [*kept, item]
         return len(flows)
 
     async def list_institutional_flows(

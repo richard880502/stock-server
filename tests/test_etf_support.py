@@ -214,7 +214,7 @@ class EtfProvider:
     async def fetch_market_stock_day(self, day: date):
         return self._stocks(day)
 
-    async def fetch_market_day_rows(self, day: date):
+    async def fetch_market_day_rows(self, day: date, *, flow_sink=None):
         self.full.append(day)
         return self._stocks(day), await self._etfs(day)
 

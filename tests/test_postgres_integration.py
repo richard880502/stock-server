@@ -28,7 +28,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from quant_signal.application.data_sync import TwseDataSyncService
 from quant_signal.application.market_rankings import MarketRankingService
 from quant_signal.application.sync_jobs import enqueue_daily_refresh, process_next_job
-from quant_signal.domain.models import FetchCoverage, JobStatus, MarketStockDay, SyncJobKind
+from quant_signal.domain.models import (
+    FetchCoverage,
+    InstitutionalFlow,
+    JobStatus,
+    MarketStockDay,
+    SyncJobKind,
+)
 from quant_signal.infrastructure.db import PostgresQuantRepository
 
 DATABASE_URL = os.environ.get("QUANT_TEST_DATABASE_URL")
@@ -108,6 +114,48 @@ async def test_stale_running_jobs_are_requeued(sessions) -> None:
         assert claimed is not None
         assert await repo.requeue_stale_sync_jobs(older_than_seconds=3600) == 0
         assert await repo.requeue_stale_sync_jobs(older_than_seconds=0) >= 1
+
+
+def _inst_flow(symbol: str, day: date, ratio: float | None, net: int = 1) -> InstitutionalFlow:
+    return InstitutionalFlow(
+        symbol=symbol,
+        trading_date=day,
+        foreign_buy=net + 1,
+        foreign_sell=1,
+        foreign_net=net,
+        investment_trust_buy=0,
+        investment_trust_sell=0,
+        investment_trust_net=0,
+        dealer_buy=0,
+        dealer_sell=0,
+        dealer_net=0,
+        total_net=net,
+        foreign_holding_ratio=ratio,
+        available_at=datetime.combine(day, time(7, 30), tzinfo=UTC),
+        source="twse_official",
+    )
+
+
+async def test_institutional_upsert_takes_a_whole_market_day_and_keeps_ratios(sessions) -> None:
+    day = date(2099, 4, 1)
+    symbols = [_symbol() for _ in range(1200)]
+    ratio_symbol = symbols[0]
+    async with sessions() as session:
+        repo = PostgresQuantRepository(session)
+        await repo.upsert_institutional_flows([_inst_flow(ratio_symbol, day, 71.5)])
+        # ~1000 rows of several symbols in one call; a repeated key in the batch is not an error.
+        batch = [_inst_flow(item, day, None, net=index) for index, item in enumerate(symbols)]
+        batch.append(_inst_flow(symbols[1], day, None, net=999))
+        assert await repo.upsert_institutional_flows(batch) == 1200
+        # Again, with a ratio for another symbol: nothing is duplicated.
+        await repo.upsert_institutional_flows([_inst_flow(symbols[1], day, 38.2, net=999)])
+
+        first = await repo.list_institutional_flows(ratio_symbol)
+        second = await repo.list_institutional_flows(symbols[1])
+        last = await repo.list_institutional_flows(symbols[-1])
+    assert [(row.foreign_net, row.foreign_holding_ratio) for row in first] == [(0, 71.5)]
+    assert [(row.foreign_net, row.foreign_holding_ratio) for row in second] == [(999, 38.2)]
+    assert [row.foreign_net for row in last] == [1199]
 
 
 async def test_coverage_upsert_and_lookup(sessions) -> None:
