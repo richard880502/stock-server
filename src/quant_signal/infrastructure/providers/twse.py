@@ -11,7 +11,7 @@ import httpx
 
 from quant_signal.domain.etf import EtfDay
 from quant_signal.domain.models import Bar, CorporateAction, InstitutionalFlow, MarketStockDay
-from quant_signal.infrastructure.providers.cache import ReportCache, is_settled
+from quant_signal.infrastructure.providers.cache import TAIPEI, ReportCache, is_settled
 from quant_signal.infrastructure.providers.etf_quotes import parse_twse_etfs
 from quant_signal.infrastructure.providers.market_snapshot import (
     StockCredit,
@@ -55,6 +55,26 @@ def _roc_date(value: str) -> date:
     if len(parts) != 3:
         raise ValueError(f"invalid ROC date: {value!r}")
     return date(int(parts[0]) + 1911, int(parts[1]), int(parts[2]))
+
+
+def corporate_action_windows(
+    start: date,
+    end: date,
+    today: date,
+) -> list[tuple[date, date, bool]]:
+    """Calendar-year request windows ``(start, end, immutable)`` covering the range.
+
+    Years that ended before ``today`` are requested as full calendar years so the
+    payload is identical for every stock and can be cached; the current (or a
+    future) year is clipped to ``end`` and never cached.
+    """
+    windows: list[tuple[date, date, bool]] = []
+    for year in range(start.year, end.year + 1):
+        if year < today.year:
+            windows.append((date(year, 1, 1), date(year, 12, 31), True))
+        else:
+            windows.append((date(year, 1, 1), min(date(year, 12, 31), end), False))
+    return windows
 
 
 def _available_at(trading_date: date) -> datetime:
@@ -126,6 +146,7 @@ class TwseProvider:
         *,
         client: httpx.AsyncClient | None = None,
         request_interval_seconds: float = 0.35,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._owned_client = client is None
         self.client = client or httpx.AsyncClient(
@@ -140,6 +161,9 @@ class TwseProvider:
         self.request_interval_seconds = request_interval_seconds
         self.instrument_names: dict[str, str] = {}
         self._report_cache = ReportCache()
+        self._clock = clock or (lambda: datetime.now(UTC))
+        # (window start, window end) -> raw TWT49U payload of a finished year.
+        self._corporate_action_payloads: dict[tuple[date, date], dict[str, Any]] = {}
 
     async def __aenter__(self) -> TwseProvider:
         return self
@@ -237,19 +261,27 @@ class TwseProvider:
         end: date,
     ) -> list[CorporateAction]:
         code = symbol.strip().upper().removesuffix(".TW")
-        payload = await self._get_json(
-            "/exchangeReport/TWT49U",
-            {
-                "response": "json",
-                "startDate": start.strftime("%Y%m%d"),
-                "endDate": end.strftime("%Y%m%d"),
-            },
-        )
-        actions = (
-            self.parse_corporate_actions(payload, f"{code}.TW")
-            if payload.get("stat") == "OK"
-            else []
-        )
+        today = self._clock().astimezone(TAIPEI).date()
+        actions: list[CorporateAction] = []
+        # TWT49U is whole-market; one 20+ year request times out, so go year by year.
+        for window_start, window_end, immutable in corporate_action_windows(
+            start, end, today
+        ):
+            key = (window_start, window_end)
+            payload = self._corporate_action_payloads.get(key) if immutable else None
+            if payload is None:
+                payload = await self._get_json(
+                    "/exchangeReport/TWT49U",
+                    {
+                        "response": "json",
+                        "startDate": window_start.strftime("%Y%m%d"),
+                        "endDate": window_end.strftime("%Y%m%d"),
+                    },
+                )
+                if immutable:
+                    self._corporate_action_payloads[key] = payload
+            if payload.get("stat") == "OK":
+                actions.extend(self.parse_corporate_actions(payload, f"{code}.TW"))
         return [action for action in actions if start <= action.ex_date <= end]
 
     async def fetch_market_day(self, trading_date: date) -> TwseDailyMarket | None:

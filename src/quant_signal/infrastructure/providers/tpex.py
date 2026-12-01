@@ -28,6 +28,7 @@ from quant_signal.infrastructure.providers.twse import (
     _month_starts,
     _number,
     _roc_date,
+    corporate_action_windows,
 )
 
 TPEX_BASE_URL = "https://www.tpex.org.tw"
@@ -67,6 +68,8 @@ class TpexProvider:
         self.request_interval_seconds = request_interval_seconds
         self.instrument_names: dict[str, str] = {}
         self._clock = clock or (lambda: datetime.now(UTC))
+        # (window start, window end) -> raw exDailyQ payload of a finished year.
+        self._corporate_action_payloads: dict[tuple[date, date], dict[str, Any]] = {}
         # Month start -> {trading date: index close}, and when that month was fetched.
         self._index_month_cache: dict[date, dict[date, float]] = {}
         self._index_month_fetched: dict[date, datetime] = {}
@@ -161,15 +164,25 @@ class TpexProvider:
         end: date,
     ) -> list[CorporateAction]:
         code = symbol.strip().upper().removesuffix(".TWO")
-        payload = await self._get_json(
-            "/www/zh-tw/bulletin/exDailyQ",
-            {
-                "startDate": start.strftime("%Y/%m/%d"),
-                "endDate": end.strftime("%Y/%m/%d"),
-                "response": "json",
-            },
-        )
-        actions = self.parse_corporate_actions(payload, f"{code}.TWO")
+        today = self._clock().astimezone(TAIPEI).date()
+        actions: list[CorporateAction] = []
+        for window_start, window_end, immutable in corporate_action_windows(
+            start, end, today
+        ):
+            key = (window_start, window_end)
+            payload = self._corporate_action_payloads.get(key) if immutable else None
+            if payload is None:
+                payload = await self._get_json(
+                    "/www/zh-tw/bulletin/exDailyQ",
+                    {
+                        "startDate": window_start.strftime("%Y/%m/%d"),
+                        "endDate": window_end.strftime("%Y/%m/%d"),
+                        "response": "json",
+                    },
+                )
+                if immutable:
+                    self._corporate_action_payloads[key] = payload
+            actions.extend(self.parse_corporate_actions(payload, f"{code}.TWO"))
         return [action for action in actions if start <= action.ex_date <= end]
 
     async def _daily_quotes_payload(self, trading_date: date) -> dict[str, Any]:
