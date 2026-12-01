@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
+from uuid import UUID
 
 from quant_signal.application.derivatives_data import refresh_derivatives_data
 from quant_signal.application.fundamentals_data import (
@@ -52,6 +53,11 @@ SCREENER_GAPS_PER_UPKEEP = 2
 # so a first ETF fill (``ETF_BACKFILL_DAYS`` per run) takes consecutive jobs, not 30 min each.
 MARKET_REPAIR_EVERY = timedelta(minutes=30)
 _market_repair_attempt: dict[str, datetime] = {"at": datetime.min.replace(tzinfo=UTC)}
+# While jobs are queued the side feeds are skipped so a user waiting on bars is not held up
+# by up to a whole feed round (each feed may take its full budget). They still run at least
+# this often, so a long backlog (e.g. a market backfill) cannot starve them.
+SIDE_FEEDS_MAX_DEFER = timedelta(seconds=120)
+_side_feeds_ran: dict[str, datetime] = {"at": datetime.min.replace(tzinfo=UTC)}
 
 
 async def _refresh_screener(
@@ -300,11 +306,25 @@ async def tick(
                 tpex,
                 max_attempts=settings.sync_max_attempts,
                 after_market_sync=_after_market_sync,
+                release_job=_release_job,
             )
         except Exception as exc:  # the side feeds still run; the failure is re-raised below
             job_error = exc
             await _rollback_quietly(repository)
-        await run_side_feeds(repository, twse, tpex, taifex, datetime.now(UTC), international)
+        side_now = datetime.now(UTC)
+        defer_feeds = False
+        if job_error is None and outcome is not None:
+            try:
+                defer_feeds = (
+                    await repository.has_queued_sync_jobs()
+                    and side_now - _side_feeds_ran["at"] < SIDE_FEEDS_MAX_DEFER
+                )
+            except Exception:
+                logger.exception("queue check failed; running the side feeds")
+                await _rollback_quietly(repository)
+        if not defer_feeds:
+            _side_feeds_ran["at"] = side_now
+            await run_side_feeds(repository, twse, tpex, taifex, side_now, international)
         if job_error is not None:
             raise job_error
         quiet = not trading_session_open(now)
@@ -333,6 +353,16 @@ async def tick(
                 fill_gaps=SCREENER_GAPS_PER_UPKEEP if quiet else 0,
             )
         return outcome
+
+
+async def _release_job(job_id: UUID) -> None:
+    """Put a job cancelled mid-run (SIGTERM) back to queued, from a fresh session.
+
+    A rolling deploy overlaps the old and new container, so jobs are not requeued at
+    startup (the old one may still be running them); the one being run is released here.
+    """
+    async with session_factory() as session:
+        await PostgresQuantRepository(session).release_sync_job(job_id)
 
 
 async def run_forever() -> None:

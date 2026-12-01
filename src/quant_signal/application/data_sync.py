@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict, deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Protocol
+from typing import Protocol, cast
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
@@ -70,6 +70,11 @@ def _months_between(start: date, end: date) -> list[date]:
         months.append(current)
         current = _month_end(current) + timedelta(days=1)
     return months
+
+
+# A stored institutional row is trusted without refetching once its day is this far past: the
+# exchanges publish and may revise the report after the close, so recent rows are asked again.
+STORED_FLOW_SETTLE = timedelta(days=2)
 
 
 def _fetched_after(entry: FetchCoverage | None, closed_on: date) -> bool:
@@ -155,6 +160,20 @@ class WritableMarketRepository(Protocol):
         flows: list[InstitutionalFlow],
     ) -> int: ...
 
+    async def list_institutional_flows(
+        self,
+        symbol: str,
+        *,
+        end: date | None = None,
+        start: date | None = None,
+    ) -> list[InstitutionalFlow]: ...
+
+
+class HoldingRatioProvider(Protocol):
+    """TWSE only: one stock's foreign holding ratio for a day (from MI_QFIIS)."""
+
+    async def fetch_foreign_holding_ratio(self, code: str, trading_date: date) -> float | None: ...
+
 
 class OfficialMarketProvider(Protocol):
     instrument_names: dict[str, str]
@@ -199,6 +218,8 @@ class OfficialMarketProvider(Protocol):
         start: date,
         end: date,
         concurrency: int = 4,
+        market_sink: Callable[[list[InstitutionalFlow]], Awaitable[object]] | None = None,
+        skip_ratio_days: frozenset[date] = frozenset(),
     ) -> list[InstitutionalFlow]: ...
 
 
@@ -225,6 +246,8 @@ class DataSyncReport(BaseModel):
 
 class TwseDataSyncService:
     provider_source = TWSE_SOURCE
+    # Newest sessions that need the foreign holding ratio (TWSE MI_QFIIS); TPEx has none.
+    holding_ratio_sessions = 7
     market_code = "TW"
     index_symbol = "^TWII"
     index_name = "臺灣加權股價指數"
@@ -394,6 +417,32 @@ class TwseDataSyncService:
         )
         return adjusted, actions
 
+    async def _fill_recent_holding_ratios(self, symbol: str, *, start: date, end: date) -> int:
+        """Fetch the foreign holding ratio of the newest sessions still without one.
+
+        The five-day ownership change needs them, but rows reused from a whole-market report
+        (the daily ingest, or a job outside the newest sessions) carry none. One small request
+        per missing day for this stock only, as before rows were reused; T86 is not fetched.
+        """
+        if not self.holding_ratio_sessions:
+            return 0
+        by_day: dict[date, InstitutionalFlow] = {}
+        for row in await self.repository.list_institutional_flows(symbol, start=start, end=end):
+            if row.source == self.provider_source:
+                by_day[row.trading_date] = row  # listed by date, then revision: keep the newest
+        recent = [by_day[day] for day in sorted(by_day)[-self.holding_ratio_sessions :]]
+        code = symbol.removesuffix(".TW")
+        filled: list[InstitutionalFlow] = []
+        for row in recent:
+            if row.foreign_holding_ratio is not None:
+                continue
+            ratio = await cast(HoldingRatioProvider, self.provider).fetch_foreign_holding_ratio(
+                code, row.trading_date
+            )
+            if ratio is not None:
+                filled.append(row.model_copy(update={"foreign_holding_ratio": ratio}))
+        return await self.repository.upsert_institutional_flows(filled) if filled else 0
+
     async def sync_institutional_flows(
         self,
         symbol: str,
@@ -414,15 +463,30 @@ class TwseDataSyncService:
             normalized,
             [day.isoformat() for day in weekdays],
         )
+        # The reports are whole-market: an earlier job (any stock) or the daily market
+        # ingest may already have stored this stock's row, so those days need no download.
+        stored = await self.repository.list_institutional_flows(normalized, start=start, end=end)
+        stored = [item for item in stored if item.source == self.provider_source]
+        final_before = self._clock().astimezone(TAIPEI).date() - STORED_FLOW_SETTLE
+        stored_days = {item.trading_date for item in stored if item.trading_date <= final_before}
+        ratio_days = frozenset(
+            item.trading_date for item in stored if item.foreign_holding_ratio is not None
+        )
         pending = [
-            day for day in weekdays if not _fetched_after(coverage.get(day.isoformat()), day)
+            day
+            for day in weekdays
+            if day not in stored_days and not _fetched_after(coverage.get(day.isoformat()), day)
         ]
         received = inserted = 0
         for run in _consecutive_runs(
             pending, step=lambda day: day + timedelta(days=3 if day.weekday() == 4 else 1)
         ):
             flows = await self.provider.fetch_institutional_flows(
-                normalized, start=run[0], end=run[-1]
+                normalized,
+                start=run[0],
+                end=run[-1],
+                market_sink=self.repository.upsert_institutional_flows,
+                skip_ratio_days=ratio_days,
             )
             inserted += await self.repository.upsert_institutional_flows(flows)
             received += len(flows)
@@ -441,6 +505,7 @@ class TwseDataSyncService:
                     for day in run
                 ]
             )
+        inserted += await self._fill_recent_holding_ratios(normalized, start=start, end=end)
         return DataSyncReport(
             provider=self.provider_source,
             started_at=started_at,
@@ -629,6 +694,7 @@ class TwseDataSyncService:
 
 class TpexDataSyncService(TwseDataSyncService):
     provider_source = TPEX_SOURCE
+    holding_ratio_sessions = 0
     market_code = "TWO"
     index_symbol = "^TWOII"
     index_name = "櫃買指數"

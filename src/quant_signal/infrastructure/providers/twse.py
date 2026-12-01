@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from typing import Any
@@ -71,6 +72,13 @@ def _month_starts(start: date, end: date) -> list[date]:
         else:
             current = date(current.year, current.month + 1, 1)
     return months
+
+
+FlowSink = Callable[[list[InstitutionalFlow]], Awaitable[object]]
+"""Receives a whole-market day of institutional flows (every stock) as soon as it is parsed."""
+
+# Sessions (newest first) whose foreign holding ratio is fetched: the five-day ownership change.
+HOLDING_RATIO_SESSIONS = 7
 
 
 def _is_common_stock(code: str) -> bool:
@@ -296,16 +304,9 @@ class TwseProvider:
         code: str,
         trading_date: date,
     ) -> float | None:
-        payload = await self._get_daily_report(
-            "/rwd/zh/fund/MI_QFIIS",
-            {
-                "date": trading_date.strftime("%Y%m%d"),
-                "selectType": "ALLBUT0999",
-                "response": "json",
-            },
-            trading_date,
+        return self.parse_foreign_holding_ratio(
+            await self._foreign_holding_payload(trading_date), code
         )
-        return self.parse_foreign_holding_ratio(payload, code)
 
     async def fetch_institutional_flows(
         self,
@@ -314,32 +315,76 @@ class TwseProvider:
         start: date,
         end: date,
         concurrency: int = 4,
+        market_sink: FlowSink | None = None,
+        skip_ratio_days: frozenset[date] = frozenset(),
     ) -> list[InstitutionalFlow]:
-        semaphore = asyncio.Semaphore(concurrency)
-        dates: list[date] = []
-        current = start
-        while current <= end:
-            if current.weekday() < 5:
-                dates.append(current)
-            current = date.fromordinal(current.toordinal() + 1)
+        """``symbol``'s flows over ``start``..``end``, oldest first.
 
-        async def fetch_one(item: date) -> InstitutionalFlow | None:
-            async with semaphore:
-                return await self.fetch_institutional_flow(
-                    symbol,
-                    item,
-                    include_holding_ratio=False,
-                )
-
-        result = await asyncio.gather(*(fetch_one(item) for item in dates))
-        flows = [item for item in result if item is not None]
-        # The ownership report is much larger than T86. Fetch only the latest
-        # sessions needed for the five-day ownership-change factor.
+        T86 and MI_QFIIS cover the whole market, so every stock's rows parsed from a download
+        go to ``market_sink`` and are not asked for again by the next stock. The ownership
+        report is much larger than T86: only the newest ``HOLDING_RATIO_SESSIONS`` sessions
+        fetch it, and not the days in ``skip_ratio_days`` (ratios already stored).
+        """
         code = symbol.strip().upper().removesuffix(".TW")
-        for index, item in enumerate(flows[-7:], start=max(len(flows) - 7, 0)):
-            ratio = await self.fetch_foreign_holding_ratio(code, item.trading_date)
-            flows[index] = item.model_copy(update={"foreign_holding_ratio": ratio})
-        return flows
+        days: list[date] = []
+        current = end
+        while current >= start:
+            if current.weekday() < 5:
+                days.append(current)
+            current = date.fromordinal(current.toordinal() - 1)
+
+        own: list[InstitutionalFlow] = []
+        sessions = 0
+        for offset in range(0, len(days), max(concurrency, 1)):
+            batch = days[offset : offset + max(concurrency, 1)]
+            payloads = await asyncio.gather(
+                *(
+                    self._get_daily_report(
+                        "/rwd/zh/fund/T86",
+                        {
+                            "date": day.strftime("%Y%m%d"),
+                            "selectType": "ALLBUT0999",
+                            "response": "json",
+                        },
+                        day,
+                    )
+                    for day in batch
+                )
+            )
+            for day, payload in zip(batch, payloads, strict=True):
+                market = self.parse_market_institutional_flows(payload, day)
+                mine = self.parse_stock_institutional_flow(payload, f"{code}.TW", trading_date=day)
+                if not market and mine is None:
+                    continue
+                sessions += 1
+                if sessions <= HOLDING_RATIO_SESSIONS and day not in skip_ratio_days:
+                    ratios = self.parse_all_foreign_holding_ratios(
+                        await self._foreign_holding_payload(day)
+                    )
+                    market = [
+                        item.model_copy(update={"foreign_holding_ratio": ratios[item.symbol[:-3]]})
+                        if item.symbol[:-3] in ratios
+                        else item
+                        for item in market
+                    ]
+                    if mine is not None:
+                        mine = mine.model_copy(update={"foreign_holding_ratio": ratios.get(code)})
+                if market_sink is not None and market:
+                    await market_sink(market)
+                if mine is not None:
+                    own.append(mine)
+        return sorted(own, key=lambda item: item.trading_date)
+
+    async def _foreign_holding_payload(self, trading_date: date) -> dict[str, Any]:
+        return await self._get_daily_report(
+            "/rwd/zh/fund/MI_QFIIS",
+            {
+                "date": trading_date.strftime("%Y%m%d"),
+                "selectType": "ALLBUT0999",
+                "response": "json",
+            },
+            trading_date,
+        )
 
     async def enrich_market_day(self, parsed: TwseDailyMarket) -> TwseDailyMarket:
         requested = parsed.trading_date.strftime("%Y%m%d")
@@ -390,9 +435,13 @@ class TwseProvider:
         return (await self.fetch_market_day_rows(trading_date))[0]
 
     async def fetch_market_day_rows(
-        self, trading_date: date
+        self, trading_date: date, *, flow_sink: FlowSink | None = None
     ) -> tuple[list[MarketStockDay], list[EtfDay]]:
-        """The day's stock rows and ETF rows from one MI_INDEX download."""
+        """The day's stock rows and ETF rows from one MI_INDEX download.
+
+        The T86 report fetched alongside also yields each stock's gross institutional
+        flows; they go to ``flow_sink`` so a per-stock job never downloads the day again.
+        """
         payload = await self._mi_index_payload(trading_date)
         etfs = self.parse_etf_day(payload, trading_date)
         market = self.parse_daily_market(payload) if payload.get("stat") == "OK" else None
@@ -407,6 +456,9 @@ class TwseProvider:
             "/rwd/zh/marginTrading/MI_MARGN",
             {"date": requested, "selectType": "ALL", "response": "json"},
         )
+        if flow_sink is not None:
+            if all_flows := self.parse_market_institutional_flows(flow_payload, trading_date):
+                await flow_sink(all_flows)
         stocks = build_market_stock_days(
             market.quotes,
             market="TW",
@@ -639,6 +691,31 @@ class TwseProvider:
         return foreign, trust, dealer
 
     @staticmethod
+    def _flow_from_row(
+        row: list[Any],
+        code: str,
+        trading_date: date,
+        foreign_holding_ratio: float | None = None,
+    ) -> InstitutionalFlow:
+        return InstitutionalFlow(
+            symbol=f"{code}.TW",
+            trading_date=trading_date,
+            foreign_buy=_integer(row[2]),
+            foreign_sell=_integer(row[3]),
+            foreign_net=_integer(row[4]),
+            investment_trust_buy=_integer(row[8]),
+            investment_trust_sell=_integer(row[9]),
+            investment_trust_net=_integer(row[10]),
+            dealer_buy=_integer(row[12]) + _integer(row[15]),
+            dealer_sell=_integer(row[13]) + _integer(row[16]),
+            dealer_net=_integer(row[11]),
+            total_net=_integer(row[18]),
+            foreign_holding_ratio=foreign_holding_ratio,
+            available_at=_available_at(trading_date),
+            source=TWSE_SOURCE,
+        )
+
+    @staticmethod
     def parse_stock_institutional_flow(
         payload: dict[str, Any],
         symbol: str,
@@ -651,28 +728,35 @@ class TwseProvider:
             try:
                 if str(row[0]).strip() != code:
                     continue
-                dealer_buy = _integer(row[12]) + _integer(row[15])
-                dealer_sell = _integer(row[13]) + _integer(row[16])
-                return InstitutionalFlow(
-                    symbol=f"{code}.TW",
-                    trading_date=trading_date,
-                    foreign_buy=_integer(row[2]),
-                    foreign_sell=_integer(row[3]),
-                    foreign_net=_integer(row[4]),
-                    investment_trust_buy=_integer(row[8]),
-                    investment_trust_sell=_integer(row[9]),
-                    investment_trust_net=_integer(row[10]),
-                    dealer_buy=dealer_buy,
-                    dealer_sell=dealer_sell,
-                    dealer_net=_integer(row[11]),
-                    total_net=_integer(row[18]),
-                    foreign_holding_ratio=foreign_holding_ratio,
-                    available_at=_available_at(trading_date),
-                    source=TWSE_SOURCE,
-                )
+                return TwseProvider._flow_from_row(row, code, trading_date, foreign_holding_ratio)
             except (IndexError, TypeError, ValueError):
                 return None
         return None
+
+    @staticmethod
+    def parse_market_institutional_flows(
+        payload: dict[str, Any], trading_date: date
+    ) -> list[InstitutionalFlow]:
+        """Every four-digit stock in a T86 report (the rows ``parse_stock_...`` would build)."""
+        flows: list[InstitutionalFlow] = []
+        for row in payload.get("data", []):
+            try:
+                code = str(row[0]).strip()
+                if _is_listed_code(code):
+                    flows.append(TwseProvider._flow_from_row(row, code, trading_date))
+            except (IndexError, TypeError, ValueError):
+                continue
+        return flows
+
+    @staticmethod
+    def parse_all_foreign_holding_ratios(payload: dict[str, Any]) -> dict[str, float]:
+        ratios: dict[str, float] = {}
+        for row in payload.get("data", []):
+            try:
+                ratios[str(row[0]).strip()] = _number(row[7])
+            except (IndexError, TypeError, ValueError):
+                continue
+        return ratios
 
     @staticmethod
     def parse_foreign_holding_ratio(

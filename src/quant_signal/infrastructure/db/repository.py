@@ -155,6 +155,9 @@ class PostgresQuantRepository(
                 InstrumentRow,
                 InstitutionalFlowRow.instrument_id == InstrumentRow.id,
             )
+            # Whole-market reports store flows for every stock; list the tracked ones only
+            # (an instrument gets its market once its price history is stored).
+            .where(InstrumentRow.market.is_not(None))
             .group_by(InstrumentRow.symbol, InstitutionalFlowRow.source)
             .order_by(InstrumentRow.symbol, InstitutionalFlowRow.source)
         )
@@ -424,30 +427,43 @@ class PostgresQuantRepository(
         self,
         flows: list[InstitutionalFlow],
     ) -> int:
+        """Store flows for any number of symbols (a whole-market day is ~1000 rows).
+
+        Statements are batched. A row without a foreign holding ratio never erases one
+        already stored: the ratio comes from a separate report that not every writer fetches.
+        """
         if not flows:
             return 0
-        symbol = flows[0].symbol.upper()
-        if any(item.symbol.upper() != symbol for item in flows):
-            raise ValueError("one institutional upsert may contain only one symbol")
-        instrument_id = await self._ensure_instrument(symbol)
-        inserted = 0
+        latest: dict[tuple[str, date, str, int], InstitutionalFlow] = {}
         for item in flows:
-            values = item.model_dump(mode="python", exclude={"symbol"})
-            payload_hash = self._payload_hash(item.model_dump(mode="json"))
-            statement = (
-                insert(InstitutionalFlowRow)
-                .values(
-                    instrument_id=instrument_id,
-                    **values,
-                    payload_hash=payload_hash,
-                )
-                .on_conflict_do_update(
-                    constraint="uq_institutional_flow_version",
-                    set_={
-                        **values,
-                        "payload_hash": payload_hash,
+            latest[(item.symbol.upper(), item.trading_date, item.source, item.revision)] = item
+        instrument_ids = await self._ensure_instruments(sorted({key[0] for key in latest}))
+        rows = [
+            {
+                "instrument_id": instrument_ids[item.symbol.upper()],
+                **item.model_dump(mode="python", exclude={"symbol"}),
+                "payload_hash": self._payload_hash(item.model_dump(mode="json")),
+            }
+            for item in latest.values()
+        ]
+        inserted = 0
+        for offset in range(0, len(rows), 500):
+            statement = insert(InstitutionalFlowRow).values(rows[offset : offset + 500])
+            excluded = statement.excluded
+            keys = {"instrument_id", "trading_date", "source", "revision"}
+            statement = statement.on_conflict_do_update(
+                constraint="uq_institutional_flow_version",
+                set_={
+                    **{
+                        column: getattr(excluded, column)
+                        for column in rows[0]
+                        if column not in keys
                     },
-                )
+                    "foreign_holding_ratio": func.coalesce(
+                        excluded.foreign_holding_ratio,
+                        InstitutionalFlowRow.foreign_holding_ratio,
+                    ),
+                },
             )
             result = await self.session.execute(statement)
             inserted += result.rowcount or 0
@@ -774,7 +790,10 @@ class PostgresQuantRepository(
                 or_(
                     InstrumentRow.symbol.ilike(pattern),
                     InstrumentRow.name.ilike(pattern),
-                )
+                ),
+                # Rows created only for whole-market flows have no market or name yet; the
+                # listed-stock search covers them, and they must not pose as tracked.
+                InstrumentRow.market.is_not(None),
             )
             .limit(max(limit, 1) * 5)
         )
@@ -1021,7 +1040,12 @@ class PostgresQuantRepository(
         statement = (
             select(SyncJobRow)
             .where(SyncJobRow.status == JobStatus.QUEUED.value)
-            .order_by(SyncJobRow.created_at)
+            # Institutions flows are a nice-to-have (a whole-market crawl); they only run
+            # when nothing else is queued, so a page waiting on bars is never behind them.
+            .order_by(
+                case((SyncJobRow.kind == SyncJobKind.INSTITUTIONS.value, 1), else_=0),
+                SyncJobRow.created_at,
+            )
             .with_for_update(skip_locked=True)
             .limit(1)
         )
@@ -1034,6 +1058,12 @@ class PostgresQuantRepository(
         await self.session.commit()
         await self.session.refresh(row)
         return self._sync_job_from_row(row)
+
+    async def has_queued_sync_jobs(self) -> bool:
+        statement = (
+            select(SyncJobRow.id).where(SyncJobRow.status == JobStatus.QUEUED.value).limit(1)
+        )
+        return (await self.session.execute(statement)).first() is not None
 
     async def complete_sync_job(self, job_id: UUID) -> None:
         row = await self.session.get(SyncJobRow, job_id)
@@ -1055,6 +1085,20 @@ class PostgresQuantRepository(
             row.status = JobStatus.FAILED.value
             row.completed_at = datetime.now(UTC)
         await self.session.commit()
+
+    async def release_sync_job(self, job_id: UUID) -> bool:
+        """Undo a claim (shutdown mid-job): running -> queued, attempt not counted."""
+        result = await self.session.execute(
+            update(SyncJobRow)
+            .where(SyncJobRow.id == job_id, SyncJobRow.status == JobStatus.RUNNING.value)
+            .values(
+                status=JobStatus.QUEUED.value,
+                started_at=None,
+                attempts=case((SyncJobRow.attempts > 0, SyncJobRow.attempts - 1), else_=0),
+            )
+        )
+        await self.session.commit()
+        return bool(result.rowcount)
 
     async def requeue_stale_sync_jobs(self, *, older_than_seconds: float) -> int:
         cutoff = datetime.now(UTC) - timedelta(seconds=older_than_seconds)
@@ -1786,6 +1830,24 @@ class PostgresQuantRepository(
             .returning(InstrumentRow.id)
         )
         return (await self.session.execute(statement)).scalar_one()
+
+    async def _ensure_instruments(self, symbols: list[str]) -> dict[str, UUID]:
+        """Instrument ids for many symbols in one statement per 500 (sorted: no lock cycles)."""
+        ids: dict[str, UUID] = {}
+        for offset in range(0, len(symbols), 500):
+            statement = insert(InstrumentRow).values(
+                [
+                    {"symbol": item, "name": None, "market": None}
+                    for item in symbols[offset : offset + 500]
+                ]
+            )
+            statement = statement.on_conflict_do_update(
+                index_elements=[InstrumentRow.symbol],
+                set_={"symbol": statement.excluded.symbol},
+            ).returning(InstrumentRow.symbol, InstrumentRow.id)
+            for symbol, instrument_id in (await self.session.execute(statement)).all():
+                ids[symbol] = instrument_id
+        return ids
 
     @staticmethod
     def _payload_hash(payload: dict) -> str:

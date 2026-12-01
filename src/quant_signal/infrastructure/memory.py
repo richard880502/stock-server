@@ -203,16 +203,21 @@ class MemoryQuantRepository(
     ) -> int:
         for item in flows:
             existing = self.institutional_flows.setdefault(item.symbol.upper(), [])
-            existing = [
-                row
-                for row in existing
-                if not (
-                    row.trading_date == item.trading_date
-                    and row.source == item.source
-                    and row.revision == item.revision
-                )
-            ]
-            self.institutional_flows[item.symbol.upper()] = [*existing, item]
+            kept: list[InstitutionalFlow] = []
+            for row in existing:
+                if (row.trading_date, row.source, row.revision) == (
+                    item.trading_date,
+                    item.source,
+                    item.revision,
+                ):
+                    # A row without a holding ratio never erases a stored one.
+                    if item.foreign_holding_ratio is None and row.foreign_holding_ratio is not None:
+                        item = item.model_copy(
+                            update={"foreign_holding_ratio": row.foreign_holding_ratio}
+                        )
+                else:
+                    kept.append(row)
+            self.institutional_flows[item.symbol.upper()] = [*kept, item]
         return len(flows)
 
     async def list_institutional_flows(
@@ -564,7 +569,8 @@ class MemoryQuantRepository(
     async def claim_next_sync_job(self) -> SyncJob | None:
         queued = sorted(
             (job for job in self.sync_jobs.values() if job.status == JobStatus.QUEUED),
-            key=lambda job: job.created_at,
+            # Institutions flows only run when nothing else is queued (see the Postgres twin).
+            key=lambda job: (job.kind == SyncJobKind.INSTITUTIONS, job.created_at),
         )
         if not queued:
             return None
@@ -577,6 +583,9 @@ class MemoryQuantRepository(
         )
         self.sync_jobs[claimed.id] = claimed
         return claimed
+
+    async def has_queued_sync_jobs(self) -> bool:
+        return any(job.status == JobStatus.QUEUED for job in self.sync_jobs.values())
 
     async def complete_sync_job(self, job_id: UUID) -> None:
         self.sync_jobs[job_id] = self.sync_jobs[job_id].model_copy(
@@ -595,6 +604,19 @@ class MemoryQuantRepository(
             update["status"] = JobStatus.FAILED
             update["completed_at"] = datetime.now(UTC)
         self.sync_jobs[job_id] = self.sync_jobs[job_id].model_copy(update=update)
+
+    async def release_sync_job(self, job_id: UUID) -> bool:
+        job = self.sync_jobs.get(job_id)
+        if job is None or job.status != JobStatus.RUNNING:
+            return False
+        self.sync_jobs[job_id] = job.model_copy(
+            update={
+                "status": JobStatus.QUEUED,
+                "started_at": None,
+                "attempts": max(job.attempts - 1, 0),
+            }
+        )
+        return True
 
     async def requeue_stale_sync_jobs(self, *, older_than_seconds: float) -> int:
         cutoff = datetime.now(UTC) - timedelta(seconds=older_than_seconds)
