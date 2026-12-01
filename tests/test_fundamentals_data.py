@@ -718,6 +718,35 @@ async def test_valuation_backfill_is_gradual_newest_first_resumable_and_off_sess
     )
 
 
+async def test_valuation_backfill_leaves_today_to_the_live_window() -> None:
+    # today's close rows are in market_stock_daily from 15:30, but valuation is only
+    # published in the evening: the backfill must not ask early and settle it as a holiday
+    repo, exchange = MemoryQuantRepository(), FakeExchanges()
+    await repo.upsert_market_stock_days(
+        [stock_day(date(2026, 11, 30)), stock_day(date(2026, 11, 27))]
+    )
+    common = dict(
+        request_interval=0,
+        revenue_history_enabled=False,
+        financials_enabled=False,
+        valuation_window=1,
+        valuation_backfill_sessions=5,
+        backfill_per_tick=5,
+    )
+    attempts: dict = {}
+    after_close = taipei(30, 15, 30)
+    for _ in range(2):  # live window (11/27), then an idle backfill tick
+        await sched.refresh_fundamentals_data(
+            repo, exchange, exchange, now=after_close, attempts=attempts, **common
+        )
+    assert exchange.valuation_days == ["20261127"]
+    assert not await repo.list_fetch_coverage(sched.SOURCE, "valuation_twse", "*", ["2026-11-30"])
+    await sched.refresh_fundamentals_data(
+        repo, exchange, exchange, now=taipei(30, 17, 30), attempts=attempts, **common
+    )
+    assert exchange.valuation_days[-1] == "20261130"
+
+
 async def test_revenue_history_backfill_adds_only_missing_months_with_deadline_stamp() -> None:
     repo, exchange = MemoryQuantRepository(), FakeExchanges()
     forward = MonthlyRevenue(
