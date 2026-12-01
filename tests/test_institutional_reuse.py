@@ -180,6 +180,50 @@ async def test_daily_ingest_stores_every_stocks_gross_flows_and_later_jobs_reuse
     assert "T86" not in requests
 
 
+async def test_reused_rows_still_get_the_newest_sessions_holding_ratio() -> None:
+    # Ten sessions stored without a ratio, as the daily ingest writes them.
+    repository = MemoryQuantRepository()
+    days = [
+        START + timedelta(days=offset)
+        for offset in range(12)
+        if (START + timedelta(days=offset)).weekday() < 5
+    ]
+    await repository.upsert_institutional_flows(
+        [
+            InstitutionalFlow(
+                symbol="2330.TW",
+                trading_date=day,
+                foreign_buy=15,
+                foreign_sell=5,
+                foreign_net=10,
+                investment_trust_buy=0,
+                investment_trust_sell=0,
+                investment_trust_net=0,
+                dealer_buy=0,
+                dealer_sell=0,
+                dealer_net=0,
+                total_net=10,
+                available_at=datetime.combine(day, time(10), tzinfo=UTC),
+                source="twse_official",
+            )
+            for day in days
+        ]
+    )
+    requests: list[str] = []
+    service = TwseDataSyncService(repository, _twse(requests), clock=lambda: NOW)
+
+    await service.sync_institutional_flows("2330.TW", start=START, end=END)
+
+    # Only the ownership report of the newest seven sessions; no T86 again.
+    assert requests == ["MI_QFIIS"] * 7
+    stored = await repository.list_institutional_flows("2330.TW")
+    assert [row.foreign_holding_ratio for row in stored] == [None] * 3 + [71.5] * 7
+    # Once stored, a later job asks for nothing.
+    requests.clear()
+    await service.sync_institutional_flows("2330.TW", start=START, end=END)
+    assert requests == []
+
+
 async def test_tpex_daily_ingest_stores_every_stocks_gross_flows() -> None:
     requests: list[str] = []
     repository = MemoryQuantRepository()

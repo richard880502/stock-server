@@ -89,6 +89,9 @@ class FakeProvider:
             for day in _weekdays(start, end)
         ]
 
+    async def fetch_foreign_holding_ratio(self, code: str, trading_date: date) -> float | None:
+        return None
+
 
 class FakeMarketProvider:
     """Whole-market snapshot provider: trades on weekdays except listed holidays."""

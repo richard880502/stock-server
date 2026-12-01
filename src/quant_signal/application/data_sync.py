@@ -4,7 +4,7 @@ import logging
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Protocol
+from typing import Protocol, cast
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
@@ -169,6 +169,12 @@ class WritableMarketRepository(Protocol):
     ) -> list[InstitutionalFlow]: ...
 
 
+class HoldingRatioProvider(Protocol):
+    """TWSE only: one stock's foreign holding ratio for a day (from MI_QFIIS)."""
+
+    async def fetch_foreign_holding_ratio(self, code: str, trading_date: date) -> float | None: ...
+
+
 class OfficialMarketProvider(Protocol):
     instrument_names: dict[str, str]
 
@@ -240,6 +246,8 @@ class DataSyncReport(BaseModel):
 
 class TwseDataSyncService:
     provider_source = TWSE_SOURCE
+    # Newest sessions that need the foreign holding ratio (TWSE MI_QFIIS); TPEx has none.
+    holding_ratio_sessions = 7
     market_code = "TW"
     index_symbol = "^TWII"
     index_name = "臺灣加權股價指數"
@@ -409,6 +417,32 @@ class TwseDataSyncService:
         )
         return adjusted, actions
 
+    async def _fill_recent_holding_ratios(self, symbol: str, *, start: date, end: date) -> int:
+        """Fetch the foreign holding ratio of the newest sessions still without one.
+
+        The five-day ownership change needs them, but rows reused from a whole-market report
+        (the daily ingest, or a job outside the newest sessions) carry none. One small request
+        per missing day for this stock only, as before rows were reused; T86 is not fetched.
+        """
+        if not self.holding_ratio_sessions:
+            return 0
+        by_day: dict[date, InstitutionalFlow] = {}
+        for row in await self.repository.list_institutional_flows(symbol, start=start, end=end):
+            if row.source == self.provider_source:
+                by_day[row.trading_date] = row  # listed by date, then revision: keep the newest
+        recent = [by_day[day] for day in sorted(by_day)[-self.holding_ratio_sessions :]]
+        code = symbol.removesuffix(".TW")
+        filled: list[InstitutionalFlow] = []
+        for row in recent:
+            if row.foreign_holding_ratio is not None:
+                continue
+            ratio = await cast(HoldingRatioProvider, self.provider).fetch_foreign_holding_ratio(
+                code, row.trading_date
+            )
+            if ratio is not None:
+                filled.append(row.model_copy(update={"foreign_holding_ratio": ratio}))
+        return await self.repository.upsert_institutional_flows(filled) if filled else 0
+
     async def sync_institutional_flows(
         self,
         symbol: str,
@@ -471,6 +505,7 @@ class TwseDataSyncService:
                     for day in run
                 ]
             )
+        inserted += await self._fill_recent_holding_ratios(normalized, start=start, end=end)
         return DataSyncReport(
             provider=self.provider_source,
             started_at=started_at,
@@ -659,6 +694,7 @@ class TwseDataSyncService:
 
 class TpexDataSyncService(TwseDataSyncService):
     provider_source = TPEX_SOURCE
+    holding_ratio_sessions = 0
     market_code = "TWO"
     index_symbol = "^TWOII"
     index_name = "櫃買指數"

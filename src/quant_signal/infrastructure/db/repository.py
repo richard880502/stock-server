@@ -155,6 +155,9 @@ class PostgresQuantRepository(
                 InstrumentRow,
                 InstitutionalFlowRow.instrument_id == InstrumentRow.id,
             )
+            # Whole-market reports store flows for every stock; list the tracked ones only
+            # (an instrument gets its market once its price history is stored).
+            .where(InstrumentRow.market.is_not(None))
             .group_by(InstrumentRow.symbol, InstitutionalFlowRow.source)
             .order_by(InstrumentRow.symbol, InstitutionalFlowRow.source)
         )
@@ -787,7 +790,10 @@ class PostgresQuantRepository(
                 or_(
                     InstrumentRow.symbol.ilike(pattern),
                     InstrumentRow.name.ilike(pattern),
-                )
+                ),
+                # Rows created only for whole-market flows have no market or name yet; the
+                # listed-stock search covers them, and they must not pose as tracked.
+                InstrumentRow.market.is_not(None),
             )
             .limit(max(limit, 1) * 5)
         )

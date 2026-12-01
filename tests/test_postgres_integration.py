@@ -182,6 +182,24 @@ async def test_institutional_upsert_takes_a_whole_market_day_and_keeps_ratios(se
     assert [row.foreign_net for row in last] == [1199]
 
 
+async def test_flows_only_instruments_stay_out_of_the_tracked_search(sessions) -> None:
+    symbol = _symbol()
+    code = symbol.removesuffix(".TW")
+    async with sessions() as session:
+        repo = PostgresQuantRepository(session)
+        # A whole-market report creates a bare instrument row (no market, no name).
+        await repo.upsert_institutional_flows([_inst_flow(symbol, date(2099, 4, 2), None)])
+        assert [item.symbol for item in await repo.search_instruments(code)] == []
+        # Once its price history is stored it is a tracked instrument.
+        await repo.upsert_bars(
+            await FakeProvider().fetch_symbol_bars(
+                symbol, start=date(2026, 7, 1), end=date(2026, 7, 3)
+            ),
+            market="TW",
+        )
+        assert [item.symbol for item in await repo.search_instruments(code)] == [symbol]
+
+
 async def test_coverage_upsert_and_lookup(sessions) -> None:
     symbol = _symbol()
     entry = FetchCoverage(
