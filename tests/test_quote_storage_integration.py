@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 from pydantic import SecretStr
@@ -22,14 +22,26 @@ from quant_signal.application.quote_cache import (
     QuoteHub,
 )
 from quant_signal.infrastructure.db.models import MarketSymbolRow, MinuteBarRow, QuoteLatestRow
-from quant_signal.infrastructure.db.prices import MinuteBar, read_latest, read_minutes
+from quant_signal.infrastructure.db.prices import (
+    MinuteBar,
+    ensure_partitions,
+    read_latest,
+    read_minutes,
+)
 from quant_signal.settings import Settings
 from quant_signal.workers import quotes
 
+TEST_MONTH = date(2026, 11, 1)  # the fixed minutes below fall in this Taipei month
+
 
 async def _purge_minutes(engine, *symbols: str) -> None:
-    """Remove the rows these tests write so every test starts clean and can be re-run."""
+    """Remove the rows these tests write so every test starts clean and can be re-run.
+
+    The migration creates partitions from today's month on an empty database, so the
+    month of the fixed test minutes is created here once the calendar has moved past it.
+    """
     async with async_sessionmaker(engine)() as session:
+        await ensure_partitions(session, TEST_MONTH, months_ahead=0)
         ids = select(MarketSymbolRow.id).where(MarketSymbolRow.symbol.in_(symbols))
         await session.execute(delete(MinuteBarRow).where(MinuteBarRow.symbol_id.in_(ids)))
         await session.execute(delete(QuoteLatestRow).where(QuoteLatestRow.symbol.in_(symbols)))
