@@ -1067,6 +1067,20 @@ class PostgresQuantRepository(
             row.completed_at = datetime.now(UTC)
         await self.session.commit()
 
+    async def release_sync_job(self, job_id: UUID) -> bool:
+        """Undo a claim (shutdown mid-job): running -> queued, attempt not counted."""
+        result = await self.session.execute(
+            update(SyncJobRow)
+            .where(SyncJobRow.id == job_id, SyncJobRow.status == JobStatus.RUNNING.value)
+            .values(
+                status=JobStatus.QUEUED.value,
+                started_at=None,
+                attempts=case((SyncJobRow.attempts > 0, SyncJobRow.attempts - 1), else_=0),
+            )
+        )
+        await self.session.commit()
+        return bool(result.rowcount)
+
     async def requeue_stale_sync_jobs(self, *, older_than_seconds: float) -> int:
         cutoff = datetime.now(UTC) - timedelta(seconds=older_than_seconds)
         result = await self.session.execute(

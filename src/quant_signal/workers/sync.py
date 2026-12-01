@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
+from uuid import UUID
 
 from quant_signal.application.derivatives_data import refresh_derivatives_data
 from quant_signal.application.fundamentals_data import (
@@ -305,6 +306,7 @@ async def tick(
                 tpex,
                 max_attempts=settings.sync_max_attempts,
                 after_market_sync=_after_market_sync,
+                release_job=_release_job,
             )
         except Exception as exc:  # the side feeds still run; the failure is re-raised below
             job_error = exc
@@ -353,20 +355,14 @@ async def tick(
         return outcome
 
 
-async def _requeue_orphaned_jobs() -> None:
-    """Requeue jobs a previous process left ``running`` (a redeploy killed it mid-job).
+async def _release_job(job_id: UUID) -> None:
+    """Put a job cancelled mid-run (SIGTERM) back to queued, from a fresh session.
 
-    The worker is single-instance, so at startup anything still running is orphaned; waiting
-    for ``sync_stale_after_seconds`` would leave the user's page stuck for that long.
+    A rolling deploy overlaps the old and new container, so jobs are not requeued at
+    startup (the old one may still be running them); the one being run is released here.
     """
-    try:
-        async with session_factory() as session:
-            recovered = await PostgresQuantRepository(session).requeue_stale_sync_jobs(
-                older_than_seconds=0
-            )
-        logger.info("requeued %s orphaned running sync jobs at startup", recovered)
-    except Exception:
-        logger.exception("could not requeue orphaned sync jobs at startup")
+    async with session_factory() as session:
+        await PostgresQuantRepository(session).release_sync_job(job_id)
 
 
 async def run_forever() -> None:
@@ -383,7 +379,6 @@ async def run_forever() -> None:
     international_client = InternationalClient(
         request_interval_seconds=settings.international_request_interval_seconds
     )
-    await _requeue_orphaned_jobs()
     async with (
         TwseProvider() as twse,
         TpexProvider() as tpex,

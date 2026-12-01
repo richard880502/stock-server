@@ -110,7 +110,7 @@ async def test_stale_running_jobs_are_requeued(sessions) -> None:
         assert await repo.requeue_stale_sync_jobs(older_than_seconds=0) >= 1
 
 
-async def test_institutions_jobs_are_claimed_last_and_orphans_requeue_at_once(sessions) -> None:
+async def test_institutions_jobs_are_claimed_last_and_a_claim_can_be_released(sessions) -> None:
     async with sessions() as session:
         repo = PostgresQuantRepository(session)
         # Drain whatever other tests left queued so the claim order is ours alone.
@@ -122,10 +122,11 @@ async def test_institutions_jobs_are_claimed_last_and_orphans_requeue_at_once(se
         assert await repo.has_queued_sync_jobs()
         first = await repo.claim_next_sync_job()
         assert first is not None and first.id == bars.id
-        # `bars` is now running, as after a killed process: a startup requeue frees it.
-        assert await repo.requeue_stale_sync_jobs(older_than_seconds=0) == 1
+        # A shutdown mid-job releases the claim without counting the attempt.
+        assert await repo.release_sync_job(bars.id)
+        assert not await repo.release_sync_job(bars.id)  # no longer running
         again = await repo.claim_next_sync_job()
-        assert again is not None and again.id == bars.id
+        assert again is not None and again.id == bars.id and again.attempts == 1
         await repo.complete_sync_job(bars.id)
         last = await repo.claim_next_sync_job()
         assert last is not None and last.id == flows.id

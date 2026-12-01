@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
+import pytest
 from fakes import FakeProvider
 
 from quant_signal.application.sync_jobs import (
@@ -147,28 +148,37 @@ def test_retry_delay_backs_off_and_is_capped() -> None:
     assert retry_delay_seconds(5, 20) == 120
 
 
-async def test_startup_requeues_orphaned_running_jobs(monkeypatch) -> None:
-    from contextlib import asynccontextmanager
+async def test_cancelled_job_is_released_back_to_the_queue() -> None:
+    import asyncio
 
-    from quant_signal.workers import sync
+    from fakes import FakeProvider
+
+    started = asyncio.Event()
+
+    class Hanging(FakeProvider):
+        async def fetch_symbol_bars(self, *args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()  # an exchange that never answers
 
     repository = MemoryQuantRepository()
-    job, _ = await repository.enqueue_sync_job(SyncJobKind.SYMBOL, "1341.TW")
-    await repository.claim_next_sync_job()
+    job, _ = await repository.enqueue_sync_job(SyncJobKind.SYMBOL, "2330.TW")
 
-    @asynccontextmanager
-    async def fake_session():
-        yield object()
+    async def release(job_id):
+        await repository.release_sync_job(job_id)
 
-    monkeypatch.setattr(sync, "session_factory", fake_session)
-    monkeypatch.setattr(sync, "PostgresQuantRepository", lambda session: repository)
+    task = asyncio.create_task(
+        process_next_job(
+            repository, Hanging(), Hanging(), max_attempts=3, release_job=release
+        )
+    )
+    await asyncio.wait_for(started.wait(), 5)
+    assert repository.sync_jobs[job.id].status is JobStatus.RUNNING
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
-    await sync._requeue_orphaned_jobs()
-
-    assert repository.sync_jobs[job.id].status is JobStatus.QUEUED
-
-    def boom(session):
-        raise ConnectionError("db not ready")
-
-    monkeypatch.setattr(sync, "PostgresQuantRepository", boom)
-    await sync._requeue_orphaned_jobs()  # logged, not raised
+    released = repository.sync_jobs[job.id]
+    assert released.status is JobStatus.QUEUED
+    assert released.attempts == 0 and released.started_at is None
+    # a job that is no longer running is left alone
+    assert not await repository.release_sync_job(job.id)

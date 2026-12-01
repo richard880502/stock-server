@@ -8,9 +8,11 @@ throttle is shared by every job.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, date, datetime, timedelta
+from uuid import UUID
 
 from quant_signal.application.data_sync import (
     TAIPEI,
@@ -110,17 +112,29 @@ async def process_next_job(
     max_attempts: int,
     today: date | None = None,
     after_market_sync: Callable[[QuantRepository], Awaitable[object]] | None = None,
+    release_job: Callable[[UUID], Awaitable[None]] | None = None,
 ) -> bool | None:
     """Run one queued job. ``None``: queue empty; ``True``/``False``: ok/failed.
 
     ``after_market_sync`` runs once the last queued MARKET job has completed (e.g. the
     factor snapshot). It must not raise; if it does anyway the job still counts as done.
+
+    ``release_job`` puts a claimed job back to queued when the run is cancelled (shutdown);
+    it must use its own session, as the job's may be mid-transaction.
     """
     job = await repository.claim_next_sync_job()
     if job is None:
         return None
     try:
         report = await run_sync_job(job, repository, twse, tpex, today=today)
+    except asyncio.CancelledError:
+        if release_job is not None:
+            try:
+                # Shielded: the cancellation must not abort the release itself.
+                await asyncio.shield(release_job(job.id))
+            except BaseException:
+                logger.exception("could not release sync job %s on cancellation", job.id)
+        raise
     except Exception as exc:
         retry = job.attempts < max_attempts
         logger.exception(

@@ -600,6 +600,19 @@ class MemoryQuantRepository(
             update["completed_at"] = datetime.now(UTC)
         self.sync_jobs[job_id] = self.sync_jobs[job_id].model_copy(update=update)
 
+    async def release_sync_job(self, job_id: UUID) -> bool:
+        job = self.sync_jobs.get(job_id)
+        if job is None or job.status != JobStatus.RUNNING:
+            return False
+        self.sync_jobs[job_id] = job.model_copy(
+            update={
+                "status": JobStatus.QUEUED,
+                "started_at": None,
+                "attempts": max(job.attempts - 1, 0),
+            }
+        )
+        return True
+
     async def requeue_stale_sync_jobs(self, *, older_than_seconds: float) -> int:
         cutoff = datetime.now(UTC) - timedelta(seconds=older_than_seconds)
         count = 0
