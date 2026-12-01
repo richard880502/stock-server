@@ -370,9 +370,16 @@ async def _refresh_valuation(
             return total
     if backfill_sessions <= 0 or trading_session_open(moment) or throttled(VALUATION_BACKFILL):
         return total if ran else None
-    sessions = await repository.list_market_trading_dates(
-        None, as_of=today, limit=backfill_sessions
-    )
+    # Today belongs to the live window (from 17:00): the close rows land in
+    # market_stock_daily at 15:30, before the exchanges publish valuation, and an empty
+    # answer here would be settled as a holiday and never asked again.
+    sessions = [
+        day
+        for day in await repository.list_market_trading_dates(
+            None, as_of=today, limit=backfill_sessions + 1
+        )
+        if day < today
+    ][:backfill_sessions]
     keys = [d.isoformat() for d in sessions]
     covered = {
         exchange: await repository.list_fetch_coverage(
