@@ -15,6 +15,7 @@ export function Card({
   children: ReactNode;
   className?: string;
   as?: "section" | "article" | "div";
+  id?: string;
   "aria-label"?: string;
 }) {
   return (
