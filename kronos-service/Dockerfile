@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 FROM mirror.gcr.io/library/python:3.12-slim
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
