@@ -1,6 +1,9 @@
 services:
   quote-redis:
-    image: redis:7-alpine
+    # Google's Docker Hub mirror: the host's route to Docker Hub's token service is unreliable.
+    # "missing" skips the pull when the image is already on the host, so a deploy needs no registry.
+    image: mirror.gcr.io/library/redis:7-alpine
+    pull_policy: missing
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     volumes:
       - quote_redis_data:/data
