@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Card } from "@/components/card";
 import { Direction } from "@/components/direction";
 import { EmptyState } from "@/components/empty-state";
@@ -41,6 +41,7 @@ const STOCK_SORTS: { value: SectorStockSort; label: string }[] = [
   { value: "turnover", label: "成交值" },
   { value: "institutional", label: "法人買超" },
 ];
+const STOCKS_CARD_ID = "sector-stocks";
 const toneClass = (value: number) =>
   directionOf(value) === "up" ? "text-up" : directionOf(value) === "down" ? "text-down" : "";
 
@@ -268,6 +269,19 @@ export function SectorSection({ asOf }: { asOf: string }) {
     }
   };
   const toggle = (code: string) => setSelected((current) => (current === code ? null : code));
+  // Picking a sector in the long table scrolls to its constituents; a chart pick needs no scroll,
+  // because the card opens just above the chart, where the reader already is.
+  const scrollPending = useRef(false);
+  const pickFromTable = (code: string) => {
+    scrollPending.current = code !== selected;
+    toggle(code);
+  };
+  useEffect(() => {
+    if (!selected || !scrollPending.current) return;
+    scrollPending.current = false;
+    const reduce = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    document.getElementById(STOCKS_CARD_ID)?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+  }, [selected]);
   const busy = sectors.stale || sectors.loading;
   const live = data?.mode === "intraday";
 
@@ -320,6 +334,7 @@ export function SectorSection({ asOf }: { asOf: string }) {
         )}
         {rows.length > 0 && data && (
           <div className={busy ? "is-refreshing" : undefined} aria-busy={busy}>
+            <p className="sector-pick-hint">點族群可查看成分股</p>
             <p className="scroll-hint">表格可左右滑動，查看其他欄位</p>
             <div className="table-wrap sector-table-wrap" tabIndex={0} role="region" aria-label="族群強弱表">
               <table className="sector-table">
@@ -346,7 +361,7 @@ export function SectorSection({ asOf }: { asOf: string }) {
                       row={row}
                       window={window}
                       selected={row.code === selected}
-                      onSelect={toggle}
+                      onSelect={pickFromTable}
                     />
                   ))}
                 </tbody>
@@ -365,16 +380,6 @@ export function SectorSection({ asOf }: { asOf: string }) {
         )}
       </Card>
 
-      {data && rows.some((row) => row.rrg) && (
-        <Card
-          title="相對強弱象限"
-          sub="橫軸：相對大盤的強弱；縱軸：強弱的動能。尾巴是最近 5 個交易日的軌跡"
-          className="sector-card"
-        >
-          <SectorRrgChart rows={data.sectors} selected={selected} onSelect={toggle} />
-        </Card>
-      )}
-
       {selected && (
         <Card
           title={`${selectedRow?.name ?? stocks.data?.name ?? "族群"}成分股`}
@@ -384,8 +389,14 @@ export function SectorSection({ asOf }: { asOf: string }) {
               : undefined
           }
           aside={
-            <SegmentedControl label="成分股排序" value={stockSort} options={STOCK_SORTS} onChange={setStockSort} wrap />
+            <div className="sector-stocks-actions">
+              <SegmentedControl label="成分股排序" value={stockSort} options={STOCK_SORTS} onChange={setStockSort} wrap />
+              <button type="button" className="button small" onClick={() => setSelected(null)}>
+                收合
+              </button>
+            </div>
           }
+          id={STOCKS_CARD_ID}
           className="sector-card sector-stocks"
         >
           {!stocks.data ? (
@@ -436,6 +447,16 @@ export function SectorSection({ asOf }: { asOf: string }) {
           )}
         </Card>
       )}
+      {data && rows.some((row) => row.rrg) && (
+        <Card
+          title="相對強弱象限"
+          sub="橫軸：相對大盤的強弱；縱軸：強弱的動能。尾巴是最近 5 個交易日的軌跡"
+          className="sector-card"
+        >
+          <SectorRrgChart rows={data.sectors} selected={selected} onSelect={toggle} />
+        </Card>
+      )}
+
     </section>
   );
 }

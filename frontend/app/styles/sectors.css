@@ -364,3 +364,17 @@
     margin: 0;
   }
 }
+
+.sector-pick-hint {
+  margin-bottom: var(--space-2);
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
+.sector-stocks-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
