@@ -1,4 +1,4 @@
-FROM node:22-alpine AS builder
+FROM mirror.gcr.io/library/node:22-alpine AS builder
 
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -9,7 +9,7 @@ ARG NEXT_PUBLIC_QUANT_API_URL=
 ENV NEXT_PUBLIC_QUANT_API_URL=${NEXT_PUBLIC_QUANT_API_URL}
 RUN npm run build
 
-FROM node:22-alpine AS runner
+FROM mirror.gcr.io/library/node:22-alpine AS runner
 
 WORKDIR /app
 ENV NODE_ENV=production

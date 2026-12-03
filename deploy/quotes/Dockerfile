@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM mirror.gcr.io/library/python:3.12-slim
 # Same uv as the main image (already on the build host), instead of a pip download.
 COPY --from=ghcr.io/astral-sh/uv:0.9.21 /uv /bin/uv
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
