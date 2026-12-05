@@ -4,9 +4,11 @@ import codecs
 import html
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree
 
@@ -203,7 +205,7 @@ def parse_feed(
 class FeedPoll:
     """Result of one conditional feed request."""
 
-    items: list[RawHeadline]
+    items: list[Any]
     http: int
     etag: str | None = None
     last_modified: str | None = None
@@ -264,12 +266,16 @@ class RssFeedProvider:
         etag: str | None = None,
         last_modified: str | None = None,
         fetched_at: datetime | None = None,
+        parse: Callable[[str], list[Any]] | None = None,
+        max_bytes: int = MAX_RESPONSE_BYTES,
     ) -> FeedPoll:
         """One polite conditional GET: ``If-None-Match`` / ``If-Modified-Since`` when the
         feed handed out validators, so an unchanged feed costs one tiny 304.
 
         Raises ``FeedBlocked`` on 403/429 or a bot-challenge page (the caller backs off for
         hours and never retries in a loop) and ``FeedHttpError`` on any other bad status.
+        ``parse`` replaces the headline parser (the regulator feeds carry more than a
+        headline) and ``max_bytes`` the size cap of one answer.
         """
         conditional: dict[str, str] = {}
         if etag:
@@ -289,7 +295,7 @@ class RssFeedProvider:
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 body.extend(chunk)
-                if len(body) > MAX_RESPONSE_BYTES:
+                if len(body) > max_bytes:
                     raise FeedError(f"response from {urlsplit(url).hostname} is too large")
             new_etag = response.headers.get("etag")
             new_modified = response.headers.get("last-modified")
@@ -297,6 +303,8 @@ class RssFeedProvider:
         if looks_like_challenge(bytes(body)):
             raise FeedBlocked(f"{urlsplit(url).hostname} served a bot-check page", status)
         text = decode_feed(bytes(body), encoding)
+        if parse is not None:
+            return FeedPoll(parse(text), status, new_etag, new_modified)
         items = parse_feed(
             text,
             source=source or self.source_for(url),

@@ -7,6 +7,7 @@ from datetime import date, datetime
 from quant_signal.application.news_matching import headline_hash
 from quant_signal.domain.media import FeedNewsItem, FeedState, MediaRawRow, NewsDaily
 from quant_signal.domain.models import NewsItem
+from quant_signal.domain.regulator import STATE_SOURCE_PREFIX
 from quant_signal.infrastructure.column_limits import enforce_column_limits
 from quant_signal.infrastructure.db.news_media_models import (
     NewsDailyRow,
@@ -256,6 +257,7 @@ class MemoryNewsMediaMixin:
             if s.first_ok_at is not None
             and s.first_ok_at < before
             and not s.url.startswith("search:")
+            and not s.source.startswith(STATE_SOURCE_PREFIX)
         ]
         return min(moments, default=None)
 

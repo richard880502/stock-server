@@ -38,6 +38,7 @@ point-in-time filtering, execution timing, or performance calculations.
 - MCP tools over stdio or Streamable HTTP
 - Optional built-in LLM analyst over quantitative evidence
 - AI advice review: every AI guide, debate and proposal is stored and scored against what the stock did afterwards
+- Regulator notices (主管機關公告): the Financial Supervisory Commission's own RSS (press releases, announcements, penalties, rulings), shown and counted only, never an AI input
 - OpenAI-compatible hosted or local model support
 - Responsive web dashboard for signals, alerts, LLM guidance, and backtests
 - Official TWSE provider for listed-symbol and TAIEX historical daily bars
@@ -624,6 +625,82 @@ off** with `NEWS_FEED_DISABLED_HOSTS=cna.com.tw` (a host or publisher host, no d
   `get_stock_media`, and the `media_attention` AI evidence block (numbers only).
   Attention and tone only, not a trading signal.
 
+### Regulator notices (主管機關公告): the FSC's official RSS
+
+The Financial Supervisory Commission publishes its own RSS feeds
+(<https://www.fsc.gov.tw/ch/main.jsp?websitelink=rss.jsp&mtitle=RSS>). Four of them are read,
+directly from the FSC with no intermediary; each includes the commission and its bureaus:
+
+| kind (`kind`) | label | feed |
+| --- | --- | --- |
+| `press` | 新聞稿 | `/RSS/Messages?serno=201202290009&language=chinese` |
+| `announcement` | 重要公告 | `/RSS/Messages?serno=201202290001&language=chinese` |
+| `penalty` | 裁罰 | `/RSS/Messages?serno=201202290003&language=chinese` |
+| `interpretation` | 法令函釋 | `/RSS/Newlaw?serno=201202290008&language=chinese` |
+
+The FSC's RSS page also lists feeds for draft regulations, recruiting, the chairman's schedule
+and procurement; they are not regulatory events an investor needs and are not read.
+
+**Terms of use.** The FSC's RSS page states: 「金融監督管理委員會所提供之RSS格式，僅提供使用者閱讀。
+所有內容（包括著作、圖片、檔案、資訊、資料）版權相關權為新聞合法權利人所有。」 (checked 2026-12-05).
+So the feeds are for reading: this system stores and shows the title, a link to the FSC's page and the
+publication date, never the body, and counts items. Its `robots.txt` only asks a crawler (Googlebot)
+to stay out of `/uploaddowndoc`. Requests carry the same neutral User-Agent as the media feeds.
+
+**Hard boundary: display and counting only.** The items live in their own table
+(`regulator_notices`), not in `news_feed_items`, and no other layer reads it: they are never
+classified by the model, never counted in a media aggregate or attention figure, never part of a
+sentiment score, an AI prompt or evidence bundle, nor a screener metric. Their feed state is kept
+in `news_feed_state` under sources `fsc:<kind>`; the media layer's budget and coverage start
+ignore those rows. `tests/test_regulator_boundary.py` runs each of those paths with and without
+notices present and pins which modules may mention the layer at all.
+
+- **Schedule.** `workers/news.py` runs it next to the media cycle, through the same code
+  (`plan_polls`, `charge_attempt` / `after_attempt`, `guarded_poll`; the 403/429 or bot-check
+  back-off of `NEWS_FEED_BACKOFF_HOURS`; state in `news_feed_state`) with a policy of its own:
+  `REGULATOR_FEED_POLL_MINUTES` (240) inside `REGULATOR_FEED_WINDOW` (08:30-19:00 Taipei, never
+  during the 08:55-09:10 / 13:20-13:40 open and close), at most `REGULATOR_FEED_REQUESTS_PER_DAY`
+  (24). That is three polls a day of four feeds: **12 requests a day**. The FSC sends no `ETag`
+  or `Last-Modified` and ignores conditional requests (every answer is a full 200), so a poll
+  costs the whole feed (the 新聞稿 feed is about 1.7 MB before gzip, which is accepted). Switch
+  it off with `REGULATOR_FEED_ENABLED=false`.
+- **Storage.** One row per `(source, kind, external_id)`; `external_id` is the FSC's own record
+  number from the item link (`Penalty:202609240002`). `published_on` is a date: the feeds give a
+  calendar date only (written as midnight GMT, read here as the FSC's own day). `first_seen_at` is
+  when this system first held the row and is never rewritten, so re-fetching cannot duplicate or
+  move it. No retention: the volume is a few items a day.
+- **Naming a company.** For `penalty` items the title goes through the media layer's `NameIndex`
+  (stock code, or a listed name of three or more characters; two-character names need context)
+  and the matched symbols are stored on the row. Nothing is guessed from a partial name: the FSC
+  writes legal names (台灣人壽保險股份有限公司) where the listed name is a short one (合庫金), so
+  many penalties name no listed company here. A row stored before the names were known gets its
+  symbols filled in later; a link once made is not rewritten.
+- **Point in time.** An as-of read shows only rows published on or before `as_of` and first held
+  by the end of `as_of` (Taipei). The history therefore starts on the day the feeds were first
+  read (`coverage_from`); earlier notices do not appear for earlier dates, as for the official
+  events feed.
+
+```bash
+curl "http://127.0.0.1:18100/api/v1/regulator/notices?kind=penalty&limit=5"
+curl "http://127.0.0.1:18100/api/v1/regulator/notices?symbol=2330.TW&as_of=2026-12-04"
+curl "http://127.0.0.1:18100/api/v1/regulator/notices/daily?start=2026-11-01&end=2026-12-04"
+```
+
+- `GET /api/v1/regulator/notices`: `kind` (`press`, `announcement`, `penalty`, `interpretation`),
+  `symbol` (a company a penalty's title names; `2330` also finds `2330.TWO`), `start` / `end`
+  (publication date), `as_of` (default today in Taipei), `limit` (1-200, default 20), `offset`.
+  Newest first. Returns `{as_of, total, limit, offset, items: [{id, kind, kind_label, title, url,
+  published_on, first_seen_at, symbols}], data_through, coverage_from, notice}`; `total` is before
+  paging and `notice` explains an empty or too-young history.
+- `GET /api/v1/regulator/notices/daily`: `start` / `end` (default the 30 days up to `as_of`, at
+  most 366) and optional `kind`; one entry per calendar day with a count per kind and a `total`,
+  plus `totals` per kind, `data_through`, `coverage_from`, `notice`.
+
+The dashboard shows a compact 「主管機關公告」 block on 今日總覽 (the newest notices with kind
+badges, the last 7 days' counts, links to the FSC's page) and, on a stock page, the penalties whose
+title names that company (point-in-time for a past date; nothing is drawn when there are none).
+The route requires the same API key as the others when `API_AUTH_ENABLED=true`.
+
 ### Frontend login gate
 
 The dashboard has its own password screen, separate from the API keys above.
@@ -1035,6 +1112,7 @@ Current strategy mechanics:
 - `users`, `user_sessions`, `usage_counters`
 - `watchlist_items`
 - `ai_advice`, `ai_advice_outcomes`
+- `regulator_notices` (the FSC's official RSS items; the poll state of its feeds is in `news_feed_state`)
 
 The first migration is under `migrations/versions/0001_initial.py`.
 

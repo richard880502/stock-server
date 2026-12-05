@@ -253,6 +253,16 @@ class Settings(BaseSettings):
     # counted in the aggregates but never sent to a model. Empty = no feed headline reaches a
     # prompt (the behaviour before the media layer).
     news_feed_ai_input_hosts: str = "cna.com.tw"
+    # Regulator notices (主管機關公告): the Financial Supervisory Commission's own RSS feeds
+    # (新聞稿, 重要公告, 裁罰案件, 法令函釋), read through the same guard as the media feeds but
+    # with a budget of their own. Display and counting only: never an AI prompt, a sentiment
+    # score or a media-attention count. A regulator publishes in office hours, a few items a
+    # day, so the default is one poll per feed every 4 hours inside the window below (three
+    # polls a day, 12 requests across the four feeds); the daily cap is twice that.
+    regulator_feed_enabled: bool = True
+    regulator_feed_poll_minutes: int = Field(default=240, ge=60)
+    regulator_feed_window: str = Field(default="08:30-19:00", pattern=r"^\d{2}:\d{2}-\d{2}:\d{2}$")
+    regulator_feed_requests_per_day: int = Field(default=24, ge=1)
     # Crowd layer (群眾面): the PTT Stock board, aggregates only (robots/terms findings:
     # infrastructure/providers/ptt.py). Anonymous GETs, one at a time, never closer than the
     # interval (floor 3 s, enforced in code), a hard daily request budget, run times outside the

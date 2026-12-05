@@ -10,6 +10,7 @@ import { ChipPanel } from "@/features/signal/chip-panel";
 import { AlertsCard, FactorsCard, type SourcedAlert } from "@/features/signal/evidence-cards";
 import { VerdictHero } from "@/features/signal/verdict-hero";
 import { paperLink } from "@/features/paper/paper-math";
+import { StockPenalties } from "@/features/regulator/stock-penalties";
 import { StockSentiment } from "@/features/sentiment/stock-sentiment";
 import { bothUnavailable, useStockSentiment } from "@/features/sentiment/use-sentiment";
 import { AiRail } from "@/features/terminal/ai-rail";
@@ -208,6 +209,7 @@ function StockPageBody({ symbol }: { symbol: string }) {
             <StockSentiment state={sentiment} />
           </Cell>
         )}
+        <StockPenalties symbol={symbol} asOf={query.asOf} />
         <Cell id="profile" className="stock-main">
           {etf ? (
             // Price-based analysis applies to an ETF; filings, holders and chip data do not exist for it.
