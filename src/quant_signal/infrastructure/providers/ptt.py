@@ -123,6 +123,9 @@ _ROW_START = re.compile(r'<div class="r-ent">')
 _NREC = re.compile(r'<div class="nrec">(.*?)</div>', re.S)
 _TITLE_BLOCK = re.compile(r'<div class="title">(.*?)</div>', re.S)
 _LINK = re.compile(r'<a\s+href="([^"]+)"[^>]*>(.*?)</a>', re.S)
+# A row whose post is gone: "(本文已被刪除) [id]" by its author, "(已被 id 刪除)" or
+# "(本文已被移除) <id>: reason" by a moderator. None of them has a link.
+_GONE = re.compile(r"\([^()]*已被[^()]*(?:刪除|移除)\)")
 _TAGS = re.compile(r"<[^>]+>")
 _POST_FILE = re.compile(r"^(?P<key>[MG]\.(?P<epoch>\d{9,11})\.[A-Z]\.[0-9A-Za-z]{3})\.html$")
 _PAGE_FILE = re.compile(r"^index(?P<n>\d*)\.html$")
@@ -172,8 +175,8 @@ def _row_from_block(block: str, board: str, *, pinned: bool) -> IndexRow | None:
         raise PttMarkupError("index row without title or score")
     link = _LINK.search(title_match.group(1))
     if link is None:
-        if "刪除" in title_match.group(1):
-            return None  # deleted: no path, and the text carries an author id
+        if _GONE.search(title_match.group(1)):
+            return None  # deleted or removed: no path, and the text carries an author id
         raise PttMarkupError("index row without a link")
     path = htmllib.unescape(link.group(1))
     prefix = f"/bbs/{board}/"
