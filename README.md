@@ -38,6 +38,7 @@ point-in-time filtering, execution timing, or performance calculations.
 - MCP tools over stdio or Streamable HTTP
 - Optional built-in LLM analyst over quantitative evidence
 - AI advice review: every AI guide, debate and proposal is stored and scored against what the stock did afterwards
+- Data health page: what each collected dataset received on each day, what is overdue, and what each external source was asked
 - OpenAI-compatible hosted or local model support
 - Responsive web dashboard for signals, alerts, LLM guidance, and backtests
 - Official TWSE provider for listed-symbol and TAIEX historical daily bars
@@ -484,6 +485,76 @@ AI panel and the command palette.
 **Known limits.** Nothing is fed back into prompts yet; capital reductions and
 splits are only caught by the price-jump guard; ETF history starts when ETF daily
 data started being collected.
+
+### Data health (資料健康狀態)
+
+A page and a route that answer "did every dataset arrive today, and if not, since
+when?" so a collector that silently stopped is seen within a day.
+
+**The catalogue.** `application/data_health_catalogue.py` is the one place that lists
+the collected datasets (41 of them): key, Traditional-Chinese name, origin, cadence
+(trading days after a given hour, every day including holidays, weekly, monthly by the
+statutory deadline, quarterly) and how to count "what arrived for day D" from what is
+stored: rows of a table per trading date, rows per period, or, for feeds that keep no row
+per day (announcements, stock news search), the collector's own successful
+`fetch_coverage` records. A test fails when a table the workers write is neither
+catalogued nor left out on purpose.
+
+**What a cell means.** One cell is one (dataset, day):
+
+| status | meaning |
+| --- | --- |
+| `complete` | rows arrived, at least 60 % of the recent normal (median of the last 20 days) |
+| `partial` | rows arrived but far fewer than the recent normal |
+| `missing` | expected by now and absent |
+| `pending` | expected later today (not yet due) |
+| `not_expected` | weekend, holiday, unscheduled closure, not due yet, or before collection began |
+
+A day is never `missing` before it is due. Each dataset has a due moment per day: the
+source's documented publication time plus the slack of the worker's last retry pass
+(prices 19:00, flows and margin 21:30, foreign holding 22:00, borrowing 23:30, day
+trading two sessions later at 23:30, TAIFEX 18:00, night-session series after the
+06:00 publication, US series after the documented lag of each series). Weekends and
+holidays follow the app's trading calendar (`quant/paper_calendar.py`; the US series
+the NYSE calendar). A closure the calendar does not know (a typhoon day) is detected
+from the collectors' own records: both exchanges recorded the whole-market fetch as
+empty after the day was over and the futures exchange published nothing. Monthly
+revenue is due on the 10th of the next month, insider holdings on the 15th, quarterly
+statements on the statutory deadlines (5/15, 8/14, 11/14, 3/31; a deadline on a
+non-trading day rolls to the next session), the weekly shareholding table on the week's
+last session (published over the weekend). Counts that swing with the calendar (news and
+posts on holidays) are compared with days of the same kind.
+
+**Problems and the overall status.** A dataset with one missing expected day is
+留意; two in a row are 異常. A weekly, monthly or quarterly dataset is expected once per
+period, so one missed deadline is already 異常. A dataset whose newest day is partial,
+that never stored anything, or an external source that is blocked right now or has used
+up its daily budget is 留意. The overall status is the worst of these (正常 / 留意 /
+異常). "Consecutive missing" skips weekends and still-pending days and ends at the
+first day with rows. The signed-in app header shows a small 資料異常 warning only when the
+status is 異常; there is no e-mail or push.
+
+**External sources.** The per-source table uses what is already recorded: PTT (every
+run: requests, blocked, failed, against `SOCIAL_PTT_DAILY_BUDGET`), the news feeds
+(only today's counter is kept; cap `NEWS_FEED_REQUESTS_PER_DAY`), the AI model (daily
+usage counters; the cap is per user), and the broker quote budget when the quote
+collector is enabled (Redis, two days, best effort). The exchanges, TAIFEX, MOPS,
+TDCC and the other official sources record no request counts and no blocks: for them
+the table shows the number of collection records per day (`fetch_coverage`, ok plus
+empty) and, for symbol syncs, failed jobs; the response says so (`mode: "records"`).
+Nothing was added to request paths.
+
+**Performance.** One grouped query per table for the whole window (41 datasets, 45
+statements in all), never per day or per symbol; the answer is cached for 60 seconds so the
+header polling it costs nothing.
+
+**API** (signed-in callers; there is no admin role): `GET /api/v1/data-health?days=30`
+and `GET /api/v1/data-health/status` (see `docs/API.md`). The page is `/data-health`,
+reached from the command palette; the grid scrolls sideways on a phone.
+
+**Known limits.** A day only counts as missing from the day collection began (the first
+stored row). A dataset that has never stored a row is 留意, not a gap. The 1-minute
+bars are checked by row count per trading day.
 
 ### News pipeline (消息面)
 
@@ -1035,6 +1106,8 @@ Current strategy mechanics:
 - `users`, `user_sessions`, `usage_counters`
 - `watchlist_items`
 - `ai_advice`, `ai_advice_outcomes`
+
+(The data-health page reads these tables and adds none.)
 
 The first migration is under `migrations/versions/0001_initial.py`.
 
