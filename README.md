@@ -767,12 +767,47 @@ the next 5 / 20 / 60 sessions, starting from the close of the session after the 
 - per metric and score: the rank correlation (IC) with the forward return, the return of five
   value buckets, and the same for the early and the late part of the sample;
 - per preset: its top 20 against the average liquid stock, how often it won, early / late, and
-  a figure over non-overlapping windows net of about 0.585% round-trip cost.
+  a figure over non-overlapping windows net of about 0.585% round-trip cost. It also gives the
+  figures on sample dates when the market itself fell (`down_market_dates`,
+  `raw_down_market_pct`, `excess_down_market_pct`) and rose (`up_market_dates`,
+  `excess_up_market_pct`).
 
-The worker runs it outside the trading session when there is no report for the current
-version or the newest one is at least 5 sessions old, at most once per 6 hours
-(`FACTOR_STUDY_ENABLED`, default on). It is a record of the past, not a forecast, and the
-sample is short; the `notes` say so and the page shows them.
+A day only one of the two markets published is not a complete session and is not a sample date,
+but a stock's move on such a day is carried into its next session, so no return is lost. A stock
+that stops trading during a holding window (suspended, delisted) keeps its last price for the
+rest of the window; it is not dropped, since dropping it would measure only the survivors. A
+stock with no row on the purchase session is not counted, because it could not be bought.
+
+`report.curves` holds one equity curve per preset. The preset's top 20 is bought at the close
+of the session after a sample date, held in equal weights (weights drift with prices) and
+replaced every 20 sessions; every purchase pays 0.1425% and every sale 0.4425% (fee plus
+transaction tax), no slippage. The benchmark is the whole liquid universe of the same date held
+the same way, with no costs. Its fields are `points` (`day`, `equity`, `benchmark`, both
+starting at 1, one point per 5 sessions), `total_return_pct`, `benchmark_return_pct`,
+`excess_return_pct`, `max_drawdown_pct`, `benchmark_max_drawdown_pct`, `avg_turnover`,
+`cost_paid_pct`, `rebalances`, `periods`, `period_win_share` (share of holding periods that
+beat the benchmark, each period carrying its own switching cost) and `start_excess_pct` (the
+excess return when the first purchase is made one, two or three sample dates later: how much
+the starting week matters). A curve starts on the first sample date the preset lists at least
+5 stocks, and is left out when fewer than 6 holding periods follow.
+
+The preset lists are taken from all stocks under each preset's own filters (their liquidity
+floors differ and can be below NT$20M), while the benchmark is the NT$20M liquid universe;
+small, illiquid names cost more to trade than the figures assume.
+
+The `potential` preset's rules were chosen on 2026-12-05 after looking at this same history, so
+its record up to that date is in-sample and flatters it. Its preset records carry
+`designed_on`, `after_design_dates` and `excess_after_design_pct` (the sample dates after the
+design date, the only fair test); the page says so above the record. Other presets have
+`designed_on: null`.
+
+The worker runs it when there is no report for the current version or the newest one is at
+least 5 sessions old, at most once per 6 hours (`FACTOR_STUDY_ENABLED`, default on), never
+between 08:00 and 15:00 Taipei on weekdays; a run that is still going when the session opens
+stops and starts again later, it gives up after 3 hours, and it ends its database read
+transaction between sample dates so it never holds table locks for the whole run. A run takes
+several minutes. It is a record of the past, not a forecast, and the sample is short; the
+`notes` say so and the page shows them.
 
 ## All listed stocks, quick view and watchlist
 
