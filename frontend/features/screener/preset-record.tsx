@@ -1,4 +1,4 @@
-import type { ScreenerStudyReport } from "@/lib/api/types";
+import type { ScreenerStudyReport, StudySelectionRecord } from "@/lib/api/types";
 import { PresetCurve } from "./preset-curve";
 import {
   formatShare,
@@ -9,6 +9,22 @@ import {
   VERDICT_TEXT,
   verdictTone,
 } from "./study-model";
+
+/** The line about the sample dates after the rules were designed; says so when there are none. */
+function AfterDesignLine({ record }: { record: StudySelectionRecord }) {
+  if (!record.designed_on) return null;
+  const dates = record.after_design_dates;
+  const excess = record.excess_after_design_pct;
+  if (typeof dates !== "number" || dates <= 0 || typeof excess !== "number") {
+    return <span className="num">訂下條件後還沒有可計算的取樣日</span>;
+  }
+  const tone = excess > 0 ? "tone-up" : excess < 0 ? "tone-down" : "tone-flat";
+  return (
+    <span className="num">
+      訂下條件後的 {dates} 個取樣日：平均超額 <span className={tone}>{formatStudyPct(excess)}</span>
+    </span>
+  );
+}
 
 /** The selected preset's past record at 20 and 60 sessions; nothing until a record exists. */
 export function PresetRecord({
@@ -29,13 +45,23 @@ export function PresetRecord({
   if (!main) return null;
   const verdict = selectionVerdict(main);
   const curve = presetCurve(report, presetKey);
+  /** Set when any record of this preset was designed after looking at the history. */
+  const designedOn = records.find((row) => row.designed_on)?.designed_on ?? null;
 
   return (
     <section className="sc-record" aria-label={`${presetLabel ?? "策略"}的過去表現`}>
       <div className="sc-record-head">
         <h3 className="sc-record-title">過去表現</h3>
-        <span className={`sc-record-verdict tone-${verdictTone(verdict)}`}>{VERDICT_TEXT[verdict]}</span>
+        <span className={`sc-record-verdict tone-${verdictTone(verdict)}`}>
+          {VERDICT_TEXT[verdict]}
+          {designedOn ? "（樣本內）" : null}
+        </span>
       </div>
+      {designedOn && (
+        <p className="note sc-record-insample">
+          {`這組條件是 ${designedOn} 看過這段歷史資料後才訂的，所以下面的成績屬於「樣本內」，會偏樂觀；真正的考驗是訂下條件之後的日子。`}
+        </p>
+      )}
       <dl className="sc-record-grid">
         {records.map((record) => (
           <div className="sc-record-item" key={record.horizon}>
@@ -79,6 +105,7 @@ export function PresetRecord({
                     ，比平均 {formatStudyPct(record.excess_down_market_pct)}
                   </span>
                 )}
+              <AfterDesignLine record={record} />
             </dd>
           </div>
         ))}

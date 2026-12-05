@@ -7,6 +7,16 @@ export function PresetCurve({ curve, label }: { curve: StudyCurve; label: string
   if (!g) return null;
   const first = curve.points[0];
   const last = curve.points[curve.points.length - 1];
+  /** Excess return when the first purchase is delayed by one, two, … sample dates. */
+  const starts = (curve.start_excess_pct ?? []).filter((value) => typeof value === "number");
+  const startLow = formatStudyPct(Math.min(...starts));
+  const startHigh = formatStudyPct(Math.max(...starts));
+  const startLine =
+    starts.length === 0
+      ? null
+      : starts.length === 1
+        ? `晚 1 週開始買，比平均多 ${startLow}`
+        : `晚 1 至 ${starts.length} 週開始買，比平均多 ${startLow} 至 ${startHigh}`;
 
   return (
     <figure className="sc-curve">
@@ -37,6 +47,7 @@ export function PresetCurve({ curve, label }: { curve: StudyCurve; label: string
         <span className="num">
           換股 {curve.rebalances} 次，已扣交易成本共 {formatStudyPct(-curve.cost_paid_pct)}
         </span>
+        {startLine && <span className="num">{startLine}</span>}
         <span className="num">
           {first.day} 至 {last.day}
         </span>

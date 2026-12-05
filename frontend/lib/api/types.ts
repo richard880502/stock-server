@@ -763,6 +763,11 @@ export type StudySelectionRecord = {
   excess_down_market_pct?: number | null;
   /** The list's own mean return on down-market dates, percent. */
   raw_down_market_pct?: number | null;
+  /** Set when the preset's rules were chosen after looking at the history up to this day. */
+  designed_on?: string | null;
+  /** Sample dates after `designed_on` (the only fair test), and the mean excess on them. */
+  after_design_dates?: number;
+  excess_after_design_pct?: number | null;
 };
 
 /** A preset's top-N list held and rebalanced over the sample period; both series start at 1. */
@@ -778,6 +783,8 @@ export type StudyCurve = {
   benchmark_return_pct: number;
   excess_return_pct: number;
   max_drawdown_pct: number;
+  /** Excess return when the first purchase is made one, two, ... sample dates later. */
+  start_excess_pct?: number[];
   benchmark_max_drawdown_pct: number;
   avg_turnover: number;
   cost_paid_pct: number;

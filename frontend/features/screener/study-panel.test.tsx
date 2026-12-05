@@ -104,6 +104,61 @@ const MARKET_REPORT = {
   ],
 } as unknown as ScreenerStudyReport;
 
+/** A curve fixture shared by the start-week tests. */
+const CURVE = {
+  key: "money_flow",
+  hold_sessions: 5,
+  top_n: 50,
+  rebalances: 19,
+  points: [
+    { day: "2025-01-02", equity: 1, benchmark: 1 },
+    { day: "2025-06-02", equity: 1.18, benchmark: 1.06 },
+    { day: "2026-11-27", equity: 1.42, benchmark: 1.11 },
+  ],
+  total_return_pct: 42,
+  benchmark_return_pct: 11,
+  excess_return_pct: 31,
+  max_drawdown_pct: -6.5,
+  benchmark_max_drawdown_pct: -9.25,
+  avg_turnover: 0.35,
+  cost_paid_pct: 1.4,
+  periods: 19,
+  period_win_share: 0.63,
+};
+
+/** The same report with a design date on both records and out-of-sample figures. */
+const DESIGNED_REPORT = {
+  ...REPORT,
+  presets: [
+    { ...REPORT.presets[0], designed_on: "2025-06-02", after_design_dates: 37, excess_after_design_pct: 1.85 },
+    { ...REPORT.presets[1], designed_on: "2025-06-02", after_design_dates: 18, excess_after_design_pct: -0.4 },
+  ],
+} as unknown as ScreenerStudyReport;
+
+/** The same report with a design date but no sample dates after it yet. */
+const PENDING_REPORT = {
+  ...REPORT,
+  presets: [{ ...REPORT.presets[0], designed_on: "2025-06-02", after_design_dates: 0, excess_after_design_pct: null }],
+} as unknown as ScreenerStudyReport;
+
+/** A curve that also carries the excess return for three start weeks. */
+const START_REPORT = {
+  ...REPORT,
+  curves: [{ ...CURVE, start_excess_pct: [0.4, 1.2, -0.3] }],
+} as unknown as ScreenerStudyReport;
+
+/** The same curve with a single start week. */
+const ONE_START_REPORT = {
+  ...REPORT,
+  curves: [{ ...CURVE, start_excess_pct: [0.8] }],
+} as unknown as ScreenerStudyReport;
+
+/** The same curve with an empty start-week list. */
+const EMPTY_START_REPORT = {
+  ...REPORT,
+  curves: [{ ...CURVE, start_excess_pct: [] }],
+} as unknown as ScreenerStudyReport;
+
 const html = (node: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(node);
 
 describe("PresetRecord", () => {
@@ -139,6 +194,38 @@ describe("PresetRecord", () => {
     expect(out).not.toContain("大盤下跌的");
     expect(out).not.toContain("個取樣日：名單本身平均");
   });
+  it("flags the record as in-sample when the rules were designed after looking at the history", () => {
+    const out = html(
+      createElement(PresetRecord, { report: DESIGNED_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(out).toContain('<p class="note sc-record-insample">');
+    expect(out).toContain("這組條件是 2025-06-02 看過這段歷史資料後才訂的");
+    expect(out).toContain("所以下面的成績屬於「樣本內」，會偏樂觀；真正的考驗是訂下條件之後的日子。");
+    expect(out).toContain("過去表現穩定優於平均（樣本內）");
+  });
+  it("says nothing about the design date when no record carries one", () => {
+    const out = html(createElement(PresetRecord, { report: REPORT, presetKey: "money_flow", presetLabel: "資金流入" }));
+    expect(out).not.toContain("sc-record-insample");
+    expect(out).not.toContain("樣本內");
+    expect(out).toContain("過去表現穩定優於平均");
+  });
+  it("shows the out-of-sample line when the record has sample dates after the design date", () => {
+    const out = html(
+      createElement(PresetRecord, { report: DESIGNED_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(out).toContain("訂下條件後的 37 個取樣日：平均超額");
+    expect(out).toContain('class="tone-up">+1.85%');
+    expect(out).toContain("訂下條件後的 18 個取樣日：平均超額");
+    expect(out).toContain('class="tone-down">-0.40%');
+  });
+  it("says there is no computable sample yet when after_design_dates is 0", () => {
+    const out = html(
+      createElement(PresetRecord, { report: PENDING_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(out).toContain("訂下條件後還沒有可計算的取樣日");
+    expect(out).not.toContain("訂下條件後的");
+    expect(out).toContain("sc-record-insample");
+  });
 });
 
 describe("PresetCurve", () => {
@@ -159,6 +246,29 @@ describe("PresetCurve", () => {
   it("renders no figure when the report has no curve", () => {
     const out = html(createElement(PresetRecord, { report: REPORT, presetKey: "money_flow", presetLabel: "資金流入" }));
     expect(out).not.toContain("sc-curve");
+  });
+  it("shows the start-week range when the curve carries those figures", () => {
+    const out = html(
+      createElement(PresetRecord, { report: START_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(out).toContain("晚 1 至 3 週開始買，比平均多 -0.30% 至 +1.20%");
+  });
+  it("uses the singular wording for a single start week", () => {
+    const out = html(
+      createElement(PresetRecord, { report: ONE_START_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(out).toContain("晚 1 週開始買，比平均多 +0.80%");
+    expect(out).not.toContain("晚 1 至");
+  });
+  it("leaves the start-week line out when the field is missing or empty", () => {
+    const missing = html(
+      createElement(PresetRecord, { report: MARKET_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    const empty = html(
+      createElement(PresetRecord, { report: EMPTY_START_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(missing).not.toContain("週開始買");
+    expect(empty).not.toContain("週開始買");
   });
 });
 
