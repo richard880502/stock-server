@@ -266,3 +266,17 @@ async def test_release_read_transaction_ends_the_open_transaction(sessions) -> N
         assert not session.in_transaction()
         await repo.release_read_transaction()  # nothing open: a no-op
         assert await repo.get_paper_account(account.id) is not None  # still usable
+
+
+async def test_proposals_are_found_by_the_orders_they_were_accepted_into(sessions) -> None:
+    account = await make_account(sessions)
+    accepted, other = proposal(account), proposal(account, symbol="ZZ8.TW")
+    await add(sessions, accepted)
+    await add(sessions, other)
+    order = order_for(account)
+    async with sessions() as session:
+        repo = PostgresQuantRepository(session)
+        assert await repo.accept_paper_proposal(accepted.id, order, now=NOW)
+        assert await repo.list_paper_proposals_for_orders([]) == []
+        found = await repo.list_paper_proposals_for_orders([order.id, uuid4()])
+    assert [p.id for p in found] == [accepted.id] and found[0].order_id == order.id

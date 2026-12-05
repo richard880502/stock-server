@@ -9,14 +9,21 @@ import pytest
 from paper_support import Clock, at, new_user, stock_row
 
 from quant_signal.application.paper_jobs import ledger_entries
-from quant_signal.application.paper_review import PaperReviewService, opened_holdings
-from quant_signal.application.paper_trading import PaperNotFound, PaperService
-from quant_signal.domain.models import FactorScores, RiskFlag, SignalSnapshot
+from quant_signal.application.paper_review import (
+    PaperReviewService,
+    benchmark_for,
+    by_date,
+    opened_holdings,
+)
+from quant_signal.application.paper_trading import PaperInvalid, PaperNotFound, PaperService
+from quant_signal.domain.models import Bar, RiskFlag
 from quant_signal.domain.paper import AccountCreate, PaperFillRecord, PaperOrderRecord
+from quant_signal.domain.paper_actions import CorporateActionRecord
 from quant_signal.domain.paper_proposals import ProposalRecord
 from quant_signal.domain.short_data import DividendEvent
 from quant_signal.infrastructure.memory import MemoryQuantRepository
-from quant_signal.quant.paper_calendar import is_trading_day
+from quant_signal.quant.engine import QuantSignalEngine
+from quant_signal.quant.paper_calendar import is_trading_day, previous_trading_day
 
 SYMBOL = "1101.TW"
 LAST = date(2026, 12, 1)  # newest stored session
@@ -110,8 +117,8 @@ async def _accept(repo, account_id, user, order, *, stop, target) -> None:
     )
 
 
-def _service(repo) -> PaperReviewService:
-    return PaperReviewService(repo, clock=Clock(at(LAST, 18)))
+def _service(repo, now: datetime | None = None) -> PaperReviewService:
+    return PaperReviewService(repo, clock=Clock(now or at(LAST, 18)))
 
 
 def _kinds(position) -> dict[str, str]:
@@ -147,7 +154,7 @@ async def test_manual_position_has_no_stop_and_a_plain_summary() -> None:
     assert _kinds(position) == {"no_stop": "info"}
     assert position.severity == "info"
     assert position.alerts[0].link == f"/stock/{SYMBOL}"
-    assert review.summary.info == 1 and "沒有需要處理" in review.summary.text
+    assert review.summary.info == 1 and "沒有已觸及、接近或變化的項目" in review.summary.text
     assert any("法人說明會" in note for note in review.notes)
 
 
@@ -169,7 +176,7 @@ async def test_stop_crossed_and_target_reached() -> None:
     await _accept(repo, account, user, order, stop=95, target=None)
     review = await _service(repo).review(user, account)
     assert _kinds(review.positions[0])["stop_loss"] == "action"
-    assert review.summary.action == 1 and "1 檔需要處理" in review.summary.text
+    assert review.summary.action == 1 and "1 檔有項目已觸及" in review.summary.text
 
     repo = await _repo(close=112.0)
     user, account = await _account(repo)
@@ -212,7 +219,8 @@ async def test_a_proposal_of_an_earlier_holding_does_not_apply() -> None:
 
 async def test_flow_reversal_needs_buying_at_the_open_then_selling() -> None:
     def flow(day: date) -> int:
-        return 100_000 if day <= BUY_DAY else -2_000_000
+        # 5 sessions before the buy day: +1.5M in all; from the buy day on: -2M a session.
+        return 300_000 if day < BUY_DAY else -2_000_000
 
     repo = await _repo(flow=flow)
     user, account = await _account(repo)
@@ -316,33 +324,112 @@ async def test_concentration_uses_equity_including_cash() -> None:
     )
 
 
-async def test_signal_turn_compares_with_the_day_of_the_buy(monkeypatch) -> None:
-    def snapshot(day: date, action: str, score: float) -> SignalSnapshot:
-        return SignalSnapshot(
-            symbol=SYMBOL,
-            as_of=day,
-            strategy_version="regime_v1",
-            score=score,
-            action=action,
-            regime="neutral",
-            confidence=0.5,
-            factors=FactorScores(
-                trend=50, momentum=50, volume=50, relative_strength=50, risk_quality=50
-            ),
-            data_available_at=datetime.combine(day, time(6), tzinfo=UTC),
-            observations=100,
+def _bars(symbol: str, closes: list[float], last: date) -> list[Bar]:
+    """One bar per trading day ending on ``last``; each is published at 06:00 UTC that day."""
+    days = _sessions(last, len(closes))
+    return [
+        Bar(
+            symbol=symbol,
+            trading_date=day,
+            open=close,
+            high=close * 1.005,
+            low=close * 0.995,
+            close=close,
+            adjusted_close=close,
+            volume=1_000_000,
+            available_at=datetime.combine(day, time(6), tzinfo=UTC),
+            source="test",
         )
+        for day, close in zip(days, closes, strict=True)
+    ]
 
-    async def fake(service, symbol, day):
-        return snapshot(day, "increase", 75) if day == BUY_DAY else snapshot(day, "avoid", 20)
 
-    monkeypatch.setattr(PaperReviewService, "_snapshot", staticmethod(fake))
+def _path(up: int, down: int, drop: float = 0.97) -> list[float]:
+    closes = [100.0 * 1.004**i for i in range(up)]
+    for _ in range(down):
+        closes.append(closes[-1] * drop)
+    return closes
+
+
+async def _with_bars(repo, symbol: str, closes: list[float], bench: list[float] | None = None):
+    await repo.upsert_bars(_bars(symbol, closes, LAST))
+    if bench is not None:
+        await repo.upsert_bars(_bars("^TWII", bench, LAST))
+
+
+def _engine_score(bars: list[Bar], day: date, bench: list[Bar] | None = None):
+    return QuantSignalEngine().analyze(bars, as_of=day, benchmark_bars=bench)
+
+
+async def test_signal_uses_the_stock_pages_benchmark_and_the_session_before_the_buy() -> None:
     repo = await _repo()
     user, account = await _account(repo)
     await _buy(repo, account, lots=1)
+    # Rising for 180 sessions, then a crash that starts on the buy day itself.
+    sessions = _sessions(LAST, 200)
+    crash_from = sessions.index(BUY_DAY)
+    closes = [100.0 * 1.004**i for i in range(crash_from)]
+    closes += [closes[-1] * 0.93**k for k in range(1, len(sessions) - crash_from + 1)]
+    flat = [100.0] * 200
+    await _with_bars(repo, SYMBOL, closes, flat)
+    stock = _bars(SYMBOL, closes, LAST)
+    index = _bars("^TWII", flat, LAST)
+
     (position,) = (await _service(repo).review(user, account)).positions
-    assert position.signal.action == "avoid" and position.signal.open_action == "increase"
-    assert _kinds(position)["signal_turn"] == "action"
+    signal = position.signal
+    assert signal is not None
+    # now: with the benchmark (not the flat 50 of a missing one)
+    with_bench = _engine_score(stock, LAST, index)
+    without = _engine_score(stock, LAST)
+    assert signal.score == round(with_bench.score, 1) and with_bench.score != without.score
+    # at the buy: as it could be seen the session BEFORE the buy day, not with the buy day's bar
+    before = previous_trading_day(BUY_DAY)
+    seen = _engine_score(stock, before, index)
+    same_day = _engine_score(stock, BUY_DAY, index)
+    assert signal.open_score == round(seen.score, 1) and seen.score != same_day.score
+    assert signal.open_action == seen.action.value
+
+
+def test_benchmark_follows_the_market_of_the_symbol() -> None:
+    assert benchmark_for("2330.TW") == "^TWII"
+    assert benchmark_for("6488.TWO") == "^TWOII"
+    assert benchmark_for("0050.TW") == "^TWII"
+
+
+async def test_bars_are_read_from_a_bounded_start_once_per_holding() -> None:
+    repo = await _repo()
+    for extra in ("2330.TW", "2454.TW"):
+        await repo.upsert_market_stock_days(
+            [
+                stock_row(extra, day, close=100.0, name=extra).model_copy(update={"total_net": 0})
+                for day in _sessions(LAST, 30)
+            ]
+        )
+    user, account = await _account(repo, cash=30_000_000)
+    for symbol in (SYMBOL, "2330.TW", "2454.TW"):
+        await _buy(repo, account, lots=1, symbol=symbol)
+    calls: list[tuple] = []
+    original = repo.list_bars
+
+    async def spy(symbol, *, end=None, start=None):
+        calls.append((symbol, start, end))
+        return await original(symbol, end=end, start=start)
+
+    stock_rows: list = []
+    original_rows = repo.list_market_stock_rows
+
+    async def spy_rows(symbols, dates):
+        stock_rows.append((symbols, dates))
+        return await original_rows(symbols, dates)
+
+    repo.list_bars = spy
+    repo.list_market_stock_rows = spy_rows
+    await _service(repo).review(user, account)
+    assert calls and all(start is not None for _, start, _ in calls)
+    assert all((end - start).days <= 200 + 30 for _, start, end in calls)
+    own = [symbol for symbol, _, _ in calls if not symbol.startswith("^")]
+    assert sorted(own) == sorted(set(own))  # one read per holding (the buy was recent)
+    assert len(stock_rows) == 1  # closes and flows of every holding in one query
 
 
 async def test_signal_without_history_is_left_out_and_said() -> None:
@@ -412,3 +499,229 @@ def test_opened_holdings_tracks_the_latest_cycle() -> None:
         SYMBOL: (date(2026, 11, 2), {first})
     }
     assert opened_holdings(fills, through=date(2026, 11, 4)) == {}
+
+
+# --- the fix round ------------------------------------------------------------------------
+
+
+def _event(symbol: str, ex: date, kind: str = "ex_dividend", cash=1.0, stock=None) -> DividendEvent:
+    return DividendEvent(
+        symbol=symbol,
+        ex_date=ex,
+        kind=kind,
+        source="test",
+        cash_dividend_per_share=cash,
+        stock_dividend_per_share=stock,
+        available_at=datetime(2026, 11, 1, tzinfo=UTC),
+    )
+
+
+async def test_as_of_before_the_current_epoch_is_refused() -> None:
+    repo = await _repo()
+    user, account = await _account(repo, now=at(date(2026, 11, 20), 10))
+    service = _service(repo)
+    with pytest.raises(PaperInvalid) as error:
+        await service.review(user, account, date(2026, 11, 19))
+    assert "早於帳戶目前這一期的開始日" in str(error.value) and "2026-11-20" in str(error.value)
+    ok = await service.review(user, account, date(2026, 11, 20))  # the start day itself is fine
+    assert ok.positions == []
+
+
+async def test_as_of_before_a_reset_is_refused() -> None:
+    repo = await _repo()
+    user, account = await _account(repo, now=at(date(2026, 11, 10), 10))
+    await _buy(repo, account, lots=1, day=date(2026, 11, 12))
+    paper = PaperService(repo, clock=Clock(at(date(2026, 11, 26), 10)))
+    await paper.reset_account(user, account, None)
+    with pytest.raises(PaperInvalid):
+        await _service(repo).review(user, account, date(2026, 11, 13))
+    assert (await _service(repo).review(user, account, date(2026, 11, 26))).positions == []
+
+
+async def test_a_future_as_of_is_the_latest_review() -> None:
+    repo = await _repo()
+    user, account = await _account(repo)
+    await _buy(repo, account, lots=1)
+    service = _service(repo)  # today is LAST
+    latest = await service.review(user, account)
+    for later in (LAST, LAST + timedelta(days=3)):
+        assert (await service.review(user, account, later)).model_dump() == latest.model_dump()
+
+
+async def test_ex_date_morning_counts_from_today_not_from_the_newest_stored_session() -> None:
+    repo = await _repo()  # newest stored session: Tue 12/1
+    user, account = await _account(repo)
+    await _buy(repo, account, lots=2)
+    ex_day = date(2026, 12, 2)
+    await repo.upsert_dividend_events(
+        [
+            _event(SYMBOL, ex_day, cash=1.5),
+            _event(SYMBOL, date(2026, 12, 3), cash=2.0),
+            _event(SYMBOL, date(2026, 12, 1), cash=9.0),  # already over
+        ]
+    )
+    review = await _service(repo, at(ex_day, 8, 30)).review(user, account)
+    assert review.as_of == LAST  # the reviewed session is still the newest stored one
+    (position,) = review.positions
+    ex = [a for a in position.alerts if a.kind == "ex_date"]
+    assert [a.severity for a in ex] == ["watch", "watch"]
+    assert ex[0].message.startswith("今天除息") and "NT$3,000" in ex[0].message
+    assert "1 個交易日後" in ex[1].message and "NT$4,000" in ex[1].message
+    assert not any("2026-12-01" in a.message or "NT$18,000" in a.message for a in ex)
+    # the evening before, the same event is one session away
+    evening = await _service(repo, at(LAST, 18)).review(user, account)
+    texts = [a.message for a in evening.positions[0].alerts if a.kind == "ex_date"]
+    assert any(t.startswith("今天除息") for t in texts)  # the 12/1 event is today there
+    assert any("1 個交易日後" in t and "NT$3,000" in t for t in texts)
+
+
+async def test_a_cash_and_a_stock_event_on_one_day_are_both_reported() -> None:
+    repo = await _repo()
+    user, account = await _account(repo)
+    await _buy(repo, account, lots=2)
+    ex_day = date(2026, 12, 4)
+    await repo.upsert_dividend_events(
+        [
+            _event(SYMBOL, ex_day, "ex_dividend", cash=1.0),
+            _event(SYMBOL, ex_day, "ex_rights", cash=None, stock=0.05),
+        ]
+    )
+    (position,) = (await _service(repo).review(user, account)).positions
+    messages = [a.message for a in position.alerts if a.kind == "ex_date"]
+    assert len(messages) == 2
+    assert any("現金股利" in m for m in messages) and any("配 100 股" in m for m in messages)
+
+
+async def test_a_holding_without_a_stored_close_has_no_close_and_no_level_checks() -> None:
+    repo = await _repo()
+    user, account = await _account(repo)
+    order = await _buy(repo, account, lots=1, symbol="2330.TW")  # no market rows for it
+    await _accept(repo, account, user, order, stop=90, target=120)
+    (position,) = (await _service(repo).review(user, account)).positions
+    assert position.close is None and position.close_date is None
+    assert position.stop_distance_pct is None and position.target_distance_pct is None
+    assert {"stop_loss", "take_profit"}.isdisjoint(_kinds(position))
+
+
+async def test_older_holdings_keep_their_stop_beyond_the_newest_200_proposals() -> None:
+    repo = await _repo()
+    user, account = await _account(repo, cash=50_000_000)
+    old = await _buy(repo, account, lots=1, day=date(2026, 11, 20))
+    await _accept(repo, account, user, old, stop=97, target=None)
+    for _ in range(205):  # newer accepted proposals of other (closed) orders
+        other = old.model_copy(update={"id": __import__("uuid").uuid4(), "symbol": "9999.TW"})
+        await repo.add_paper_order(other)
+        await _accept(repo, account, user, other, stop=1, target=None)
+    (position,) = (await _service(repo).review(user, account)).positions
+    assert position.stop_loss == 97.0
+
+
+def _action(account_id, symbol: str, day: date, shares_added: int) -> CorporateActionRecord:
+    return CorporateActionRecord(
+        account_id=account_id,
+        symbol=symbol,
+        ex_date=day,
+        event_kind="ex_rights",
+        entitled_shares=1000,
+        shares_added=shares_added,
+        ex_at=at(day, 8, 30),
+        applied_at=at(day, 8, 30),
+        source="test",
+        source_available_at=at(day, 8),
+    )
+
+
+def _fill(account, order, symbol, side, day, shares):
+    return PaperFillRecord(
+        order_id=order, account_id=account, symbol=symbol, side=side, shares=shares,
+        price=Decimal(1), amount=shares, commission=0, tax=0, filled_at=at(day, 10),
+        price_source="tick", price_time=at(day, 10),
+    )  # fmt: skip
+
+
+def test_opened_holdings_counts_a_stock_dividend() -> None:
+    from uuid import uuid4
+
+    account, buy, sell = uuid4(), uuid4(), uuid4()
+    fills = [
+        _fill(account, buy, SYMBOL, "buy", date(2026, 11, 2), 1000),
+        _fill(account, sell, SYMBOL, "sell", date(2026, 11, 10), 1000),
+    ]
+    bonus = [_action(account, SYMBOL, date(2026, 11, 5), 50)]
+    # the book keeps 50 shares: the holding was never closed
+    assert opened_holdings(fills, bonus, through=date(2026, 11, 30)) == {
+        SYMBOL: (date(2026, 11, 2), {buy})
+    }
+    # without the bonus the cycle closes (and a later buy starts a new one)
+    assert opened_holdings(fills, [], through=date(2026, 11, 30)) == {}
+    # a bonus after the through date is not counted yet
+    assert opened_holdings(fills, bonus, through=date(2026, 11, 4)) == {
+        SYMBOL: (date(2026, 11, 2), {buy})
+    }
+    assert opened_holdings(fills, bonus, through=date(2026, 11, 20)) == {
+        SYMBOL: (date(2026, 11, 2), {buy})
+    }
+
+
+async def test_a_holding_kept_open_by_a_stock_dividend_keeps_its_opening_data() -> None:
+    repo = await _repo()
+    user, account = await _account(repo)
+    order = await _buy(repo, account, lots=1, day=date(2026, 11, 20))
+    await _accept(repo, account, user, order, stop=97, target=None)
+    await repo.apply_paper_corporate_action(_action(account, SYMBOL, date(2026, 11, 23), 50))
+    sold = at(date(2026, 11, 24), 10)
+    sell = order.model_copy(update={"id": __import__("uuid").uuid4(), "side": "sell"})
+    await repo.add_paper_order(sell)
+    fill = _fill(account, sell.id, SYMBOL, "sell", date(2026, 11, 24), 1000)
+    assert await repo.apply_paper_fill(fill, ledger_entries(fill, sold), now=sold)
+    (position,) = (await _service(repo).review(user, account)).positions
+    assert position.shares == 50 and position.opened_on == date(2026, 11, 20)
+    assert position.stop_loss == 97.0
+
+
+def test_by_date_picks_one_row_per_date_the_way_official_rows_does() -> None:
+    first = _row(date(2026, 12, 1), 100.0, -1).model_copy(update={"source": "a_source"})
+    last = _row(date(2026, 12, 1), 101.0, -2).model_copy(update={"source": "z_source"})
+    other = _row(date(2026, 11, 30), 99.0, -3)
+    picked = by_date([last, first, other])
+    assert picked[date(2026, 12, 1)].close == 101.0 and len(picked) == 2
+
+
+async def test_two_sources_for_one_date_are_not_double_counted() -> None:
+    def flow(day: date) -> int:
+        return 300_000 if day < BUY_DAY else -2_000_000
+
+    repo = await _repo(flow=flow)
+    # a second source repeats every row: summing both would double each net
+    await repo.upsert_market_stock_days(
+        [
+            _row(day, 100.0, flow(day)).model_copy(update={"source": "z_second"})
+            for day in _sessions(LAST, 30)
+        ]
+    )
+    user, account = await _account(repo)
+    await _buy(repo, account, lots=1)
+    (position,) = (await _service(repo).review(user, account)).positions
+    # volume 10M a session x 20 = 200M, floor 1M. before-buy net is +1.5M (single) so the
+    # rule fires on the single count; the message must show the single figure, not double.
+    alert = [a for a in position.alerts if a.kind == "flow_reversal"][0]
+    assert "買超 1,500 張" in alert.message and "賣超 10,000 張" in alert.message
+
+
+async def test_the_open_days_own_buying_does_not_count_as_before_the_buy() -> None:
+    def flow(day: date) -> int:
+        if day == BUY_DAY:
+            return 50_000_000  # the buy day itself: published after the close
+        return 0 if day < BUY_DAY else -2_000_000
+
+    repo = await _repo(flow=flow)
+    user, account = await _account(repo)
+    await _buy(repo, account, lots=1)
+    assert "flow_reversal" not in _kinds((await _service(repo).review(user, account)).positions[0])
+
+
+async def test_a_tiny_institutional_net_does_not_trigger() -> None:
+    repo = await _repo(flow=lambda day: 100 if day < BUY_DAY else -100)
+    user, account = await _account(repo)
+    await _buy(repo, account, lots=1)
+    assert "flow_reversal" not in _kinds((await _service(repo).review(user, account)).positions[0])

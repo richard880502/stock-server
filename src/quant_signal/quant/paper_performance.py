@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -89,13 +90,28 @@ class _Cycle:
     sources: set[str] = field(default_factory=set)
 
 
+@dataclass(frozen=True)
+class TradeHistory:
+    trades: list[ClosedTrade]  # oldest close first
+    open_positions: int  # cycles still open: symbols held at the end of the history
+
+
 def closed_trades(
     fills: Iterable[FillLike],
     actions: Iterable[ActionLike],
     realized: Mapping[UUID, int],
     sources: Mapping[UUID, str] | None = None,
 ) -> list[ClosedTrade]:
-    """Closed trades of one account epoch, oldest close first.
+    return trade_history(fills, actions, realized, sources).trades
+
+
+def trade_history(
+    fills: Iterable[FillLike],
+    actions: Iterable[ActionLike],
+    realized: Mapping[UUID, int],
+    sources: Mapping[UUID, str] | None = None,
+) -> TradeHistory:
+    """Closed trades of one account epoch, oldest close first, and how many cycles are open.
 
     ``realized`` is the book's realised P&L per sell fill (``Book.realized_by_fill``, from
     ``application/paper_actions.realized_by_fill``: this module never replays fills itself).
@@ -130,7 +146,7 @@ def closed_trades(
         if cycle.shares == 0:
             del open_cycles[item.symbol]
             trades.append(_finish(item.symbol, cycle, day))
-    return trades
+    return TradeHistory(trades, len(open_cycles))
 
 
 def _finish(symbol: str, cycle: _Cycle, closed_on: date) -> ClosedTrade:
@@ -223,15 +239,32 @@ class Bucket:
 def pnl_histogram(
     trades: Iterable[ClosedTrade], edges: Sequence[float] = HISTOGRAM_EDGES
 ) -> list[Bucket]:
-    """Trades per P&L-percent bucket ``[lo, hi)``; a trade without a percent is left out."""
+    """Trades per P&L-percent bucket ``[lo, hi)``; a trade without a percent is left out.
+
+    A trade with exactly zero P&L sits in its own zero-width bucket ``[0, 0]`` right
+    before the first bucket of gains, so it is never counted as a profit (it matches
+    ``TradeStats.flats``). A loss that rounds to -0.00% stays on the loss side of zero
+    and a gain that rounds to 0.00% on the gain side.
+    """
     counts = [0] * (len(edges) + 1)
+    flat = 0
     for trade in trades:
         if trade.pnl_pct is None:
             continue
-        slot = sum(1 for edge in edges if trade.pnl_pct >= edge)
-        counts[slot] += 1
+        if trade.pnl == 0:
+            flat += 1
+            continue
+        pct = trade.pnl_pct
+        if trade.pnl < 0 and pct >= 0:
+            pct = -0.001
+        elif trade.pnl > 0 and pct < 0:
+            pct = 0.0
+        counts[sum(1 for edge in edges if pct >= edge)] += 1
     bounds: list[float | None] = [None, *edges, None]
-    return [Bucket(bounds[i], bounds[i + 1], counts[i]) for i in range(len(counts))]
+    buckets = [Bucket(bounds[i], bounds[i + 1], counts[i]) for i in range(len(counts))]
+    at_zero = next((i for i, b in enumerate(buckets) if b.lo == 0), len(buckets))
+    buckets.insert(at_zero, Bucket(0.0, 0.0, flat))
+    return buckets
 
 
 # --- drawdown --------------------------------------------------------------------------
@@ -274,23 +307,62 @@ def max_drawdown(dates: Sequence[date], values: Sequence[float]) -> Drawdown | N
     )
 
 
-def rebase(values: Sequence[float | None]) -> list[float | None]:
-    """Scale a series to 100 at its first present value (``None`` stays ``None``)."""
-    base = next((v for v in values if v is not None and v > 0), None)
-    if base is None:
-        return [None] * len(values)
-    return [None if v is None else round(v / base * 100, 4) for v in values]
+# --- time-weighted index against a base before the window ----------------------------
 
 
-def return_pct(values: Sequence[float | None]) -> float | None:
-    """Total change from the first to the last present value, in percent."""
-    present = [v for v in values if v is not None]
-    if len(present) < 2 or present[0] <= 0:
-        return None
-    return round((present[-1] / present[0] - 1) * 100, 2)
+def window_index(factors: Sequence[Decimal | float], start: int) -> list[float]:
+    """Index (100 = the close before ``factors[start]``) after each daily factor from ``start``.
+
+    ``factors`` are the account's daily time-weighted factors from the opening cash on
+    (``application.paper_transfers.twr_factors``), so ``start = 0`` measures from the opening
+    cash and a later ``start`` from the close of the point before the window: the window's
+    first step, its transfers included, is chained like any other.
+    """
+    base = Decimal(1)
+    for factor in factors[:start]:
+        base *= Decimal(factor)
+    out: list[float] = []
+    running = base
+    for factor in factors[start:]:
+        running *= Decimal(factor)
+        out.append(round(float(running / base * 100), 4))
+    return out
+
+
+def benchmark_index(base_close: float | None, closes: Sequence[float | None]) -> list[float | None]:
+    """The index closes rebased to 100 at ``base_close`` (the close of the base day);
+    ``None`` where a day has no close, and everywhere without a base close."""
+    if base_close is None or base_close <= 0:
+        return [None] * len(closes)
+    return [None if c is None else round(c / base_close * 100, 4) for c in closes]
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """Account and index over the SAME period: the base day through the last day on which
+    both have a value."""
+
+    through: date | None
+    account_return_pct: float | None
+    benchmark_return_pct: float | None
+    excess_pct: float | None
+
+
+def compare_period(
+    dates: Sequence[date], account: Sequence[float], benchmark: Sequence[float | None]
+) -> Comparison:
+    last = max((i for i, v in enumerate(benchmark) if v is not None), default=None)
+    if last is None:
+        return Comparison(None, None, None, None)
+    account_ret = round(account[last] - 100, 2)
+    benchmark_ret = round(float(benchmark[last]) - 100, 2)  # type: ignore[arg-type]
+    excess = round(account_ret - benchmark_ret, 2)
+    return Comparison(dates[last], account_ret, benchmark_ret, excess)
 
 
 # --- plain-rule commentary -------------------------------------------------------------
+# Every sentence states what the numbers are; none tells the reader what to do or what
+# will happen.
 
 
 @dataclass(frozen=True)
@@ -315,7 +387,8 @@ def insights(
 ) -> list[Insight]:
     """What the numbers say, by fixed rules (no model involved). Every rule that reads a
     statistic needs at least ``MIN_TRADES`` closed trades (or ``MIN_DAYS`` equity days for
-    the benchmark rules); below that the only line says the sample is too small."""
+    the benchmark rules); below that the only line says the sample is too small.
+    ``account_return`` / ``benchmark_return`` are over the same period (``compare_period``)."""
     out: list[Insight] = []
     if stats.count < MIN_TRADES:
         if stats.count == 0:
@@ -351,17 +424,16 @@ def _trade_rules(stats: TradeStats, by_origin: Mapping[str, TradeStats]) -> list
             out.append(
                 Insight(
                     "high_win_small_gain",
-                    f"勝率高但賺少賠多：勝率 {win_rate:.0%}，但賺的時候平均只賺 "
-                    f"{_money(avg_win)}，賠的時候平均賠 {_money(avg_loss)}。"
-                    "少數幾筆大虧就會吃掉很多小賺。",
+                    f"勝率高但賺少賠多：勝率 {win_rate:.0%}，賺的交易平均賺 {_money(avg_win)}，"
+                    f"賠的交易平均賠 {_money(avg_loss)}，每筆賠的金額比每筆賺的大。",
                 )
             )
         elif win_rate < 0.5 and avg_win > -avg_loss:
             out.append(
                 Insight(
                     "low_win_big_gain",
-                    f"勝率不到五成（{win_rate:.0%}），但賺的時候平均賺 {_money(avg_win)}，"
-                    f"賠的時候平均賠 {_money(avg_loss)}，賺的比賠的多。",
+                    f"勝率不到五成（{win_rate:.0%}），賺的交易平均賺 {_money(avg_win)}，"
+                    f"賠的交易平均賠 {_money(avg_loss)}，每筆賺的金額比每筆賠的大。",
                 )
             )
     if stats.expectancy is not None:
@@ -369,17 +441,18 @@ def _trade_rules(stats: TradeStats, by_origin: Mapping[str, TradeStats]) -> list
             out.append(
                 Insight(
                     "positive_expectancy",
-                    f"平均每筆賺 {_money(stats.expectancy)}（已扣手續費與交易稅）。",
+                    f"每筆交易平均獲利 {_money(stats.expectancy)}（已扣手續費與交易稅）。",
                 )
             )
         elif stats.expectancy < 0:
             out.append(
                 Insight(
                     "negative_expectancy",
-                    f"平均每筆虧 {_money(stats.expectancy)}（已含手續費與交易稅），"
-                    "照目前的做法，交易越多虧得越多。",
+                    f"每筆交易平均虧損 {_money(stats.expectancy)}（已含手續費與交易稅）。",
                 )
             )
+        else:
+            out.append(Insight("flat_expectancy", "每筆交易平均損益為 0。"))
     ai, manual = by_origin.get("ai"), by_origin.get("manual")
     if (
         ai is not None
@@ -389,14 +462,17 @@ def _trade_rules(stats: TradeStats, by_origin: Mapping[str, TradeStats]) -> list
         and ai.expectancy_pct is not None
         and manual.expectancy_pct is not None
     ):
-        better = "AI 提案" if ai.expectancy_pct > manual.expectancy_pct else "自己下單"
-        out.append(
-            Insight(
-                "origin_compare",
-                f"AI 提案的平均每筆報酬 {ai.expectancy_pct:+.2f}%，自己下單 "
-                f"{manual.expectancy_pct:+.2f}%，目前{better}的表現較好。",
-            )
+        head = (
+            f"AI 提案的平均每筆報酬 {ai.expectancy_pct:+.2f}%（{ai.count} 筆），"
+            f"自己下單 {manual.expectancy_pct:+.2f}%（{manual.count} 筆），"
         )
+        if ai.expectancy_pct > manual.expectancy_pct:
+            tail = "AI 提案的平均報酬較高。"
+        elif ai.expectancy_pct < manual.expectancy_pct:
+            tail = "自己下單的平均報酬較高。"
+        else:
+            tail = "兩者的平均報酬相同。"
+        out.append(Insight("origin_compare", head + tail))
     return out
 
 
@@ -411,11 +487,11 @@ def _benchmark_rules(
         gap = account_return - benchmark_return
         pair = f"帳戶 {account_return:+.2f}%、加權指數 {benchmark_return:+.2f}%"
         if gap > 0:
-            text = f"期間報酬：{pair}，贏過大盤 {gap:.2f} 個百分點。"
+            text = f"同一段期間報酬：{pair}，帳戶高出 {gap:.2f} 個百分點。"
         elif gap < 0:
-            text = f"期間報酬：{pair}，輸給大盤 {-gap:.2f} 個百分點。"
+            text = f"同一段期間報酬：{pair}，帳戶低了 {-gap:.2f} 個百分點。"
         else:
-            text = f"期間報酬：{pair}，和大盤持平。"
+            text = f"同一段期間報酬：{pair}，兩者相同。"
         out.append(Insight("vs_benchmark", text))
     if (
         account_drawdown is not None
@@ -425,8 +501,8 @@ def _benchmark_rules(
         out.append(
             Insight(
                 "deeper_drawdown",
-                f"最大回撤 {account_drawdown.depth_pct:.2f}%，比同期加權指數的 "
-                f"{benchmark_drawdown.depth_pct:.2f}% 深很多，波動比大盤更大。",
+                f"最大回撤：帳戶 {account_drawdown.depth_pct:.2f}%，同期加權指數 "
+                f"{benchmark_drawdown.depth_pct:.2f}%，帳戶的回落幅度較深。",
             )
         )
     return out

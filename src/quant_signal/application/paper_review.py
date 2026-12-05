@@ -5,23 +5,28 @@ events, risk flags) and runs the pure rules of ``quant/paper_review``. No LLM, n
 vendor call, no write. ``as_of`` works like the other point-in-time reads: the book is the
 fills and corporate actions up to that session, prices are that session's official closes,
 and an event or flag counts only when it had been published by the end of that date.
+
+Without ``as_of`` (or with a date that is not before today) the review is "the latest": the
+book as it is now, the newest stored official close, and dividend dates counted from today
+(Taipei), so on an ex-date morning, before that day's rows exist, the event reads "today".
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from datetime import UTC, date, datetime, time
+from collections.abc import Callable, Iterable
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+from quant_signal.application.data_sync import TpexDataSyncService, TwseDataSyncService
 from quant_signal.application.paper_actions import load_book
-from quant_signal.application.paper_market import owned
-from quant_signal.application.paper_trading import PaperNotFound
-from quant_signal.application.services import SignalService
+from quant_signal.application.paper_market import account_start_date, owned
+from quant_signal.application.paper_trading import PaperInvalid, PaperNotFound
 from quant_signal.domain.etf import is_etf_symbol
-from quant_signal.domain.models import SignalSnapshot
+from quant_signal.domain.models import Bar, SignalSnapshot
 from quant_signal.domain.paper import PaperAccountRecord, PaperFillRecord
+from quant_signal.domain.paper_actions import CorporateActionRecord
 from quant_signal.domain.paper_review import (
     HoldingsReview,
     ReviewAlert,
@@ -32,13 +37,29 @@ from quant_signal.domain.paper_review import (
 )
 from quant_signal.domain.tw_trading import BOARD_LOT
 from quant_signal.quant import paper_review as rules
-from quant_signal.quant.paper_calendar import TAIPEI, local_date, next_trading_day
+from quant_signal.quant.engine import QuantSignalEngine
+from quant_signal.quant.paper_calendar import (
+    TAIPEI,
+    is_trading_day,
+    local,
+    local_date,
+    next_trading_day,
+    previous_trading_day,
+)
 from quant_signal.quant.paper_matching import to_money
 from quant_signal.quant.paper_review import Alert, Thresholds
 
 D = Decimal
-PROPOSAL_PAGE = 200
+# Calendar days of daily bars read for one signal. The engine looks at the last 61 closes
+# (plus 25 for the trend line), about 90 calendar days; 200 leaves a wide margin and is far
+# less than a symbol's full history.
+BAR_LOOKBACK_DAYS = 200
+# "Signal when bought" reuses the bars read for today when the day before the buy is this
+# close to today (its 200-day window then still holds the 90 days it needs).
+BAR_REUSE_DAYS = 60
 CONFERENCE_NOTE = "法人說明會沒有公開的結構化資料來源，本系統未收錄，所以不會提醒。"
+
+HoldingCycle = tuple[date, set[UUID]]  # (opened on, ids of the buy orders since)
 
 
 def _cutoff(day: date) -> datetime:
@@ -50,30 +71,52 @@ def _pct(numerator: int, denominator: int) -> float:
     return round(numerator / denominator * 100, 2) if denominator else 0.0
 
 
+def benchmark_for(symbol: str) -> str:
+    """The index the stock page compares ``symbol`` with: the sync service's own index
+    symbol for its market (^TWII for listed, ^TWOII for OTC)."""
+    service = TpexDataSyncService if symbol.upper().endswith(".TWO") else TwseDataSyncService
+    return service.index_symbol
+
+
+def by_date(rows: Iterable[Any]) -> dict[date, Any]:
+    """One row per trading date. Several sources can hold the same date; the choice is the
+    one ``paper_market._official_rows`` makes (rows sorted by date then source, the last
+    wins), so closes here agree with the rest of paper trading."""
+    return {r.trading_date: r for r in sorted(rows, key=lambda r: (r.trading_date, r.source))}
+
+
 def opened_holdings(
-    fills: list[PaperFillRecord], *, through: date
-) -> dict[str, tuple[date, set[UUID]]]:
+    fills: list[PaperFillRecord],
+    actions: list[CorporateActionRecord] = (),  # type: ignore[assignment]
+    *,
+    through: date,
+) -> dict[str, HoldingCycle]:
     """Per currently held symbol: the date its present holding was opened (shares went from
     zero to positive) and the ids of the buy orders that filled since.
 
-    Only fills are walked: a stock dividend never opens a holding from zero.
+    Fills and company actions are walked together in the book's own order (time, an action
+    before a fill at the same instant, then id), and a stock dividend adds shares, so a
+    holding that only a bonus keeps open is still open here, as in the book.
     """
+    events: list[tuple[datetime, int, str, Any]] = [
+        (f.filled_at, 1, str(f.id), f) for f in fills if local_date(f.filled_at) <= through
+    ] + [(a.ex_at, 0, str(a.id), a) for a in actions if a.ex_date <= through]
+    events.sort(key=lambda e: e[:3])
     held: dict[str, int] = {}
-    state: dict[str, tuple[date, set[UUID]]] = {}
-    for fill in sorted(fills, key=lambda f: (f.filled_at, str(f.id))):
-        day = local_date(fill.filled_at)
-        if day > through:
-            break
-        shares = held.get(fill.symbol, 0)
-        if fill.side == "buy":
+    state: dict[str, HoldingCycle] = {}
+    for when, order, _, item in events:
+        shares = held.get(item.symbol, 0)
+        if order == 0:  # a company action
+            held[item.symbol] = shares + item.shares_added
+        elif item.side == "buy":
             if shares <= 0:
-                state[fill.symbol] = (day, set())
-            state[fill.symbol][1].add(fill.order_id)
-            held[fill.symbol] = shares + fill.shares
+                state[item.symbol] = (local_date(when), set())
+            state[item.symbol][1].add(item.order_id)
+            held[item.symbol] = shares + item.shares
         else:
-            held[fill.symbol] = max(0, shares - fill.shares)
-            if held[fill.symbol] == 0:
-                state.pop(fill.symbol, None)
+            held[item.symbol] = shares - min(item.shares, shares)
+            if held[item.symbol] == 0:
+                state.pop(item.symbol, None)
     return {s: v for s, v in state.items() if held.get(s, 0) > 0}
 
 
@@ -88,12 +131,12 @@ def summarize(positions: list[ReviewPosition]) -> ReviewSummary:
         if counts["action"] or counts["watch"]:
             parts = []
             if counts["action"]:
-                parts.append(f"{counts['action']} 檔需要處理")
+                parts.append(f"{counts['action']} 檔有項目已觸及")
             if counts["watch"]:
-                parts.append(f"{counts['watch']} 檔要留意")
+                parts.append(f"{counts['watch']} 檔有項目接近或變化")
             text += "、".join(parts) + "。"
         else:
-            text += "今天沒有需要處理或特別留意的事項。"
+            text += "沒有已觸及、接近或變化的項目。"
     return ReviewSummary(positions=len(positions), text=text, **counts)
 
 
@@ -108,6 +151,7 @@ class PaperReviewService:
         self.repo = repo
         self.clock = clock or (lambda: datetime.now(UTC))
         self.th = thresholds
+        self.engine = QuantSignalEngine()
 
     async def review(
         self, user_id: UUID, account_id: UUID, as_of: date | None = None
@@ -116,13 +160,23 @@ class PaperReviewService:
         if not owned(account, user_id):
             raise PaperNotFound("找不到這個模擬帳戶")
         assert account is not None
+        now = self.clock()
+        today = local(now).date()
+        if as_of is not None and as_of >= today:
+            as_of = None  # today or later: the latest review
+        start = account_start_date(account)
+        if as_of is not None and as_of < start:
+            raise PaperInvalid(
+                f"這個日期早於帳戶目前這一期的開始日（{start.isoformat()}），"
+                "這一期之前沒有持股紀錄，無法檢視"
+            )
         sessions = await self.repo.list_market_trading_dates(
             None, as_of=as_of, limit=self.th.flow_long_sessions
         )
         if not sessions:
-            return self._empty(account, as_of, None, ["還沒有任何行情資料，無法檢視持股。"])
+            return self._empty(account, as_of, None, today, ["還沒有任何行情資料，無法檢視持股。"])
         day = sessions[0]  # newest first
-        cutoff = _cutoff(as_of) if as_of is not None else self.clock()
+        cutoff = _cutoff(as_of) if as_of is not None else now
 
         # Latest review: the book as it is right now (a buy made today, before today's
         # official row exists, is included). Past review: the book at the end of ``day``.
@@ -132,42 +186,49 @@ class PaperReviewService:
         ledger = await self.repo.list_paper_ledger(account.id, account.epoch)
         cash = sum(e.amount for e in ledger if through is None or local_date(e.at) <= through)
         if not states:
-            return self._empty(account, as_of, day, [CONFERENCE_NOTE], cash=cash)
+            return self._empty(account, as_of, day, today, [CONFERENCE_NOTE], cash=cash)
 
         symbols = [s.symbol for s in states]
-        closes = await self._closes(symbols, sessions, day)
-        notes = [CONFERENCE_NOTE]
-        market_values = {}
-        for state in states:
-            price = closes.get(state.symbol)
-            close = price[0] if price else state.avg_cost.quantize(D("0.01"))
-            market_values[state.symbol] = to_money(D(state.shares) * close)
-        equity = cash + sum(market_values.values())
-
         fills = await self.repo.list_paper_fills(account.id, epoch=account.epoch)
-        opened = opened_holdings(fills, through=through or date.max)
-        levels = await self._levels(account, opened)
-        dividends = await self._dividends(symbols, day, cutoff)
-        flags = await self._flags(symbols, cutoff)
-        signal_service = SignalService(self.repo)  # no auto_sync: a read never queues a sync
+        actions = await self.repo.list_paper_corporate_actions(account.id, epoch=account.epoch)
+        opened = opened_holdings(fills, actions, through=through or date.max)
+        calendar = await self._calendar(sessions, day, opened)
+        rows = await self._official_rows(symbols, sessions, calendar, opened, day)
+        closes = {s: self._latest_close(rows.get(s, {}), day) for s in symbols}
 
-        rows: list[ReviewPosition] = []
+        notes = [CONFERENCE_NOTE]
+        values: dict[str, int] = {}
+        for state in states:
+            close = closes[state.symbol]
+            price = close[0] if close else state.avg_cost.quantize(D("0.01"))
+            values[state.symbol] = to_money(D(state.shares) * price)
+        equity = cash + sum(values.values())
+
+        levels = await self._levels(opened)
+        anchor = today if as_of is None else day
+        dividends = await self._dividends(symbols, anchor, as_of is None, cutoff)
+        flags = await self._flags(symbols, cutoff)
+        signals = await self._signals(
+            symbols, day, {s: opened[s][0] for s in symbols if s in opened}
+        )
+
+        positions: list[ReviewPosition] = []
         unpriced: list[str] = []
         no_signal: list[str] = []
         for state in states:
             symbol = state.symbol
-            price = closes.get(symbol)
-            if price is None:
+            close_info = closes[symbol]
+            if close_info is None:
                 unpriced.append(symbol)
-            close, close_date, name = price or (state.avg_cost.quantize(D("0.01")), day, symbol)
-            value = market_values[symbol]
+            close, close_date, name = close_info or (None, None, symbol)
+            value = values[symbol]
             pnl = value - state.cost
             weight = _pct(value, equity) if equity > 0 else 0.0
-            opened_on = opened.get(symbol, (None, set()))[0]
+            opened_on = opened[symbol][0] if symbol in opened else None
             stop, target = levels.get(symbol, (None, None))
             alerts: list[Alert | None] = []
 
-            if price is not None:
+            if close is not None:
                 if stop is not None:
                     alerts.append(rules.stop_alert(close, stop, self.th))
                 if target is not None:
@@ -175,7 +236,7 @@ class PaperReviewService:
             if stop is None:
                 alerts.append(rules.no_stop_alert())
 
-            signal = await self._signal(signal_service, symbol, day, opened_on)
+            signal = signals.get(symbol)
             if signal is None:
                 no_signal.append(symbol)
             else:
@@ -186,16 +247,16 @@ class PaperReviewService:
                 )
 
             if not is_etf_symbol(symbol):
-                alerts.append(await self._flow(symbol, sessions, day, opened_on))
-            for event in dividends.get(symbol, []):
+                alerts.append(self._flow(rows.get(symbol, {}), sessions, calendar, opened_on))
+            for ex_kind, ex_date, away, cash_ps, stock_ps in dividends.get(symbol, []):
                 alerts.append(
                     rules.ex_date_alert(
-                        kind=event[0],
-                        ex_date=event[1],
-                        sessions_away=event[2],
+                        kind=ex_kind,
+                        ex_date=ex_date,
+                        sessions_away=away,
                         shares=state.shares,
-                        cash_per_share=event[3],
-                        stock_per_share=event[4],
+                        cash_per_share=cash_ps,
+                        stock_per_share=stock_ps,
                         th=self.th,
                     )
                 )
@@ -206,7 +267,7 @@ class PaperReviewService:
 
             kept = rules.sort_alerts([a for a in alerts if a is not None])
             link = f"/stock/{symbol}"
-            rows.append(
+            positions.append(
                 ReviewPosition(
                     symbol=symbol,
                     name=name,
@@ -214,7 +275,7 @@ class PaperReviewService:
                     lots=state.shares // BOARD_LOT,
                     odd_shares=state.shares % BOARD_LOT,
                     avg_cost=round(float(state.avg_cost), 2),
-                    close=float(close),
+                    close=None if close is None else float(close),
                     close_date=close_date,
                     market_value=value,
                     unrealized_pnl=pnl,
@@ -224,11 +285,11 @@ class PaperReviewService:
                     stop_loss=None if stop is None else float(stop),
                     take_profit=None if target is None else float(target),
                     stop_distance_pct=(
-                        None if stop is None or price is None else rules.distance_pct(close, stop)
+                        None if stop is None or close is None else rules.distance_pct(close, stop)
                     ),
                     target_distance_pct=(
                         None
-                        if target is None or price is None
+                        if target is None or close is None
                         else rules.distance_pct(close, target)
                     ),
                     signal=signal,
@@ -240,7 +301,7 @@ class PaperReviewService:
                     link=link,
                 )
             )
-        rows.sort(
+        positions.sort(
             key=lambda p: (
                 rules.SEVERITY_RANK.get(p.severity or "", 3),
                 -sum(1 for a in p.alerts if a.severity != "info"),
@@ -250,11 +311,11 @@ class PaperReviewService:
         )
         if unpriced:
             notes.append(
-                f"{'、'.join(unpriced)} 查無收盤價，暫以成本價計算，不做停損與目標價提醒。"
+                f"{'、'.join(unpriced)} 查無收盤價，市值暫以成本價計算，不做停損與目標價比對。"
             )
         if no_signal:
             notes.append(
-                f"{'、'.join(no_signal)} 還沒有足夠的日線歷史（尚未追蹤），所以沒有量化訊號提醒。"
+                f"{'、'.join(no_signal)} 還沒有足夠的日線歷史（尚未追蹤），所以沒有量化訊號。"
             )
         return HoldingsReview(
             account_id=str(account.id),
@@ -262,8 +323,8 @@ class PaperReviewService:
             requested_as_of=as_of,
             equity=equity,
             cash=cash,
-            summary=summarize(rows),
-            positions=rows,
+            summary=summarize(positions),
+            positions=positions,
             thresholds=ReviewThresholds(**self.th.__dict__),
             notes=notes,
         )
@@ -273,13 +334,14 @@ class PaperReviewService:
         account: PaperAccountRecord,
         as_of: date | None,
         day: date | None,
+        today: date,
         notes: list[str],
         *,
         cash: int = 0,
     ) -> HoldingsReview:
         return HoldingsReview(
             account_id=str(account.id),
-            as_of=day or as_of or self.clock().astimezone(TAIPEI).date(),
+            as_of=day or as_of or today,
             requested_as_of=as_of,
             equity=cash,
             cash=cash,
@@ -291,47 +353,80 @@ class PaperReviewService:
 
     # --- storage reads -----------------------------------------------------------------
 
-    async def _closes(
-        self, symbols: list[str], sessions: list[date], day: date
-    ) -> dict[str, tuple[Decimal, date, str]]:
-        """Newest official close on or before ``day``: (close, its date, name) per symbol."""
+    async def _calendar(
+        self, sessions: list[date], day: date, opened: dict[str, HoldingCycle]
+    ) -> list[date]:
+        """Trading dates, newest first, back far enough to find the sessions before the
+        oldest open date (one query; the 20 newest are already ``sessions``)."""
+        if not opened:
+            return sessions
+        oldest = min(cycle[0] for cycle in opened.values())
+        if len([d for d in sessions if d < oldest]) >= self.th.flow_short_sessions:
+            return sessions
+        # At most one session per calendar day, so this many rows reach back past ``oldest``.
+        needed = (day - oldest).days + 2 * self.th.flow_short_sessions + 7
+        return await self.repo.list_market_trading_dates(None, as_of=day, limit=needed)
+
+    async def _official_rows(
+        self,
+        symbols: list[str],
+        sessions: list[date],
+        calendar: list[date],
+        opened: dict[str, HoldingCycle],
+        day: date,
+    ) -> dict[str, dict[date, Any]]:
+        """One query for every holding's daily rows: the newest sessions (closes, recent
+        flows, volume) and the sessions before each buy (flows at the buy). One row per
+        (symbol, date), chosen as ``by_date`` does."""
+        wanted = set(sessions)
+        for cycle in opened.values():
+            wanted.update(self._before(calendar, cycle[0]))
         stocks = [s for s in symbols if not is_etf_symbol(s)]
         etfs = [s for s in symbols if is_etf_symbol(s)]
-        rows: list = []
+        found: list[Any] = []
         if stocks:
-            rows += await self.repo.list_market_stock_rows(stocks, sessions)
+            found += await self.repo.list_market_stock_rows(stocks, sorted(wanted))
         if etfs:
-            rows += await self.repo.list_etf_rows(etfs, as_of=day, sessions=3)
-        best: dict[str, Any] = {}
-        for row in rows:
-            if row.trading_date <= day and (
-                row.symbol not in best or row.trading_date >= best[row.symbol].trading_date
-            ):
-                best[row.symbol] = row
-        return {
-            s: (D(str(r.close)).quantize(D("0.01")), r.trading_date, r.name or s)
-            for s, r in best.items()
-        }
+            found += await self.repo.list_etf_rows(
+                etfs, as_of=day, sessions=self.th.flow_long_sessions
+            )
+        grouped: dict[str, list[Any]] = {}
+        for row in found:
+            grouped.setdefault(row.symbol, []).append(row)
+        return {symbol: by_date(items) for symbol, items in grouped.items()}
+
+    def _before(self, calendar: list[date], opened_on: date) -> list[date]:
+        """The ``flow_short`` sessions ending the session BEFORE ``opened_on``, newest first."""
+        return [d for d in calendar if d < opened_on][: self.th.flow_short_sessions]
+
+    @staticmethod
+    def _latest_close(rows: dict[date, Any], day: date) -> tuple[Decimal, date, str] | None:
+        """(close, its date, name) of the newest row on or before ``day``."""
+        dates = [d for d in rows if d <= day]
+        if not dates:
+            return None
+        row = rows[max(dates)]
+        return D(str(row.close)).quantize(D("0.01")), row.trading_date, row.name or row.symbol
 
     async def _levels(
-        self, account: PaperAccountRecord, opened: dict[str, tuple[date, set[UUID]]]
+        self, opened: dict[str, HoldingCycle]
     ) -> dict[str, tuple[Decimal | None, Decimal | None]]:
         """Stop-loss and target of the newest accepted AI proposal behind each holding.
 
         A holding links to a proposal through the buy orders that filled since it was
-        opened: the proposal's ``order_id`` is one of them. Manual buys carry no levels.
+        opened (the proposal's ``order_id`` is one of them), looked up by those order ids.
+        Manual buys carry no levels.
         """
-        accepted, _ = await self.repo.list_paper_proposals(
-            account.id,
-            epoch=account.epoch,
-            statuses=["accepted"],
-            limit=PROPOSAL_PAGE,
-            offset=0,
-        )
+        order_ids = [oid for _, ids in opened.values() for oid in ids]
+        proposals = await self.repo.list_paper_proposals_for_orders(order_ids)
         found: dict[str, tuple[Decimal | None, Decimal | None]] = {}
-        for proposal in sorted(accepted, key=lambda p: (p.decided_at or p.created_at, str(p.id))):
+        for proposal in sorted(proposals, key=lambda p: (p.decided_at or p.created_at, str(p.id))):
             holding = opened.get(proposal.symbol)
-            if holding is None or proposal.order_id not in holding[1]:
+            if (
+                holding is None
+                or proposal.status != "accepted"
+                or proposal.order_id not in holding[1]
+            ):
                 continue
             found[proposal.symbol] = (
                 _level(proposal.payload.get("stop_loss")),
@@ -339,71 +434,115 @@ class PaperReviewService:
             )
         return found
 
-    async def _signal(
-        self, service: SignalService, symbol: str, day: date, opened_on: date | None
-    ) -> ReviewSignal | None:
-        now = await self._snapshot(service, symbol, day)
-        if now is None:
-            return None
-        then = await self._snapshot(service, symbol, opened_on) if opened_on else None
-        return ReviewSignal(
-            action=now.action.value,
-            score=round(now.score, 1),
-            open_action=None if then is None else then.action.value,
-            open_score=None if then is None else round(then.score, 1),
-        )
+    async def _signals(
+        self, symbols: list[str], day: date, opened_on: dict[str, date]
+    ) -> dict[str, ReviewSignal]:
+        """Each symbol's signal at ``day`` and as it could be seen when the holding was
+        bought (as of the session BEFORE the buy day, whose own data is published after the
+        close), with the same benchmark the stock page uses. Bars are read from a bounded
+        start; the signal at the buy is computed once per holding."""
+        benchmark_bars: dict[str, tuple[date, list[Bar]]] = {}  # index -> (read from, bars)
 
-    @staticmethod
-    async def _snapshot(service: SignalService, symbol: str, day: date) -> SignalSnapshot | None:
+        async def benchmark(symbol: str, since: date) -> list[Bar]:
+            name = benchmark_for(symbol)
+            known = benchmark_bars.get(name)
+            if known is None or known[0] > since:
+                known = benchmark_bars[name] = (
+                    since,
+                    await self.repo.list_bars(name, start=since, end=day),
+                )
+            return known[1]
+
+        start_now = day - timedelta(days=BAR_LOOKBACK_DAYS)
+        out: dict[str, ReviewSignal] = {}
+        for symbol in symbols:
+            before = None
+            if symbol in opened_on:
+                before = previous_trading_day(opened_on[symbol])
+            start_before = None if before is None else before - timedelta(days=BAR_LOOKBACK_DAYS)
+            own_now = await self.repo.list_bars(symbol, start=start_now, end=day)
+            own_before = own_now
+            if before is not None and (day - before).days > BAR_REUSE_DAYS:
+                own_before = await self.repo.list_bars(symbol, start=start_before, end=before)
+            # One benchmark read per index, wide enough for both dates.
+            since = min(start_now, start_before) if start_before else start_now
+            bench = await benchmark(symbol, since)
+            now = self._snapshot(own_now, bench, day)
+            if now is None:
+                continue
+            then = None if before is None else self._snapshot(own_before, bench, before)
+            out[symbol] = ReviewSignal(
+                action=now.action.value,
+                score=round(now.score, 1),
+                open_action=None if then is None else then.action.value,
+                open_score=None if then is None else round(then.score, 1),
+            )
+        return out
+
+    def _snapshot(self, bars: list[Bar], bench: list[Bar], day: date) -> SignalSnapshot | None:
         try:
-            return await service.analyze(symbol, as_of=day, persist=False)
+            return self.engine.analyze(bars, as_of=day, benchmark_bars=bench or None)
         except ValueError:  # fewer bars than the engine needs, or none stored
             return None
 
-    async def _flow(
-        self, symbol: str, sessions: list[date], day: date, opened_on: date | None
+    def _flow(
+        self,
+        rows: dict[date, Any],
+        sessions: list[date],
+        calendar: list[date],
+        opened_on: date | None,
     ) -> Alert | None:
-        """Institutional net buying/selling (shares, total of the three) around the buy and now."""
+        """Institutional net buying/selling (shares, total of the three) before the buy and now."""
         short, long = self.th.flow_short_sessions, self.th.flow_long_sessions
-        if opened_on is None or len(sessions) < long:
+        if opened_on is None or len(sessions) < long or not rows:
             return None
-        rows = {
-            r.trading_date: r for r in await self.repo.list_market_stock_rows([symbol], sessions)
-        }
-        open_sessions = await self.repo.list_market_trading_dates(
-            None, as_of=opened_on, limit=short
-        )
-        open_rows = await self.repo.list_market_stock_rows([symbol], open_sessions)
+        before = self._before(calendar, opened_on)
+        if len(before) < short:
+            return None
+        volume = sum(rows[d].volume for d in sessions if d in rows)
         return rules.flow_alert(
-            _net([r.total_net for r in open_rows], short),
-            _net([getattr(rows.get(d), "total_net", None) for d in sessions[:short]], short),
-            _net([getattr(rows.get(d), "total_net", None) for d in sessions[:long]], long),
+            _net([rows[d].total_net if d in rows else None for d in before], short),
+            _net([rows[d].total_net if d in rows else None for d in sessions[:short]], short),
+            _net([rows[d].total_net if d in rows else None for d in sessions[:long]], long),
+            volume,
             self.th,
         )
 
     async def _dividends(
-        self, symbols: list[str], day: date, cutoff: datetime
+        self, symbols: list[str], anchor: date, include_anchor: bool, cutoff: datetime
     ) -> dict[str, list[tuple[str, date, int, float | None, float | None]]]:
-        """Upcoming ex-dates within the look-ahead window: (kind, date, sessions away,
-        cash per share, stock per share) per symbol."""
+        """Ex-dates inside the look-ahead window: (kind, date, sessions away, cash per
+        share, stock per share) per symbol, every event of the day (cash and stock).
+
+        ``anchor`` is today for the latest review (an ex-date today counts, as 0 sessions
+        away, because the day's rows may not exist yet) and the reviewed session for a past
+        one (that session's own ex-dates are already over).
+        """
         ahead: list[date] = []
-        current = day
+        current = anchor
         for _ in range(self.th.ex_date_sessions):
             current = next_trading_day(current)
             ahead.append(current)
-        events = await self.repo.list_dividend_events(symbols, ahead[0], ahead[-1], cutoff)
+        first = anchor if include_anchor and is_trading_day(anchor) else ahead[0]
+        events = await self.repo.list_dividend_events(symbols, first, ahead[-1], cutoff)
         found: dict[str, list] = {}
-        seen: set[tuple[str, date]] = set()
+        seen: set[tuple[str, date, str]] = set()
         for event in events:
-            key = (event.symbol, event.ex_date)
-            if key in seen or event.ex_date not in ahead:
+            key = (event.symbol, event.ex_date, event.kind)
+            if key in seen:
+                continue
+            if event.ex_date == anchor and include_anchor:
+                away = 0
+            elif event.ex_date in ahead:
+                away = ahead.index(event.ex_date) + 1
+            else:
                 continue
             seen.add(key)
             found.setdefault(event.symbol, []).append(
                 (
                     event.kind,
                     event.ex_date,
-                    ahead.index(event.ex_date) + 1,
+                    away,
                     event.cash_dividend_per_share,
                     event.stock_dividend_per_share,
                 )

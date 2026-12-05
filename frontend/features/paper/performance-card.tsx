@@ -22,6 +22,7 @@ import {
   bucketLabel,
   bucketSide,
   drawdownText,
+  extremeLabels,
   factorText,
   moneyText,
   ORIGIN_LABEL,
@@ -85,9 +86,25 @@ export function PerformanceView({ report }: { report: PerformanceReport }) {
       <section aria-label="報酬與大盤比較">
         <h3 className="perf-heading">對照加權指數</h3>
         <div className="stat-grid">
-          <Figure label="帳戶報酬" value={pctText(returns.account_return_pct)} tone={returns.account_return_pct} note="時間加權，不含入金出金的影響" />
-          <Figure label="加權指數" value={pctText(returns.benchmark_return_pct)} tone={returns.benchmark_return_pct} note="同一段日期" />
-          <Figure label="超額報酬" value={pctText(returns.excess_pct)} tone={returns.excess_pct} note="帳戶減加權指數" />
+          <Figure
+            label="帳戶報酬"
+            value={pctText(returns.account_return_pct)}
+            tone={returns.account_return_pct}
+            note={returns.base_date ? `時間加權，從 ${returns.base_date} 收盤算起；入金出金不算損益` : undefined}
+          />
+          <Figure
+            label="同期帳戶報酬"
+            value={pctText(returns.compared_account_return_pct)}
+            tone={returns.compared_account_return_pct}
+            note={returns.compared_through ? `與大盤比較的那一段：同一個起點，到 ${returns.compared_through}` : "沒有大盤資料可比"}
+          />
+          <Figure
+            label="加權指數"
+            value={pctText(returns.benchmark_return_pct)}
+            tone={returns.benchmark_return_pct}
+            note={returns.compared_through ? `同一個起點，到 ${returns.compared_through}` : undefined}
+          />
+          <Figure label="超額報酬" value={pctText(returns.excess_pct)} tone={returns.excess_pct} note="同期帳戶報酬減加權指數" />
           <Figure
             label="最大回撤（帳戶）"
             value={returns.account_drawdown ? pctText(returns.account_drawdown.depth_pct) : "—"}
@@ -101,6 +118,11 @@ export function PerformanceView({ report }: { report: PerformanceReport }) {
             note={drawdownText(returns.benchmark_drawdown)}
           />
         </div>
+        {returns.benchmark_note && (
+          <p className="note perf-note" role="status">
+            {returns.benchmark_note}
+          </p>
+        )}
         <IndexChart points={report.points} />
       </section>
 
@@ -126,6 +148,14 @@ export function PerformanceView({ report }: { report: PerformanceReport }) {
         <h3 className="perf-heading">AI 提案 vs 自己下單</h3>
         <OriginTable report={report} />
       </section>
+
+      {report.notes.length > 0 && (
+        <ul className="perf-notes note" aria-label="計算方式">
+          {report.notes.map((text) => (
+            <li key={text}>{text}</li>
+          ))}
+        </ul>
+      )}
 
       {report.recent_trades.length > 0 && (
         <section aria-label="最近賣出的交易">
@@ -165,16 +195,19 @@ function StatsGrid({ stats, openPositions }: { stats: TradeStats; openPositions:
       </p>
     );
   }
+  const labels = extremeLabels(stats.best, stats.worst);
   return (
     <div className="stat-grid">
       <Figure label="勝率" value={rateText(stats.win_rate)} note={`${stats.wins} 賺／${stats.losses} 賠${stats.flats ? `／${stats.flats} 平` : ""}`} />
       <Figure label="平均賺" value={moneyText(stats.avg_win)} tone={stats.avg_win} note={stats.avg_win_pct == null ? undefined : pctText(stats.avg_win_pct)} />
       <Figure label="平均賠" value={moneyText(stats.avg_loss)} tone={stats.avg_loss} note={stats.avg_loss_pct == null ? undefined : pctText(stats.avg_loss_pct)} />
-      <Figure label="獲利因子" value={factorText(stats.profit_factor, stats.losses === 0)} note="總賺 ÷ 總賠，大於 1 才是賺錢" />
+      <Figure label="獲利因子" value={factorText(stats.profit_factor, stats.losses === 0)} note="總賺 ÷ 總賠；大於 1 表示賺的總額多於賠的總額" />
       <Figure label="每筆期望值" value={moneyText(stats.expectancy)} tone={stats.expectancy} note={pctText(stats.expectancy_pct)} />
       <Figure label="平均持有" value={stats.avg_holding_days == null ? "—" : `${stats.avg_holding_days} 天`} />
-      <Figure label="最賺的一筆" value={stats.best ? moneyText(stats.best.pnl) : "—"} tone={stats.best?.pnl} note={stats.best ? `${stats.best.symbol}・${pctText(stats.best.pnl_pct)}` : undefined} />
-      <Figure label="最賠的一筆" value={stats.worst ? moneyText(stats.worst.pnl) : "—"} tone={stats.worst?.pnl} note={stats.worst ? `${stats.worst.symbol}・${pctText(stats.worst.pnl_pct)}` : undefined} />
+      {stats.best && <Figure label={labels.best} value={moneyText(stats.best.pnl)} tone={stats.best.pnl} note={`${stats.best.symbol}・${pctText(stats.best.pnl_pct)}`} />}
+      {stats.worst && stats.count > 1 && (
+        <Figure label={labels.worst} value={moneyText(stats.worst.pnl)} tone={stats.worst.pnl} note={`${stats.worst.symbol}・${pctText(stats.worst.pnl_pct)}`} />
+      )}
       <Figure label="合計損益" value={moneyText(stats.total_pnl)} tone={stats.total_pnl} note="NT$" />
     </div>
   );
@@ -300,7 +333,7 @@ function IndexChart({ points }: { points: PerformancePoint[] }) {
         xAt={(i, plot) => plot.left + (i / (n - 1)) * (plot.right - plot.left)}
         defaultIndex={n - 1}
         readout={(i) => ({
-          title: points[i].date,
+          title: points[i].base ? `起點（${points[i].date} 收盤）` : points[i].date,
           rows: [
             { label: "帳戶（時間加權）", value: points[i].account_index.toFixed(2), color: STRATEGY },
             ...(points[i].benchmark_index != null

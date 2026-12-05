@@ -24,6 +24,9 @@ class PerformancePoint(BaseModel):
     benchmark_index: float | None
     net_transfer: int = 0  # deposits - withdrawals of this point's window
     drawdown_pct: float  # <= 0: the account's distance below its running peak
+    # The first point of the series is the base: the close before the window (or the opening
+    # cash on the day before the first snapshot), where both indexes are 100.
+    base: bool = False
 
 
 class DrawdownInfo(BaseModel):
@@ -36,11 +39,19 @@ class DrawdownInfo(BaseModel):
 
 
 class ReturnSummary(BaseModel):
-    start: date | None  # first point of the curve; the base of both returns
+    start: date | None  # first trading day of the window (the base is the day before)
     end: date | None
+    base_date: date | None  # the close both indexes are 100 at
+    # Time-weighted, from the base close to ``end``; the same chaining as the account
+    # header's total return (an ``all`` window starts from the opening cash).
     account_return_pct: float | None
+    # The next three cover the SAME period: the base through ``compared_through``, the last
+    # day on which the index close exists. Null when the index has no close in the window.
+    compared_through: date | None
+    compared_account_return_pct: float | None
     benchmark_return_pct: float | None
-    excess_pct: float | None  # account minus benchmark
+    excess_pct: float | None  # compared account return minus benchmark
+    benchmark_note: str | None  # plain note when the index is missing for part of the window
     account_drawdown: DrawdownInfo | None
     benchmark_drawdown: DrawdownInfo | None
 
@@ -121,3 +132,4 @@ class PerformanceReport(BaseModel):
     histogram: list[HistogramBucket]
     recent_trades: list[ClosedTradeOut]  # newest close first, at most RECENT_TRADES
     insights: list[InsightOut]
+    notes: list[str]  # how the figures are windowed, in plain words

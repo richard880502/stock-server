@@ -492,11 +492,18 @@ paper account, from data the paper module already stores. Nothing new is stored 
 model is involved: every number and every sentence comes from fixed rules in
 `quant/paper_performance.py`.
 
-- **Equity against 加權指數.** The account line is the module's own time-weighted index
-  (the same one the equity curve uses), so deposits and withdrawals are neither gain nor
-  loss. The benchmark is the stored TAIEX close on the same dates, rebased to 100 at its
-  first close in the window. Both returns start from the first equity snapshot of the
-  window, so the first day's move is not counted.
+- **Equity against 加權指數.** The account line is the module's own time-weighted chain
+  (the same one as the account header's total return), so deposits and withdrawals are
+  neither gain nor loss. The window `all` starts from the opening cash, so the first
+  day's move counts and the result equals the header's total return; any other window
+  starts at the close of the last snapshot before it (its first step, transfers
+  included, is chained like any other). The first point of `points` is that base, 100
+  for both lines. The benchmark is the stored TAIEX close rebased on the close of the
+  same base day; the index rows are chosen like the engine does (real sources beat
+  `synthetic_demo`, then the highest revision). The benchmark return, the excess and the
+  "vs the index" sentence cover the same period only: the base through the last day that
+  has an index close; a live point without its own close has no benchmark value, and
+  `returns.benchmark_note` says so in words.
 - **Maximum drawdown** of the account and of the benchmark over the same window: depth,
   peak date, trough date, whether a later point got back to the peak, and how far below
   the running peak each is today.
@@ -512,9 +519,12 @@ model is involved: every number and every sentence comes from fixed rules in
 - **By origin.** A trade is `ai` when every order of the cycle came from an accepted AI
   proposal, `manual` when every order was placed by the user, `mixed` otherwise.
 - **Window:** `all` (since the account's last reset), `1m`, `3m`, `ytd`. Trades are
-  those closed inside the window.
-- **Plain-rule commentary**, for example "high win rate but small gains and large losses"
-  when the win rate is above 50% and the average loss is larger than the average win.
+  those closed inside the window, so a trade's P&L may include a gain built up before the
+  window while the return starts at the window's base; `notes` in the response and the
+  card say so.
+- **Plain-rule commentary** that only describes the numbers, for example "high win rate
+  but small gains" when the win rate is above 50% and the average loss is larger than the
+  average win.
 - **Thin data.** Fewer than 5 closed trades or 20 equity days: the numbers are still
   shown, and the commentary says plainly that the sample is too small to conclude
   anything (`sample.enough_trades` / `sample.enough_days`).
@@ -525,41 +535,53 @@ Route: `GET /api/v1/paper/accounts/{id}/performance?window=all|1m|3m|ytd`, see
 ### Daily holdings review (每日持股檢視)
 
 The paper page opens with a 持股檢視 block: for each open position, the latest
-official close, the unrealised P&L and a short list of alerts, most urgent first, with
-a one-line count of holdings that need action or attention. It is computed from stored
+official close, the unrealised P&L and a short list of alerts, most prominent first, with
+a one-line count of the holdings with something reached or close. It is computed from stored
 data when you ask (no model, no vendor call, no order, nothing is sold for you) by
-`GET /api/v1/paper/accounts/{id}/review` (see `docs/API.md`). Without `as_of` it reviews
-the latest stored session; with `as_of=YYYY-MM-DD` it is point-in-time (the fills, the
-close, the dividend announcements and risk flags known by the end of that date).
+`GET /api/v1/paper/accounts/{id}/review` (see `docs/API.md`). Every sentence says what
+happened; none tells the reader what to do.
 
-Severities are 需要處理 (`action`), 留意 (`watch`) and 資訊 (`info`). The rules live in
+Without `as_of` (or with today or a later date) it reviews the latest stored session with
+the book as it is now. With a past `as_of=YYYY-MM-DD` it is point-in-time (the fills, the
+close, the dividend announcements and risk flags known by the end of that date). A date
+before the account's current epoch began (the account's opening or its last reset) is
+refused with 422, because the book of that epoch is empty there.
+
+Severities are 已觸及 (`action`), 接近或變化 (`watch`) and 資訊 (`info`). The rules live in
 `quant/paper_review.py` (pure, unit-tested at their boundaries):
 
 - **Stop and target.** The stop and target come from the accepted AI proposal the holding
-  was bought through (an accepted proposal's `order_id` is one of the buy orders filled
-  since the position was opened). The close at or below the stop, or at or above the
-  target, is 需要處理; within 3% of either is 留意. A holding without a stop (a manual
-  buy, or a proposal without one) gets an 資訊 line saying so; no stop is invented.
-- **Signal turned.** The same signal engine as the stock page, run on the stored daily
-  bars as of the review session and as of the day the position was opened: 暫停進場, or a
-  fall of two categories, is 需要處理; 降低風險, or any fall since the buy, is 留意.
-  Stocks without stored daily bars (not tracked yet) have no signal and no alert; the
-  response says so in `notes`.
-- **Institutional flow reversed.** From `market_stock_daily.total_net` (the three
-  institutions together): net buying over the 5 sessions up to the buy, and net selling
-  over both the last 5 and the last 20 sessions, is 留意. A missing day in a window means
-  no alert; ETFs have no such rows and are skipped.
-- **Ex-dividend / ex-rights.** A scheduled date inside the next 10 sessions, with the
-  cash the holding would receive: 留意 within 2 sessions, else 資訊.
-- **Risk flags.** 處置股 is 需要處理, 注意股 is 留意.
-- **Concentration.** One holding at least 30% of equity is 留意, at least 50% is 需要處理.
+  was bought through, looked up by the ids of the buy orders filled since the position was
+  opened (a manual buy carries none). The close at or beyond the stop or the target is 已觸及;
+  within 3% of either is 接近或變化. A holding without a stop gets an 資訊 line saying so;
+  no stop is invented. A holding without a stored close is not compared.
+- **Signal.** The same engine and benchmark as the stock page (^TWII for listed stocks,
+  ^TWOII for OTC) on the stored daily bars (read from a bounded start, about 200 days),
+  as of the review session and as of the session before the buy day (what could be seen
+  when buying): 暫停進場, or a fall of two categories, is 已觸及; 降低風險, or any fall since
+  the buy, is 接近或變化. Stocks without stored daily bars have no signal, and `notes` says so.
+- **Institutional flow.** From `market_stock_daily.total_net` (the three institutions
+  together, one row per date; with several sources the last by source name is used, as the
+  rest of paper trading does): net buying over the 5 sessions ending the session before the
+  buy, and net selling over both the last 5 and the last 20 sessions, each at least 0.5% of
+  the stock's volume over the last 20 sessions (`flow_min_volume_pct`: a net of a few lots
+  is noise), is 接近或變化. A missing day means no alert; ETFs are skipped. Amounts under one
+  lot are shown in shares.
+- **Ex-dividend / ex-rights.** Dates today or within the next 10 sessions, counted from today
+  for the latest review (so on the ex-date morning, before that day's rows exist, it reads
+  "today", and a date already past is not shown) and from the reviewed session for a past one,
+  with the cash or bonus shares for the current holding; every event of the day is listed:
+  接近或變化 for today and within 2 sessions, else 資訊.
+- **Risk flags.** 處置股 is 已觸及, 注意股 is 接近或變化.
+- **Concentration.** One holding at least 30% of equity is 接近或變化, at least 50% is 已觸及.
 
 The thresholds are in `Thresholds` (and echoed in the response). Prices are the official
 daily close, not live quotes, so the block can differ from the positions table during a
 session. Investor conferences are not reviewed: the exchanges publish no structured
 source for them and the stored official events carry no future-dated kind (material
 announcements have no event date), so nothing is guessed. A buy made today, before today's
-official row exists, is reviewed at the previous close.
+official row exists, is reviewed at the previous close. A request reads the whole-market rows
+of every holding in one query and each holding's bars once (plus one per index).
 
 ### News pipeline (消息面)
 

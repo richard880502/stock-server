@@ -45,8 +45,8 @@ class ReviewPosition(BaseModel):
     lots: int
     odd_shares: int
     avg_cost: float
-    close: float
-    close_date: date  # the session ``close`` belongs to (may be older than the review day)
+    close: float | None  # None: no stored close, the values below use the average cost
+    close_date: date | None  # the session ``close`` belongs to (may be older than the review day)
     market_value: int
     unrealized_pnl: int
     unrealized_pct: float | None
@@ -79,6 +79,7 @@ class ReviewThresholds(BaseModel):
     ex_date_watch_sessions: int
     flow_short_sessions: int
     flow_long_sessions: int
+    flow_min_volume_pct: float
 
 
 class HoldingsReview(BaseModel):

@@ -18,6 +18,8 @@ export type PerformancePoint = {
   net_transfer: number;
   /** <= 0: the account's distance below its running peak. */
   drawdown_pct: number;
+  /** The first point: the close before the window, where both indexes are 100. */
+  base?: boolean;
 };
 
 export type DrawdownInfo = {
@@ -86,11 +88,19 @@ export type PerformanceReport = {
     open_positions: number;
   };
   returns: {
+    /** First trading day of the window; `base_date` (the day before) is where both indexes are 100. */
     start: string | null;
     end: string | null;
+    base_date: string | null;
+    /** Time-weighted, base close to `end`; the account header's total return for window "all". */
     account_return_pct: number | null;
+    /** The next four cover the SAME period: the base through `compared_through`. */
+    compared_through: string | null;
+    compared_account_return_pct: number | null;
     benchmark_return_pct: number | null;
     excess_pct: number | null;
+    /** Plain note when the index is missing for part of the window. */
+    benchmark_note: string | null;
     account_drawdown: DrawdownInfo | null;
     benchmark_drawdown: DrawdownInfo | null;
   };
@@ -100,6 +110,8 @@ export type PerformanceReport = {
   histogram: HistogramBucket[];
   recent_trades: ClosedTrade[];
   insights: { code: string; text: string }[];
+  /** How the figures are windowed, in plain words. */
+  notes: string[];
 };
 
 export const getPerformance = (id: string, window: PerformanceWindow, init?: Init) =>

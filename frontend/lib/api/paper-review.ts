@@ -39,8 +39,9 @@ export type ReviewPosition = {
   lots: number;
   odd_shares: number;
   avg_cost: number;
-  close: number;
-  close_date: string;
+  /** null: no stored close; the money figures then use the average cost. */
+  close: number | null;
+  close_date: string | null;
   market_value: number;
   unrealized_pnl: number;
   unrealized_pct: number | null;
@@ -86,6 +87,7 @@ export type HoldingsReview = {
     ex_date_watch_sessions: number;
     flow_short_sessions: number;
     flow_long_sessions: number;
+    flow_min_volume_pct: number;
   };
   notes: string[];
 };

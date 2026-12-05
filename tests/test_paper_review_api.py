@@ -110,5 +110,8 @@ async def test_contract_shape_with_a_position(client, repo) -> None:
         "link": "/stock/1101.TW",
     }
     assert body["requested_as_of"] is None
-    earlier = client.get(f"/api/v1/paper/accounts/{account}/review?as_of=2026-11-25").json()
-    assert earlier["positions"] == [] and earlier["requested_as_of"] == "2026-11-25"
+    earlier = client.get(f"/api/v1/paper/accounts/{account}/review?as_of=2026-11-25")
+    assert earlier.status_code == 422  # before the account's current epoch began
+    assert "早於帳戶目前這一期的開始日" in earlier.json()["detail"]
+    same_day = client.get(f"/api/v1/paper/accounts/{account}/review?as_of={at(FRI, 9).date()}")
+    assert same_day.status_code == 200

@@ -1,8 +1,8 @@
 import type { ReviewPosition, ReviewSeverity } from "@/lib/api/paper-review";
 
 export const SEVERITY_LABEL: Record<ReviewSeverity, string> = {
-  action: "需要處理",
-  watch: "留意",
+  action: "已觸及",
+  watch: "接近或變化",
   info: "資訊",
 };
 
@@ -25,6 +25,22 @@ export function splitPositions(positions: ReviewPosition[]): { attention: Review
     attention: sorted.filter((p) => p.severity === "action" || p.severity === "watch"),
     rest: sorted.filter((p) => p.severity !== "action" && p.severity !== "watch"),
   };
+}
+
+/**
+ * A number that changes when the account's holdings or realised result change, taken from the
+ * account detail the page already polls. The matching engine fills orders without the page
+ * placing anything, so an order counter alone would leave the review and performance cards
+ * stale until a reload. Mixed with `orders` (the page's own counter) into one 32-bit number.
+ */
+export function refreshKey(
+  detail: { cash: number; realized_pnl: number; positions: { symbol: string; shares: number }[] } | null | undefined,
+  orders: number,
+): number {
+  const text = `${orders}|${detail ? `${detail.cash}|${detail.realized_pnl}|${detail.positions.map((p) => `${p.symbol}:${p.shares}`).join(",")}` : ""}`;
+  let hash = 0;
+  for (let i = 0; i < text.length; i += 1) hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0;
+  return hash;
 }
 
 /** "12/04" from an ISO date. */

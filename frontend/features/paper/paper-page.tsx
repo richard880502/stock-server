@@ -32,6 +32,7 @@ import { AccountSettingsForm, NewAccountForm, type SettingsFocus } from "./accou
 import { AccountHeader, AccountHeaderSkeleton } from "./account-header";
 import { EquityCard } from "./equity-card";
 import { HoldingsReviewBlock } from "./holdings-review";
+import { refreshKey } from "./review-math";
 import { OrderTicket, type TicketPrefill } from "./order-ticket";
 import "@/features/proposals/proposals.css";
 import { OrdersPanel } from "./orders-panel";
@@ -99,6 +100,9 @@ export function PaperPage() {
   const [formError, setFormError] = useState<string | null>(null);
 
   const detailData = detail.data && detail.data.id === accountId ? detail.data : null;
+  // Refetch the review and performance cards when holdings or realised P&L change (also on a
+  // fill made by the matching engine), not only when this page places or cancels an order.
+  const insightsToken = refreshKey(detailData, ordersToken);
   const symbols = useMemo(() => {
     const set = new Set<string>(detailData?.positions.map((p) => p.symbol) ?? []);
     if (ticketSymbol) set.add(ticketSymbol);
@@ -333,7 +337,7 @@ export function PaperPage() {
           {equity.error && !equity.data && (
             <ErrorBanner message={equity.error.message} onDismiss={() => {}} onRetry={equity.reload} />
           )}
-          {accountId && <HoldingsReviewBlock accountId={accountId} refreshToken={ordersToken} />}
+          {accountId && <HoldingsReviewBlock accountId={accountId} refreshToken={insightsToken} />}
           <PositionsTable
             positions={live?.positions ?? null}
             loading={detail.loading}
@@ -352,7 +356,7 @@ export function PaperPage() {
             onWorkingChanged={refreshMoney}
             onCancelled={afterOrderChange}
           />
-          <PerformanceCard accountId={account.id} refreshToken={ordersToken} />
+          <PerformanceCard accountId={account.id} refreshToken={insightsToken} />
         </div>
 
         <aside

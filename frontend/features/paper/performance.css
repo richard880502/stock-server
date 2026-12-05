@@ -121,3 +121,14 @@
   margin-top: var(--space-1);
   white-space: nowrap;
 }
+
+.perf-hist-col[data-side="flat"] .perf-hist-bar {
+  background: var(--flat);
+}
+
+.perf-notes {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: grid;
+  gap: var(--space-1);
+}

@@ -64,7 +64,8 @@ def test_requires_a_signed_in_user(client) -> None:
     for principal in (Principal("anonymous"), Principal("api_key")):
         Who.principal = principal
         response = client.get(f"/api/v1/paper/accounts/{uuid4()}/performance")
-        assert response.status_code in (401, 403)
+        assert response.status_code == 403, principal.kind  # as every other paper route
+        assert "登入" in response.json()["detail"]
 
 
 def test_a_fresh_account_reports_empty_and_says_the_sample_is_thin(client) -> None:

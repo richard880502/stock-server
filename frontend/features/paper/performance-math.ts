@@ -35,17 +35,29 @@ export const moneyText = (value: number | null | undefined): string =>
 export const factorText = (value: number | null | undefined, noLoss = false): string =>
   value == null ? (noLoss ? "沒有虧損" : "—") : value.toFixed(2);
 
-/** Label of a histogram bucket: "<−20%", "−1% ~ 0%", "≥20%". */
+/** The bucket holding trades with exactly zero P&L: neither a gain nor a loss. */
+export const isFlatBucket = (bucket: HistogramBucket): boolean => bucket.lo === 0 && bucket.hi === 0;
+
+/** Label of a histogram bucket: "<−20%", "−1~0%", "持平", "≥20%". */
 export function bucketLabel(bucket: HistogramBucket): string {
+  if (isFlatBucket(bucket)) return "持平";
   const edge = (v: number) => (v < 0 ? `−${Math.abs(v)}` : String(v));
   if (bucket.lo === null) return `<${edge(bucket.hi as number)}%`;
   if (bucket.hi === null) return `≥${edge(bucket.lo)}%`;
   return `${edge(bucket.lo)}~${edge(bucket.hi)}%`;
 }
 
-/** Losses are the green side in this market, gains the red side; the bucket holding 0 is a gain. */
-export const bucketSide = (bucket: HistogramBucket): "up" | "down" =>
-  bucket.hi !== null && bucket.hi <= 0 ? "down" : "up";
+/** Losses are the green side in this market, gains the red side; exactly zero is neutral. */
+export const bucketSide = (bucket: HistogramBucket): "up" | "down" | "flat" =>
+  isFlatBucket(bucket) ? "flat" : bucket.hi !== null && bucket.hi <= 0 ? "down" : "up";
+
+/** Names for the extremes without calling a profit a "loss": all wins or all losses are possible. */
+export function extremeLabels(best: { pnl: number } | null, worst: { pnl: number } | null) {
+  return {
+    best: best && best.pnl <= 0 ? "虧最少的一筆" : "最賺的一筆",
+    worst: worst && worst.pnl >= 0 ? "賺最少的一筆" : "最賠的一筆",
+  };
+}
 
 /** Bar heights as a share of the tallest bucket (0..1). */
 export function barShares(buckets: HistogramBucket[]): number[] {

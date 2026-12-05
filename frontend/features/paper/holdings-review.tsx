@@ -35,8 +35,8 @@ export function ReviewItem({ position, showInfo = true }: { position: ReviewPosi
           <span className="review-code num">{code(position.symbol)}</span>
         </Link>
         <span className="review-money num">
-          收盤 {position.close.toLocaleString("zh-TW")}
-          {position.unrealized_pct != null && (
+          {position.close == null ? "無收盤價" : `收盤 ${position.close.toLocaleString("zh-TW")}`}
+          {position.close != null && position.unrealized_pct != null && (
             <>
               {" · "}
               <span className={toneClass(position.unrealized_pnl)}>

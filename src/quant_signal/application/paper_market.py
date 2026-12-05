@@ -24,6 +24,7 @@ from quant_signal.quant.paper_calendar import (
     local,
 )
 from quant_signal.quant.paper_matching import past_session_reference, to_price
+from quant_signal.quant.point_in_time import select_latest_records
 
 D = Decimal
 STALE_TICK_SECONDS = 120
@@ -208,12 +209,19 @@ def account_start_date(account: PaperAccountRecord) -> date:
 async def benchmark_closes(
     repo: PaperRepository, start: date, end: date | None = None
 ) -> dict[date, float]:
-    """TAIEX closes (market TW) by trading date, newest revision per date."""
-    observations = await repo.list_market_observations("TW", start=start, end=end)
-    closes: dict[date, float] = {}
-    for observation in observations:  # sorted by (date, revision): the last one wins
-        closes[observation.trading_date] = observation.index_close
-    return closes
+    """TAIEX closes (market TW) by trading date in ``[start, end]``.
+
+    The market table can hold several rows per date (sources, revisions, and demo seed
+    rows). The rows are chosen exactly as the engine does, ``select_latest_records``: real
+    sources beat ``synthetic_demo``, then the highest revision. The whole history up to
+    ``end`` is read first because that rule looks at how many real dates exist.
+    """
+    observations = await repo.list_market_observations("TW", end=end)
+    return {
+        item.trading_date: item.index_close
+        for item in select_latest_records(observations)
+        if item.trading_date >= start
+    }
 
 
 def previous_snapshot(snapshots: list[SnapshotRecord], before: date) -> SnapshotRecord | None:

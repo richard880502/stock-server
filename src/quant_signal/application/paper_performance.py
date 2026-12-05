@@ -9,12 +9,14 @@ and nothing calls a market-data vendor; the maths is in ``quant/paper_performanc
 
 from __future__ import annotations
 
+from datetime import date
 from uuid import UUID
 
-from quant_signal.application.paper_actions import load_book, realized_by_fill
+from quant_signal.application.paper_actions import realized_by_fill
 from quant_signal.application.paper_market import benchmark_closes
 from quant_signal.application.paper_trading import PaperService
-from quant_signal.domain.paper import EquityPoint, PaperAccountRecord
+from quant_signal.application.paper_transfers import twr_factors
+from quant_signal.domain.paper import PaperAccountRecord
 from quant_signal.domain.paper_performance import (
     ClosedTradeOut,
     DrawdownInfo,
@@ -27,20 +29,22 @@ from quant_signal.domain.paper_performance import (
     Sample,
     TradeStatsOut,
 )
-from quant_signal.quant.paper_calendar import local
+from quant_signal.quant.paper_calendar import local, previous_trading_day
 from quant_signal.quant.paper_performance import (
     MIN_DAYS,
     MIN_TRADES,
     ClosedTrade,
     Drawdown,
+    TradeHistory,
     TradeStats,
-    closed_trades,
+    benchmark_index,
+    compare_period,
     insights,
     max_drawdown,
     pnl_histogram,
-    rebase,
-    return_pct,
+    trade_history,
     trade_stats,
+    window_index,
     window_start,
 )
 
@@ -57,27 +61,104 @@ class PaperPerformance:
         account = await service._own(user_id, account_id)  # a stranger's id is a missing one
         today = local(service.clock()).date()
         since = window_start(window, today)
-        days = ALL_DAYS if since is None else max(1, (today - since).days)
-        curve = await service.equity(user_id, account_id, days)
-        points = await self._points(curve.points, today)
 
-        trades, open_positions = await self._trades(account)
+        history = await self._history(account)
+        trades = history.trades
         if since is not None:
             trades = [t for t in trades if t.closed_on >= since]
         overall = trade_stats(trades)
         by_origin = {o: trade_stats([t for t in trades if t.origin == o]) for o in _ORIGINS}
 
-        dates = [p.date for p in points]
-        account_index = [p.account_index for p in points]
-        benchmark_index = [p.benchmark_index for p in points]
-        account_dd = max_drawdown(dates, account_index)
-        bench_pairs = [(d, v) for d, v in zip(dates, benchmark_index, strict=True) if v is not None]
-        benchmark_dd = max_drawdown([d for d, _ in bench_pairs], [v for _, v in bench_pairs])
-        account_ret = return_pct(account_index)
-        benchmark_ret = return_pct(benchmark_index)
-        running = _running_drawdown(account_index)
-        for point, depth in zip(points, running, strict=True):
-            point.drawdown_pct = depth
+        curve = (await service.equity(user_id, account_id, ALL_DAYS)).points
+        # The account's daily factors chain from the opening cash, exactly like the account
+        # header's total return; a window just starts the product at the point before it.
+        factors = twr_factors(
+            account.initial_cash,
+            [(p.equity - p.post_close_transfer, p.net_transfer) for p in curve],
+        )
+        first = (
+            0
+            if since is None
+            else next((i for i, p in enumerate(curve) if p.date >= since), len(curve))
+        )
+        inside = curve[first:]
+        index = window_index(factors, first)
+
+        points: list[PerformancePoint] = []
+        notes = _window_notes(window, since)
+        returns = ReturnSummary(
+            start=None,
+            end=None,
+            base_date=None,
+            account_return_pct=None,
+            compared_through=None,
+            compared_account_return_pct=None,
+            benchmark_return_pct=None,
+            excess_pct=None,
+            benchmark_note=None,
+            account_drawdown=None,
+            benchmark_drawdown=None,
+        )
+        comparison_account = comparison_benchmark = None
+        account_dd = benchmark_dd = None
+        if inside:
+            before = curve[first - 1] if first > 0 else None
+            base_date = before.date if before else previous_trading_day(inside[0].date)
+            base_equity = before.equity if before else account.initial_cash
+            # Only the stored index rows, chosen by ``benchmark_closes``; a live point gets
+            # no value until its own close exists, never an earlier day's.
+            closes = await benchmark_closes(service.repo, base_date, inside[-1].date)
+            base_close = closes.get(base_date)
+            bench = benchmark_index(base_close, [closes.get(p.date) for p in inside])
+            dates = [p.date for p in inside]
+            series = [100.0, *index]
+            bench_series = [None if base_close is None else 100.0, *bench]
+            running = _running_drawdown(series)
+            points.append(
+                PerformancePoint(
+                    date=base_date,
+                    equity=base_equity,
+                    account_index=100.0,
+                    benchmark_index=bench_series[0],
+                    drawdown_pct=0.0,
+                    base=True,
+                )
+            )
+            for i, p in enumerate(inside):
+                points.append(
+                    PerformancePoint(
+                        date=p.date,
+                        equity=p.equity,
+                        account_index=index[i],
+                        benchmark_index=bench[i],
+                        net_transfer=p.net_transfer,
+                        drawdown_pct=running[i + 1],
+                    )
+                )
+            all_dates = [base_date, *dates]
+            account_dd = max_drawdown(all_dates, series)
+            pairs = [(d, v) for d, v in zip(all_dates, bench_series, strict=True) if v is not None]
+            benchmark_dd = max_drawdown([d for d, _ in pairs], [v for _, v in pairs])
+            compared = compare_period(dates, index, bench)
+            comparison_account, comparison_benchmark = (
+                compared.account_return_pct,
+                compared.benchmark_return_pct,
+            )
+            returns = ReturnSummary(
+                start=dates[0],
+                end=dates[-1],
+                base_date=base_date,
+                account_return_pct=round(index[-1] - 100, 2),
+                compared_through=compared.through,
+                compared_account_return_pct=compared.account_return_pct,
+                benchmark_return_pct=compared.benchmark_return_pct,
+                excess_pct=compared.excess_pct,
+                benchmark_note=_benchmark_note(
+                    base_date, base_close, dates, bench, compared.through
+                ),
+                account_drawdown=_drawdown(account_dd),
+                benchmark_drawdown=_drawdown(benchmark_dd),
+            )
 
         ordered = sorted(trades, key=lambda t: (t.closed_on, t.symbol), reverse=True)
         return PerformanceReport(
@@ -87,26 +168,14 @@ class PaperPerformance:
             as_of=today,
             sample=Sample(
                 closed_trades=overall.count,
-                equity_days=len(points),
+                equity_days=len(inside),
                 min_trades=MIN_TRADES,
                 min_days=MIN_DAYS,
                 enough_trades=overall.count >= MIN_TRADES,
-                enough_days=len(points) >= MIN_DAYS,
-                open_positions=open_positions,
+                enough_days=len(inside) >= MIN_DAYS,
+                open_positions=history.open_positions,
             ),
-            returns=ReturnSummary(
-                start=dates[0] if dates else None,
-                end=dates[-1] if dates else None,
-                account_return_pct=account_ret,
-                benchmark_return_pct=benchmark_ret,
-                excess_pct=(
-                    None
-                    if account_ret is None or benchmark_ret is None
-                    else round(account_ret - benchmark_ret, 2)
-                ),
-                account_drawdown=_drawdown(account_dd),
-                benchmark_drawdown=_drawdown(benchmark_dd),
-            ),
+            returns=returns,
             points=points,
             trades=_stats(overall),
             by_origin=OriginStats(**{o: _stats(by_origin[o]) for o in _ORIGINS}),
@@ -119,35 +188,18 @@ class PaperPerformance:
                 for i in insights(
                     stats=overall,
                     by_origin=by_origin,
-                    equity_days=len(points),
-                    account_return=account_ret,
-                    benchmark_return=benchmark_ret,
+                    equity_days=len(inside),
+                    account_return=comparison_account,
+                    benchmark_return=comparison_benchmark,
                     account_drawdown=account_dd,
                     benchmark_drawdown=benchmark_dd,
                 )
             ],
+            notes=notes,
         )
 
-    async def _points(self, curve: list[EquityPoint], today) -> list[PerformancePoint]:
-        """The curve with the benchmark rebased to the same start. A snapshot written
-        before the index close existed gets it from the stored index closes by date."""
-        if not curve:
-            return []
-        closes = await benchmark_closes(self.service.repo, curve[0].date, curve[-1].date)
-        benchmark = rebase([p.benchmark_close or closes.get(p.date) for p in curve])
-        return [
-            PerformancePoint(
-                date=p.date,
-                equity=p.equity,
-                account_index=p.twr_index if p.twr_index is not None else 100.0,
-                benchmark_index=b,
-                net_transfer=p.net_transfer,
-                drawdown_pct=0.0,
-            )
-            for p, b in zip(curve, benchmark, strict=True)
-        ]
-
-    async def _trades(self, account: PaperAccountRecord) -> tuple[list[ClosedTrade], int]:
+    async def _history(self, account: PaperAccountRecord) -> TradeHistory:
+        """Fills, corporate actions and order sources, each read once."""
         repo = self.service.repo
         fills = await repo.list_paper_fills(account.id, epoch=account.epoch)
         actions = await repo.list_paper_corporate_actions(account.id, epoch=account.epoch)
@@ -161,13 +213,39 @@ class PaperPerformance:
             offset += len(page)
             if not page or offset >= total:
                 break
-        realized = realized_by_fill(fills, actions)
-        trades = closed_trades(fills, actions, realized, sources)
-        book = await load_book(repo, account.id, account.epoch)
-        return trades, len(book.open_positions())
+        return trade_history(fills, actions, realized_by_fill(fills, actions), sources)
 
 
 _ORIGINS = ("ai", "manual", "mixed")
+
+
+def _window_notes(window: str, since: date | None) -> list[str]:
+    if since is None:
+        start = "報酬從帳戶目前這一期的起始資金算起"
+    else:
+        start = f"報酬從 {since} 之前最後一個交易日的收盤算起"
+    return [
+        f"{start}，是時間加權報酬：入金與出金不算賺賠，和帳戶頁的總報酬用同一種算法。",
+        "交易統計取這段期間內賣出了結的交易；這些交易的損益有一部分可能是區間開始前就累積的，"
+        "所以交易統計和上面的報酬不是同一個起算點。",
+        "一筆交易 ＝ 從買進到全部賣出的一個來回，損益含手續費、證交稅與期間收到的現金股利；"
+        "還抱著的持股不算。",
+    ]
+
+
+def _benchmark_note(base_date, base_close, dates, bench, through) -> str | None:
+    if base_close is None:
+        return f"加權指數在 {base_date} 沒有收盤資料，這段期間無法與大盤比較。"
+    if through is None:
+        return "這段期間還沒有加權指數的收盤資料，無法與大盤比較。"
+    if through < dates[-1]:
+        return f"加權指數的收盤資料只到 {through}，與大盤的比較只算到這一天。"
+    missing = sum(1 for d, v in zip(dates, bench, strict=True) if v is None and d <= through)
+    if missing:
+        return (
+            f"有 {missing} 天沒有加權指數收盤資料，圖上不畫這些日子的大盤線；比較以起點與終點為準。"
+        )
+    return None
 
 
 def _running_drawdown(index: list[float]) -> list[float]:

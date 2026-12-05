@@ -4,12 +4,15 @@ Each rule looks at numbers the caller already read from storage and returns at m
 ``Alert``: a kind, a severity and one plain sentence for an ordinary investor. The rules
 only inform; nothing here sells, buys or places an order.
 
-Severities, most urgent first:
+Every sentence describes what the data says; none tells the reader what to do.
 
-* ``action`` (需要處理): a stop was crossed, the target was reached, a disposition stock,
+Severities, most prominent first (the labels are descriptive, not advice):
+
+* ``action`` (已觸及): a stop was crossed, the target was reached, a disposition stock,
   a signal that fell to its weakest category or by two categories, a very large position.
-* ``watch``  (留意): close to a stop or target, a weaker signal, institutions that turned to
-  selling, an attention stock, an ex-date within ``ex_date_watch_sessions`` sessions.
+* ``watch``  (接近或變化): close to a stop or target, a weaker signal, institutions that
+  turned to selling, an attention stock, an ex-date within ``ex_date_watch_sessions``
+  sessions.
 * ``info``   (資訊): no stop price on file, a later ex-date.
 """
 
@@ -49,6 +52,11 @@ class Thresholds:
     ex_date_watch_sessions: int = 2  # an ex-date this close is 留意, a later one 資訊
     flow_short_sessions: int = 5
     flow_long_sessions: int = 20
+    # Each institutional net (the 5 sessions before the buy, the last 5, the last 20) must be
+    # at least this % of the stock's traded volume over the last 20 sessions. The three
+    # institutions' net is small noise when it is a sliver of what trades in a month; half a
+    # percent of a month's volume filters out nets of a few lots without hiding real turns.
+    flow_min_volume_pct: float = 0.5
 
 
 DEFAULT_THRESHOLDS = Thresholds()
@@ -77,15 +85,14 @@ def stop_alert(close: Decimal, stop: Decimal, th: Thresholds = DEFAULT_THRESHOLD
         return Alert(
             "stop_loss",
             "action",
-            f"收盤價 {_price(close)} 已跌到停損價 {_price(stop)} 以下，請決定要不要出場。",
+            f"收盤價 {_price(close)} 已到達或跌破停損價 {_price(stop)}。",
         )
     gap = (close - stop) / close * 100
     if gap <= D(str(th.near_band_pct)):
         return Alert(
             "stop_loss",
             "watch",
-            f"收盤價 {_price(close)} 只比停損價 {_price(stop)} 高 {float(gap):.1f}%，"
-            "快碰到停損了。",
+            f"收盤價 {_price(close)} 比停損價 {_price(stop)} 高 {float(gap):.1f}%，已很接近。",
         )
     return None
 
@@ -98,14 +105,14 @@ def target_alert(
         return Alert(
             "take_profit",
             "action",
-            f"收盤價 {_price(close)} 已達到目標價 {_price(target)}，可以考慮獲利了結。",
+            f"收盤價 {_price(close)} 已到達或突破目標價 {_price(target)}。",
         )
     gap = (target - close) / close * 100
     if gap <= D(str(th.near_band_pct)):
         return Alert(
             "take_profit",
             "watch",
-            f"收盤價 {_price(close)} 離目標價 {_price(target)} 只差 {float(gap):.1f}%，快達標了。",
+            f"收盤價 {_price(close)} 離目標價 {_price(target)} 還差 {float(gap):.1f}%，已很接近。",
         )
     return None
 
@@ -135,40 +142,49 @@ def signal_alert(
     label = SIGNAL_LABEL[now_action]
     if dropped:
         text = (
-            f"量化訊號從買進時的「{SIGNAL_LABEL[open_action or '']}」（{open_score:.0f} 分）"
-            f"降到「{label}」（{now_score:.0f} 分）。"
+            f"量化訊號從買進前一個交易日的「{SIGNAL_LABEL[open_action or '']}」"
+            f"（{open_score:.0f} 分）降到「{label}」（{now_score:.0f} 分）。"
         )
     else:
-        text = f"量化訊號目前是「{label}」（{now_score:.0f} 分），偏弱。"
+        text = f"量化訊號目前是「{label}」（{now_score:.0f} 分）。"
     return Alert("signal_turn", severity, text)
 
 
-def _lots(shares: int) -> str:
-    return f"{abs(round(shares / LOT)):,}"
+def _amount(shares: int) -> str:
+    """Lots (張) from one lot up, plain shares below it, so a small net never reads "0 張"."""
+    shares = abs(shares)
+    if shares >= LOT:
+        return f"{round(shares / LOT):,} 張"
+    return f"{shares:,} 股"
 
 
 def flow_alert(
     open_net_short: int | None,
     net_short: int | None,
     net_long: int | None,
+    volume_long: int | None,
     th: Thresholds = DEFAULT_THRESHOLDS,
 ) -> Alert | None:
-    """Institutions were net buyers when the position opened and are net sellers now.
+    """Institutions were net buyers before the position opened and are net sellers now.
 
-    Net figures are shares, the three institutions together. The rule: the ``flow_short``
-    sessions up to the buy summed above zero, and BOTH the last ``flow_short`` and the last
-    ``flow_long`` sessions sum below zero. A missing figure means no alert.
+    Net figures are shares, the three institutions together. ``open_net_short`` is the
+    ``flow_short`` sessions ending the session BEFORE the buy; ``net_short`` / ``net_long``
+    are the last ``flow_short`` / ``flow_long`` sessions; ``volume_long`` is the stock's
+    traded shares over the last ``flow_long`` sessions. The rule: buying before the buy, and
+    selling over BOTH recent windows, each at least ``flow_min_volume_pct`` of
+    ``volume_long``. A missing figure means no alert.
     """
-    if open_net_short is None or net_short is None or net_long is None:
+    if open_net_short is None or net_short is None or net_long is None or not volume_long:
         return None
-    if not (open_net_short > 0 and net_short < 0 and net_long < 0):
+    floor = volume_long * th.flow_min_volume_pct / 100
+    if not (open_net_short >= floor and net_short <= -floor and net_long <= -floor):
         return None
     return Alert(
         "flow_reversal",
         "watch",
-        f"買進前 {th.flow_short_sessions} 天三大法人合計買超 {_lots(open_net_short)} 張，"
-        f"現在近 {th.flow_short_sessions} 天賣超 {_lots(net_short)} 張、"
-        f"近 {th.flow_long_sessions} 天賣超 {_lots(net_long)} 張，法人由買轉賣。",
+        f"買進前 {th.flow_short_sessions} 個交易日三大法人合計買超 {_amount(open_net_short)}"
+        f"；最近 {th.flow_short_sessions} 個交易日合計賣超 {_amount(net_short)}"
+        f"、最近 {th.flow_long_sessions} 個交易日合計賣超 {_amount(net_long)}。",
     )
 
 
@@ -182,40 +198,41 @@ def ex_date_alert(
     stock_per_share: float | None,
     th: Thresholds = DEFAULT_THRESHOLDS,
 ) -> Alert:
-    """An ex-dividend / ex-rights date inside the look-ahead window.
+    """An ex-dividend / ex-rights date today or inside the look-ahead window.
 
-    ``sessions_away`` counts trading days from the review day to the ex-date (1 = the next
-    session). Within ``ex_date_watch_sessions`` it is 留意, later 資訊.
+    ``sessions_away`` counts trading days from the review day to the ex-date: 0 is today,
+    1 the next session. Today and within ``ex_date_watch_sessions`` it is 接近或變化, later
+    資訊.
     """
     label = EX_KIND_LABEL.get(kind, "除權息")
     parts: list[str] = []
     if cash_per_share:
         cash = int(Decimal(shares) * Decimal(str(cash_per_share)))  # whole NT$, rounded down
-        parts.append(f"每股現金股利 {cash_per_share:g} 元，你的持股約可領 NT${cash:,}")
+        parts.append(f"每股現金股利 {cash_per_share:g} 元，依目前持股約 NT${cash:,}")
     if stock_per_share:
         added = int(Decimal(shares) * Decimal(str(stock_per_share)))
-        parts.append(f"每股配 {stock_per_share:g} 股，約配 {added:,} 股")
+        parts.append(f"每股配 {stock_per_share:g} 股，依目前持股約配 {added:,} 股")
     detail = "；".join(parts) if parts else "股利金額尚未公布"
     severity: Severity = "watch" if sessions_away <= th.ex_date_watch_sessions else "info"
+    when = "今天" if sessions_away == 0 else f"{ex_date.isoformat()}（{sessions_away} 個交易日後）"
     return Alert(
         "ex_date",
         severity,
-        f"{ex_date.isoformat()}（{sessions_away} 個交易日後）{label}：{detail}。"
-        "除權息當天股價會跟著調降，不是虧損。",
+        f"{when}{label}：{detail}。除權息當天股價會依股利調降，不是虧損。",
     )
 
 
 def risk_flag_alert(kind: str, end_date: date | None, reason: str | None) -> Alert:
-    """處置股 is 需要處理 (trading is restricted); 注意股 is 留意."""
+    """處置股 is 已觸及 (trading is restricted); 注意股 is 接近或變化."""
     until = f"，期間到 {end_date.isoformat()}" if end_date else ""
     why = f"（{reason.strip()[:40]}）" if reason and reason.strip() else ""
     if kind == "disposition":
         return Alert(
             "risk_flag",
             "action",
-            f"這檔是處置股{until}{why}，交易會受限制（例如改為分盤撮合），請留意流動性。",
+            f"這檔是處置股{until}{why}，交易受到限制（例如改為分盤撮合）。",
         )
-    return Alert("risk_flag", "watch", f"這檔被列為注意股{until}{why}，近期股價波動偏大。")
+    return Alert("risk_flag", "watch", f"這檔被列為注意股{until}{why}。")
 
 
 def concentration_alert(weight_pct: float, th: Thresholds = DEFAULT_THRESHOLDS) -> Alert | None:
@@ -231,7 +248,7 @@ def concentration_alert(weight_pct: float, th: Thresholds = DEFAULT_THRESHOLDS) 
     return Alert(
         "concentration",
         severity,
-        f"這檔占帳戶總資產 {weight_pct:.1f}%，超過 {limit:g}%，單一持股比重偏高。",
+        f"這檔占帳戶總資產 {weight_pct:.1f}%，達 {limit:g}% 以上。",
     )
 
 

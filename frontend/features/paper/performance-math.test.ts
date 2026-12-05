@@ -4,6 +4,7 @@ import {
   bucketLabel,
   bucketSide,
   drawdownText,
+  extremeLabels,
   factorText,
   moneyText,
   pctText,
@@ -26,6 +27,14 @@ describe("performance formatting", () => {
     expect(bucketLabel({ lo: -1, hi: 0, count: 0 })).toBe("−1~0%");
     expect(bucketLabel({ lo: 0, hi: 1, count: 0 })).toBe("0~1%");
     expect(bucketLabel({ lo: 20, hi: null, count: 0 })).toBe("≥20%");
+  });
+
+  it("keeps exactly-zero trades in a neutral bucket and names the extremes honestly", () => {
+    expect(bucketSide({ lo: 0, hi: 0, count: 1 })).toBe("flat");
+    expect(bucketLabel({ lo: 0, hi: 0, count: 1 })).toBe("持平");
+    expect(extremeLabels({ pnl: 500 }, { pnl: 100 })).toEqual({ best: "最賺的一筆", worst: "賺最少的一筆" });
+    expect(extremeLabels({ pnl: -100 }, { pnl: -900 })).toEqual({ best: "虧最少的一筆", worst: "最賠的一筆" });
+    expect(extremeLabels({ pnl: 500 }, { pnl: -900 })).toEqual({ best: "最賺的一筆", worst: "最賠的一筆" });
   });
 
   it("puts the bucket that holds zero on the gain side", () => {
