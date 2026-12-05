@@ -1,5 +1,11 @@
 // Pure helpers for the screener factor study (因子成效) panel: no React, no fetching.
-import type { ScreenerStudyReport, StudyMetricRecord, StudySelectionRecord } from "@/lib/api/types";
+import type {
+  ScreenerStudyReport,
+  StudyCurve,
+  StudyCurvePoint,
+  StudyMetricRecord,
+  StudySelectionRecord,
+} from "@/lib/api/types";
 
 export const STUDY_HORIZONS = [5, 20, 60] as const;
 
@@ -13,6 +19,15 @@ export function presetRecord(
 ): StudySelectionRecord | null {
   if (!report || !preset) return null;
   return report.presets.find((row) => row.key === preset && row.horizon === horizon) ?? null;
+}
+
+/** The preset's equity curve, or null (older reports have none). */
+export function presetCurve(
+  report: ScreenerStudyReport | null,
+  preset: string | null,
+): StudyCurve | null {
+  if (!report || !preset) return null;
+  return report.curves?.find((curve) => curve.key === preset) ?? null;
 }
 
 /** +1.23 -> "+1.23%", -0.5 -> "-0.50%", null/undefined/NaN -> "—". */
@@ -119,4 +134,55 @@ export function bucketBars(values: number[]): { height: number; positive: boolea
     height: peak === 0 ? 0 : Math.abs(value) / peak,
     positive: value >= 0,
   }));
+}
+
+export type CurveGeometry = {
+  width: number;
+  height: number;
+  /** SVG path data ("M x y L x y …") for each series, 1 decimal. */
+  equity: string;
+  benchmark: string;
+  /** y of the 1.0 starting level. */
+  baseline: number;
+  min: number;
+  max: number;
+};
+
+/**
+ * Line geometry for the two series in a `width` x `height` box with `pad` pixels of inner
+ * padding on every side. x is spread evenly over the points (first at pad, last at
+ * width - pad); y maps [min, max] of both series (always including 1.0) to
+ * [height - pad, pad]. Returns null for fewer than 2 points. When min === max the lines sit
+ * at mid-height.
+ */
+export function curveGeometry(
+  points: StudyCurvePoint[],
+  width = 640,
+  height = 180,
+  pad = 8,
+): CurveGeometry | null {
+  if (points.length < 2) return null;
+  let min = 1;
+  let max = 1;
+  for (const point of points) {
+    min = Math.min(min, point.equity, point.benchmark);
+    max = Math.max(max, point.equity, point.benchmark);
+  }
+  const flat = min === max;
+  const xAt = (index: number): number => pad + ((width - pad * 2) * index) / (points.length - 1);
+  const yAt = (value: number): number =>
+    flat ? height / 2 : height - pad - ((value - min) / (max - min)) * (height - pad * 2);
+  const pathOf = (pick: (point: StudyCurvePoint) => number): string =>
+    points
+      .map((point, index) => `${index === 0 ? "M" : "L"} ${xAt(index).toFixed(1)} ${yAt(pick(point)).toFixed(1)}`)
+      .join(" ");
+  return {
+    width,
+    height,
+    equity: pathOf((point) => point.equity),
+    benchmark: pathOf((point) => point.benchmark),
+    baseline: yAt(1),
+    min,
+    max,
+  };
 }

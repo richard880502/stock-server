@@ -69,6 +69,41 @@ const EMPTY_STUDY = {
   notes: [],
 } as unknown as ScreenerStudyResponse;
 
+/** The same report with down-market figures on the 20-day record and an equity curve. */
+const MARKET_REPORT = {
+  ...REPORT,
+  presets: [
+    {
+      ...REPORT.presets[0],
+      down_market_dates: 41,
+      raw_down_market_pct: -1.35,
+      excess_down_market_pct: 0.75,
+    },
+  ],
+  curves: [
+    {
+      key: "money_flow",
+      hold_sessions: 5,
+      top_n: 50,
+      rebalances: 19,
+      points: [
+        { day: "2025-01-02", equity: 1, benchmark: 1 },
+        { day: "2025-06-02", equity: 1.18, benchmark: 1.06 },
+        { day: "2026-11-27", equity: 1.42, benchmark: 1.11 },
+      ],
+      total_return_pct: 42,
+      benchmark_return_pct: 11,
+      excess_return_pct: 31,
+      max_drawdown_pct: -6.5,
+      benchmark_max_drawdown_pct: -9.25,
+      avg_turnover: 0.35,
+      cost_paid_pct: 1.4,
+      periods: 19,
+      period_win_share: 0.63,
+    },
+  ],
+} as unknown as ScreenerStudyReport;
+
 const html = (node: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(node);
 
 describe("PresetRecord", () => {
@@ -89,6 +124,41 @@ describe("PresetRecord", () => {
     expect(out).toContain("不重疊 24 期");
     expect(out).toContain("+2.40%");
     expect(out).toContain("過去表現不代表未來");
+  });
+  it("shows the down-market line when the record carries those fields", () => {
+    const out = html(
+      createElement(PresetRecord, { report: MARKET_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(out).toContain("大盤下跌的 41 個取樣日：名單本身平均");
+    expect(out).toContain("-1.35%");
+    expect(out).toContain("+0.75%");
+    expect(out).toContain("num tone-down");
+  });
+  it("leaves the down-market line out when the fields are missing", () => {
+    const out = html(createElement(PresetRecord, { report: REPORT, presetKey: "money_flow", presetLabel: "資金流入" }));
+    expect(out).not.toContain("大盤下跌的");
+    expect(out).not.toContain("個取樣日：名單本身平均");
+  });
+});
+
+describe("PresetCurve", () => {
+  it("draws both series and the totals when the report has a curve for the preset", () => {
+    const out = html(
+      createElement(PresetRecord, { report: MARKET_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(out).toContain('<figure class="sc-curve">');
+    expect(out.match(/class="sc-curve-line sc-curve-bench"/g)).toHaveLength(1);
+    expect(out.match(/class="sc-curve-line sc-curve-equity"/g)).toHaveLength(1);
+    expect(out).toContain('role="img"');
+    expect(out).toContain("+42.00%");
+    expect(out).toContain("+11.00%");
+    expect(out).toContain("最大回落 -6.50%（平均 -9.25%）");
+    expect(out).toContain("換股 19 次，已扣交易成本共 -1.40%");
+    expect(out).toContain("2025-01-02 至 2026-11-27");
+  });
+  it("renders no figure when the report has no curve", () => {
+    const out = html(createElement(PresetRecord, { report: REPORT, presetKey: "money_flow", presetLabel: "資金流入" }));
+    expect(out).not.toContain("sc-curve");
   });
 });
 

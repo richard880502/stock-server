@@ -756,6 +756,33 @@ export type StudySelectionRecord = {
   independent_dates: number;
   independent_net_excess_pct: number | null;
   independent_win_share: number | null;
+  /** Sample dates on which the average liquid stock rose / did not rise. */
+  up_market_dates?: number;
+  excess_up_market_pct?: number | null;
+  down_market_dates?: number;
+  excess_down_market_pct?: number | null;
+  /** The list's own mean return on down-market dates, percent. */
+  raw_down_market_pct?: number | null;
+};
+
+/** A preset's top-N list held and rebalanced over the sample period; both series start at 1. */
+export type StudyCurvePoint = { day: string; equity: number; benchmark: number };
+
+export type StudyCurve = {
+  key: string;
+  hold_sessions: number;
+  top_n: number;
+  rebalances: number;
+  points: StudyCurvePoint[];
+  total_return_pct: number;
+  benchmark_return_pct: number;
+  excess_return_pct: number;
+  max_drawdown_pct: number;
+  benchmark_max_drawdown_pct: number;
+  avg_turnover: number;
+  cost_paid_pct: number;
+  periods: number;
+  period_win_share: number | null;
 };
 
 export type ScreenerStudyReport = {
@@ -768,6 +795,7 @@ export type ScreenerStudyReport = {
   universe_return_pct: Record<string, number>;
   metrics: StudyMetricRecord[];
   presets: StudySelectionRecord[];
+  curves?: StudyCurve[];
 };
 
 export type ScreenerStudyResponse = { report: ScreenerStudyReport | null; notes: string[] };

@@ -140,6 +140,65 @@
   color: var(--text-3);
 }
 
+.sc-curve {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.sc-curve-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 12rem;
+}
+
+.sc-curve-line {
+  stroke-width: 1.75;
+  vector-effect: non-scaling-stroke;
+  stroke-linejoin: round;
+}
+
+.sc-curve-equity {
+  stroke: var(--series-strategy);
+}
+
+.sc-curve-bench {
+  stroke: var(--series-baseline);
+}
+
+.sc-curve-base {
+  stroke: var(--border);
+  stroke-dasharray: 4 4;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.sc-curve-cap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  font-size: var(--text-xs);
+  color: var(--text-3);
+}
+
+.sc-curve-key {
+  display: inline-block;
+  width: 0.75rem;
+  height: 2px;
+  margin-right: var(--space-1);
+  vertical-align: middle;
+}
+
+.sc-curve-key-equity {
+  background: var(--series-strategy);
+}
+
+.sc-curve-key-bench {
+  background: var(--series-baseline);
+}
+
 @media (max-width: 640px) {
   .sc-record-grid {
     grid-template-columns: minmax(0, 1fr);

@@ -1,13 +1,21 @@
 import { describe, expect, it } from "vitest";
-import type { ScreenerStudyReport, StudyMetricRecord, StudySelectionRecord } from "@/lib/api/types";
+import type {
+  ScreenerStudyReport,
+  StudyCurve,
+  StudyCurvePoint,
+  StudyMetricRecord,
+  StudySelectionRecord,
+} from "@/lib/api/types";
 import {
   STUDY_HORIZONS,
   VERDICT_TEXT,
   bucketBars,
+  curveGeometry,
   formatIc,
   formatShare,
   formatStudyPct,
   icInconsistent,
+  presetCurve,
   presetRecord,
   selectionVerdict,
   studyRows,
@@ -71,6 +79,28 @@ const metric = (overrides: Partial<StudyMetricRecord> = {}): StudyMetricRecord =
   ...overrides,
 });
 
+const curve = (overrides: Partial<StudyCurve> = {}): StudyCurve => ({
+  key: "momentum",
+  hold_sessions: 5,
+  top_n: 20,
+  rebalances: 24,
+  points: [
+    { day: "2024-01-02", equity: 1, benchmark: 1 },
+    { day: "2024-03-01", equity: 1.2, benchmark: 1.05 },
+    { day: "2024-06-28", equity: 1.5, benchmark: 1.1 },
+  ],
+  total_return_pct: 50,
+  benchmark_return_pct: 10,
+  excess_return_pct: 40,
+  max_drawdown_pct: -5,
+  benchmark_max_drawdown_pct: -8,
+  avg_turnover: 0.4,
+  cost_paid_pct: 1.2,
+  periods: 24,
+  period_win_share: 0.6,
+  ...overrides,
+});
+
 const report = (overrides: Partial<ScreenerStudyReport> = {}): ScreenerStudyReport => ({
   id: "study-2024-06-28",
   version: "1",
@@ -109,6 +139,23 @@ describe("presetRecord", () => {
     expect(presetRecord(source, "momentum", 20)?.horizon).toBe(20);
     expect(presetRecord(source, "momentum", 5)?.horizon).toBe(5);
     expect(presetRecord(source, "momentum", 20)?.excess_pct).toBe(1);
+  });
+});
+
+describe("presetCurve", () => {
+  const source = report({ curves: [curve({ key: "momentum" }), curve({ key: "value" })] });
+
+  it("is null without a report, without a preset, or without curves", () => {
+    expect(presetCurve(null, "momentum")).toBeNull();
+    expect(presetCurve(source, null)).toBeNull();
+    expect(presetCurve(report(), "momentum")).toBeNull();
+  });
+
+  it("is null for an unknown preset and returns the matching curve", () => {
+    expect(presetCurve(source, "quiet_accumulation")).toBeNull();
+    expect(presetCurve(source, "momentum")?.key).toBe("momentum");
+    expect(presetCurve(source, "value")?.points).toHaveLength(3);
+    expect(presetCurve(source, "value")?.total_return_pct).toBe(50);
   });
 });
 
@@ -312,5 +359,62 @@ describe("bucketBars", () => {
 
   it("has no bars for an empty list", () => {
     expect(bucketBars([])).toEqual([]);
+  });
+});
+
+describe("curveGeometry", () => {
+  /** y values of an SVG path, in order. */
+  const ysOf = (path: string): number[] =>
+    path
+      .split(" ")
+      .filter((token) => token !== "M" && token !== "L")
+      .filter((_, index) => index % 2 === 1)
+      .map(Number);
+
+  const points = (values: number[]): StudyCurvePoint[] =>
+    values.map((value, index) => ({
+      day: `2024-01-${String(index + 1).padStart(2, "0")}`,
+      equity: value,
+      benchmark: 1,
+    }));
+
+  it("is null for fewer than two points", () => {
+    expect(curveGeometry([])).toBeNull();
+    expect(curveGeometry([{ day: "2024-01-02", equity: 1, benchmark: 1 }])).toBeNull();
+  });
+
+  it("spreads x evenly from pad to width - pad", () => {
+    const g = curveGeometry(points([1, 1.5, 2]), 640, 180, 8);
+    expect(g?.width).toBe(640);
+    expect(g?.height).toBe(180);
+    expect(g?.equity.startsWith("M 8.0 ")).toBe(true);
+    expect(g?.equity).toContain("L 632.0 ");
+    expect(g?.benchmark.startsWith("M 8.0 ")).toBe(true);
+  });
+
+  it("draws a rising series higher on screen than it starts", () => {
+    const g = curveGeometry(points([1, 1.2, 1.6]));
+    const ys = ysOf(g?.equity ?? "");
+    expect(ys).toHaveLength(3);
+    expect(ys[0]).toBeGreaterThan(ys[1]);
+    expect(ys[1]).toBeGreaterThan(ys[2]);
+  });
+
+  it("keeps the baseline inside the box and spans both series", () => {
+    const g = curveGeometry(points([0.8, 1.4]));
+    expect(g?.min).toBe(0.8);
+    expect(g?.max).toBe(1.4);
+    expect(g?.baseline).toBeGreaterThan(8);
+    expect(g?.baseline).toBeLessThan(172);
+    expect(curveGeometry(points([0.8, 0.9]))?.max).toBe(1);
+  });
+
+  it("puts a flat series at mid-height", () => {
+    const g = curveGeometry(points([1, 1, 1]));
+    expect(g?.min).toBe(1);
+    expect(g?.max).toBe(1);
+    expect(g?.baseline).toBe(90);
+    expect(ysOf(g?.equity ?? "")).toEqual([90, 90, 90]);
+    expect(ysOf(g?.benchmark ?? "")).toEqual([90, 90, 90]);
   });
 });

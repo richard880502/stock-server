@@ -1,7 +1,9 @@
 import type { ScreenerStudyReport } from "@/lib/api/types";
+import { PresetCurve } from "./preset-curve";
 import {
   formatShare,
   formatStudyPct,
+  presetCurve,
   presetRecord,
   selectionVerdict,
   VERDICT_TEXT,
@@ -26,6 +28,7 @@ export function PresetRecord({
   const main = record20 ?? record60;
   if (!main) return null;
   const verdict = selectionVerdict(main);
+  const curve = presetCurve(report, presetKey);
 
   return (
     <section className="sc-record" aria-label={`${presetLabel ?? "策略"}的過去表現`}>
@@ -56,10 +59,31 @@ export function PresetRecord({
                   {formatShare(record.independent_win_share)}
                 </span>
               )}
+              {typeof record.down_market_dates === "number" &&
+                record.down_market_dates > 0 &&
+                record.raw_down_market_pct !== null &&
+                record.raw_down_market_pct !== undefined && (
+                  <span className="num">
+                    大盤下跌的 {record.down_market_dates} 個取樣日：名單本身平均{" "}
+                    <span
+                      className={`num ${
+                        record.raw_down_market_pct > 0
+                          ? "tone-up"
+                          : record.raw_down_market_pct < 0
+                            ? "tone-down"
+                            : "tone-flat"
+                      }`}
+                    >
+                      {formatStudyPct(record.raw_down_market_pct)}
+                    </span>
+                    ，比平均 {formatStudyPct(record.excess_down_market_pct)}
+                  </span>
+                )}
             </dd>
           </div>
         ))}
       </dl>
+      {curve && <PresetCurve curve={curve} label={presetLabel ?? "這份名單"} />}
       <p className="note sc-record-note">
         取每個取樣日排序前 {report.params.top_n} 檔、隔一個交易日收盤買進計算；樣本期間 {report.params.first_day} 至{" "}
         {report.params.last_day}。過去表現不代表未來，超額為正時大盤下跌仍可能虧損。
