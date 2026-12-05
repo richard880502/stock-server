@@ -118,6 +118,11 @@ class SelectionSummary:
     independent_dates: int
     independent_net_excess_pct: float | None
     independent_win_share: float | None
+    up_market_dates: int = 0  # sample dates where the universe mean return was > 0
+    excess_up_market_pct: float | None = None  # mean excess on those dates, percent
+    down_market_dates: int = 0  # dates where the universe mean return was <= 0
+    excess_down_market_pct: float | None = None
+    raw_down_market_pct: float | None = None  # the list's own mean return there, percent
 
 
 def forward_return(returns: np.ndarray, entry: int, horizon: int) -> float | None:
@@ -297,6 +302,12 @@ def summarize_selection(
     early = [value for value, day in zip(excess, ordered, strict=True) if day.day < split_day]
     late = [value for value, day in zip(excess, ordered, strict=True) if day.day >= split_day]
 
+    # A flat universe counts as a down market, so the two groups cover every date.
+    up_days = [day for day in ordered if day.universe_mean > 0]
+    down_days = [day for day in ordered if day.universe_mean <= 0]
+    up_excess = [(day.mean_return - day.universe_mean) * 100 for day in up_days]
+    down_excess = [(day.mean_return - day.universe_mean) * 100 for day in down_days]
+
     # Sample dates overlap when the horizon is longer than the step, so only every
     # ceil(horizon / step)-th date is an independent window.
     independent = ordered[:: max(1, math.ceil(horizon / step))]
@@ -330,6 +341,15 @@ def summarize_selection(
             else round(
                 float(np.mean([1.0 if value > 0 else 0.0 for value in independent_excess])), 4
             )
+        ),
+        up_market_dates=len(up_days),
+        excess_up_market_pct=None if not up_excess else round(float(np.mean(up_excess)), 4),
+        down_market_dates=len(down_days),
+        excess_down_market_pct=None if not down_excess else round(float(np.mean(down_excess)), 4),
+        raw_down_market_pct=(
+            None
+            if not down_days
+            else round(float(np.mean([day.mean_return for day in down_days])) * 100, 4)
         ),
     )
 

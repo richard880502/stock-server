@@ -59,6 +59,22 @@ def pick_days() -> list[PickDay]:
     ]
 
 
+def pick_days_with_universe(returns: list[float], universes: list[float]) -> list[PickDay]:
+    """Pick days on consecutive calendar days with the given list and universe mean returns."""
+    return [
+        PickDay(
+            day=START + timedelta(days=index),
+            count=10,
+            mean_return=mean_return,
+            universe_mean=universe_mean,
+            beat_median_share=0.5,
+        )
+        for index, (mean_return, universe_mean) in enumerate(
+            zip(returns, universes, strict=True)
+        )
+    ]
+
+
 def test_forward_return_multiplies_daily_returns() -> None:
     returns = np.array([0.01, 0.02, 0.03, 0.04, 0.05])
     assert forward_return(returns, 0, 2) == pytest.approx(1.02 * 1.03 - 1)
@@ -320,3 +336,41 @@ def test_summarize_selection_needs_min_dates() -> None:
     days = pick_days()[:5]
     assert summarize_selection("momentum", 5, days, split_day=START) is None
     assert summarize_selection("momentum", 5, days, split_day=START, min_dates=5) is not None
+
+
+def test_summarize_selection_splits_up_and_down_market_dates() -> None:
+    days = pick_days_with_universe(
+        [0.03, 0.05, 0.04, 0.06, 0.01, -0.02],
+        [0.01, 0.02, 0.04, 0.03, -0.01, -0.03],
+    )
+    summary = summarize_selection("momentum", 5, days, split_day=START + timedelta(days=3))
+    assert summary is not None
+    # Four rising-universe dates with excesses 2, 3, 0 and 3 percent.
+    assert summary.up_market_dates == 4
+    assert summary.excess_up_market_pct == pytest.approx(2.0)
+    # Two falling-universe dates with excesses 2 and 1 percent.
+    assert summary.down_market_dates == 2
+    assert summary.excess_down_market_pct == pytest.approx(1.5)
+    # The list still beat the market there but lost money: (0.01 - 0.02) / 2 = -0.5%.
+    assert summary.raw_down_market_pct == pytest.approx(-0.5)
+
+
+def test_summarize_selection_all_up_market_dates() -> None:
+    summary = summarize_selection("momentum", 5, pick_days(), split_day=START)
+    assert summary is not None
+    assert summary.up_market_dates == 6
+    assert summary.excess_up_market_pct == pytest.approx(5.0)
+    assert summary.down_market_dates == 0
+    assert summary.excess_down_market_pct is None
+    assert summary.raw_down_market_pct is None
+
+
+def test_summarize_selection_counts_a_flat_universe_as_down() -> None:
+    days = pick_days_with_universe([0.02] * 6, [0.0] * 6)
+    summary = summarize_selection("momentum", 5, days, split_day=START)
+    assert summary is not None
+    assert summary.up_market_dates == 0
+    assert summary.excess_up_market_pct is None
+    assert summary.down_market_dates == 6
+    assert summary.excess_down_market_pct == pytest.approx(2.0)
+    assert summary.raw_down_market_pct == pytest.approx(2.0)
