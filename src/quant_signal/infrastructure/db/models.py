@@ -789,6 +789,7 @@ class QuarterlyFinancialRow(Base):
 # Paper-trading tables live in their own module; importing it registers them on ``Base``
 # (alembic and the schema-drift test only import this module).
 from quant_signal.infrastructure.db import (  # noqa: E402,F401,I001
+    advice_models,
     derivatives_models,
     etf_models,
     international_models,

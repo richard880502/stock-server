@@ -99,6 +99,10 @@ async def run_forever() -> None:
         from quant_signal.workers import social as social_worker
 
         jobs.append(asyncio.create_task(social_worker.run_forever(), name="social-ptt"))
+    if settings.advice_review_enabled:
+        from quant_signal.workers import advice as advice_worker
+
+        jobs.append(asyncio.create_task(advice_worker.run_forever(), name="advice-review"))
     if settings.paper_trading_enabled:
         from quant_signal.workers import paper as paper_worker
 

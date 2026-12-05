@@ -10,6 +10,8 @@ from datetime import date
 from uuid import UUID
 
 from quant_signal.domain.advice import AdviceOutcome, AdviceRecord
+from quant_signal.infrastructure.column_limits import enforce_column_limits
+from quant_signal.infrastructure.db.advice_models import AdviceOutcomeRow, AdviceRow
 
 
 class MemoryAdviceMixin:
@@ -30,6 +32,7 @@ class MemoryAdviceMixin:
         return store
 
     async def save_advice(self, record: AdviceRecord) -> None:
+        enforce_column_limits(AdviceRow, record.model_dump())
         if record.id in self.advice_records:
             raise ValueError(f"advice {record.id} already exists")
         self.advice_records[record.id] = record.model_copy(deep=True)
@@ -79,6 +82,7 @@ class MemoryAdviceMixin:
 
     async def upsert_advice_outcomes(self, outcomes: list[AdviceOutcome]) -> None:
         for outcome in outcomes:
+            enforce_column_limits(AdviceOutcomeRow, outcome.model_dump())
             if outcome.advice_id not in self.advice_records:
                 raise ValueError(f"no advice {outcome.advice_id}")
         for outcome in outcomes:

@@ -266,6 +266,9 @@ class Settings(BaseSettings):
     social_ptt_max_index_pages: int = Field(default=3, ge=1, le=10)
     social_ptt_title_retention_days: int = Field(default=30, ge=1, le=365)
     social_ptt_block_hours: float = Field(default=12.0, ge=1.0, le=72.0)
+    # AI advice review (AI 成績單): the daily DB-only job that measures stored advice against
+    # what the stock did afterwards. No network, no model calls.
+    advice_review_enabled: bool = True
 
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
