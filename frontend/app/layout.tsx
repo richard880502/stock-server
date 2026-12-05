@@ -16,6 +16,7 @@ import "./styles/paper.css";
 import "./styles/today.css";
 import "./styles/stock-page.css";
 import "./styles/sentiment.css";
+import "./styles/ai-review.css";
 
 export const metadata: Metadata = {
   metadataBase: new URL(

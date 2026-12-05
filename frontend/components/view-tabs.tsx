@@ -16,7 +16,10 @@ export const VIEWS = [
 ] as const;
 
 /** Pages reached from a stock page or the command palette only; not in the nav. */
-export const SECONDARY_VIEWS = [{ href: "/forecast", label: "預測", Icon: FlaskIcon }] as const;
+export const SECONDARY_VIEWS = [
+  { href: "/forecast", label: "預測", Icon: FlaskIcon },
+  { href: "/ai-review", label: "AI 成績單", Icon: ChartIcon },
+] as const;
 
 /** Inline tabs in the top bar on wide screens; a fixed bottom bar on phones (see layout.css). */
 export function ViewTabs() {
