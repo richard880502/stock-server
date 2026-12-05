@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from quant_signal.adapters.rest.paper_actions import install_paper_actions
+from quant_signal.adapters.rest.paper_performance import install_paper_performance
 from quant_signal.adapters.rest.paper_transfers import install_paper_transfers
 from quant_signal.adapters.rest.security import Principal, require_principal
 from quant_signal.application.paper_ports import PaperRepository
@@ -188,4 +189,5 @@ def install_paper(app: FastAPI, settings: Settings, get_repository: Callable) ->
 
     install_paper_actions(router, User, Service, _user_id)
     install_paper_transfers(router, User, Service, _user_id)
+    install_paper_performance(router, User, Service, _user_id)
     app.include_router(router)

@@ -45,6 +45,7 @@ import {
   sellableOddShares,
 } from "./paper-math";
 import { PaperDialog, SIM_DISCLAIMER, SimBadge } from "./paper-ui";
+import { PerformanceCard } from "./performance-card";
 import { PositionsTable } from "./positions-table";
 import { ResetAmountField, TransferForm } from "./transfer-forms";
 import { parseInitialCash, resetInitialCash } from "./transfer-math";
@@ -349,6 +350,7 @@ export function PaperPage() {
             onWorkingChanged={refreshMoney}
             onCancelled={afterOrderChange}
           />
+          <PerformanceCard accountId={account.id} refreshToken={ordersToken} />
         </div>
 
         <aside

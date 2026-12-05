@@ -485,6 +485,43 @@ AI panel and the command palette.
 splits are only caught by the price-jump guard; ETF history starts when ETF daily
 data started being collected.
 
+### Paper-trading performance report (模擬交易績效報表)
+
+Answers "is the way I (and the AI proposals) trade actually making money?" for one
+paper account, from data the paper module already stores. Nothing new is stored and no
+model is involved: every number and every sentence comes from fixed rules in
+`quant/paper_performance.py`.
+
+- **Equity against 加權指數.** The account line is the module's own time-weighted index
+  (the same one the equity curve uses), so deposits and withdrawals are neither gain nor
+  loss. The benchmark is the stored TAIEX close on the same dates, rebased to 100 at its
+  first close in the window. Both returns start from the first equity snapshot of the
+  window, so the first day's move is not counted.
+- **Maximum drawdown** of the account and of the benchmark over the same window: depth,
+  peak date, trough date, whether a later point got back to the peak, and how far below
+  the running peak each is today.
+- **Closed trades.** The book values positions at moving-average cost, so a closed trade
+  is one holding cycle of a symbol: from the buy that opens the position to the sell that
+  brings it back to zero shares (stock dividends lengthen a cycle, never close it). Its
+  P&L is the book's own realised P&L of the cycle's sells, which already contains the buy
+  commissions, the sell commission and the transaction tax, plus cash dividends received
+  during the cycle. Percent is P&L over everything paid to buy. Positions still open are
+  not counted. Statistics: count, win rate, average win and loss, payoff ratio, profit
+  factor (empty while there is no loss), expectancy per trade, average holding days, best
+  and worst trade, and a histogram of P&L percent.
+- **By origin.** A trade is `ai` when every order of the cycle came from an accepted AI
+  proposal, `manual` when every order was placed by the user, `mixed` otherwise.
+- **Window:** `all` (since the account's last reset), `1m`, `3m`, `ytd`. Trades are
+  those closed inside the window.
+- **Plain-rule commentary**, for example "high win rate but small gains and large losses"
+  when the win rate is above 50% and the average loss is larger than the average win.
+- **Thin data.** Fewer than 5 closed trades or 20 equity days: the numbers are still
+  shown, and the commentary says plainly that the sample is too small to conclude
+  anything (`sample.enough_trades` / `sample.enough_days`).
+
+Route: `GET /api/v1/paper/accounts/{id}/performance?window=all|1m|3m|ytd`, see
+`docs/API.md`. In the web app it is the "績效報表" card on the paper-trading page.
+
 ### News pipeline (消息面)
 
 **Who fetches.** Only the ingest service. API, MCP and the compute worker never
