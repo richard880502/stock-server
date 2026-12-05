@@ -195,6 +195,79 @@ async def _computed(repo: MemoryQuantRepository) -> MemoryQuantRepository:
 # ------------------------------------------------------------------- snapshot job
 
 
+async def test_build_returns_the_computed_rows_and_writes_nothing(repository) -> None:
+    service = _snapshots(repository)
+    built = await service.build(LAST)
+    assert built is not None and len(built) > 0
+    assert await repository.list_market_factors(LAST, VERSION) == []
+    assert await repository.market_factor_state(VERSION, [LAST]) == {}
+    # exactly what compute stores
+    await service.compute(LAST)
+    stored = {r.symbol: r for r in await repository.list_market_factors(LAST, VERSION)}
+    assert {row.symbol for row in built} == set(stored)
+    for row in built:
+        assert stored[row.symbol].metrics == row.metrics
+        assert stored[row.symbol].scores == row.scores
+        assert stored[row.symbol].composite == row.composite
+        assert stored[row.symbol].flags == row.flags
+
+
+async def test_build_of_an_unpublishable_date_is_none_and_deletes_nothing(repository) -> None:
+    await _snapshots(repository).compute(LAST)
+    before = len(await repository.list_market_factors(LAST, VERSION))
+    assert before > 0
+    # one market has no rows on the next day: not publishable
+    next_day = LAST + timedelta(days=3)
+    await repository.upsert_market_stock_days(_stock("1101.TW", days=[next_day]))
+    service = _snapshots(repository)
+    assert await service.build(next_day) is None
+    assert await service.build(date(2020, 1, 1)) is None
+    assert len(await repository.list_market_factors(LAST, VERSION)) == before
+    # compute still removes the stored snapshot of a date that stopped being publishable
+    await repository.replace_market_factors(
+        next_day, VERSION, (await repository.list_market_factors(LAST, VERSION))[:1]
+    )
+    assert await service.compute(next_day) == 0
+    assert await repository.list_market_factors(next_day, VERSION) == []
+
+
+def test_select_rows_applies_filters_sort_risk_and_limit() -> None:
+    from types import SimpleNamespace
+
+    from quant_signal.application.screener import select_rows
+
+    def row(symbol, composite, ret, flags=()):
+        return SimpleNamespace(
+            symbol=symbol,
+            composite=composite,
+            scores={},
+            metrics={"ret_20d": ret},
+            flags=list(flags),
+        )
+
+    rows = [
+        row("B", 50.0, 1.0),
+        row("A", 50.0, 2.0),  # ties keep symbol order
+        row("C", 90.0, -5.0),
+        row("D", None, 3.0),  # no sort value: last
+        row("E", 99.0, 4.0, ["disposition"]),
+        row("F", 70.0, None),  # fails a bound on a missing value
+    ]
+    picked = select_rows(rows, filters=[{"key": "ret_20d", "min": -10}], sort="composite")
+    assert [r.symbol for r in picked] == ["C", "A", "B", "D"]
+    assert [r.symbol for r in select_rows(rows, sort="composite", limit=2, exclude_risk=False)] == [
+        "E",
+        "C",
+    ]
+    assert [r.symbol for r in select_rows(rows, sort="composite", order="asc", limit=2)] == [
+        "A",
+        "B",
+    ]
+    counted: list[int] = []
+    select_rows(rows, sort="composite", limit=1, offset=1, count=counted)
+    assert counted == [5]
+
+
 async def test_compute_writes_one_row_per_traded_stock_with_industry_flags_and_revenue(
     repository,
 ) -> None:
@@ -527,6 +600,7 @@ async def test_meta_lists_factors_metrics_presets_and_industries(repository) -> 
         "fundamental",
         "value",
         "stability",
+        "potential",
     }
     assert factors["flow"]["inputs"][0] == {"key": "inst_flow_ratio_20d", "weight": 0.255}
     assert factors["flow"]["kind"] == "score" and factors["flow"]["group"] == "score"
@@ -536,6 +610,7 @@ async def test_meta_lists_factors_metrics_presets_and_industries(repository) -> 
     presets = {p["key"]: p for p in meta["presets"]}
     assert list(presets) == [
         "balanced",
+        "potential",
         "money_flow",
         "quiet_accumulation",
         "big_holder_increase",
@@ -558,6 +633,14 @@ async def test_meta_lists_factors_metrics_presets_and_industries(repository) -> 
         f["key"] != "big_holder_pct_change" for f in presets["quiet_accumulation"]["filters"]
     )
     assert presets["balanced"]["filters"] == [{"key": "avg_turnover_20d", "min": 20000000}]
+    assert presets["potential"]["label"] == "潛力股" and presets["potential"]["sort"] == "potential"
+    assert presets["potential"]["filters"] == [
+        {"key": "inst_flow_ratio_60d", "min": 0.0001},
+        {"key": "revenue_yoy_3m_pct", "min": 0.0001},
+        {"key": "avg_turnover_20d", "min": 20000000},
+    ]
+    assert factors["potential"]["label"] == "潛力（法人連續買、營收走高）"
+    assert factors["potential"]["short"] == "潛力"
     for preset in presets.values():
         for column in preset["columns"]:
             assert column in keys or column in factors
@@ -653,6 +736,7 @@ async def test_rest_routes_return_the_contract_shapes(repository, client) -> Non
         "fundamental",
         "value",
         "stability",
+        "potential",
     }
 
     ranged = client.get(

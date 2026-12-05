@@ -456,7 +456,7 @@ async def test_snapshot_carries_official_metrics_flag_and_drops_old_versions(see
         available_at=EARLY,
     )
     await seeded.replace_market_factors(LAST, "screener_v1", [old])
-    assert VERSION == "screener_v2"
+    assert VERSION == "screener_v3"
     await ScreenerSnapshotService(seeded).compute(LAST)
     assert await seeded.list_market_factors(LAST, "screener_v1") == []
     rows = {r.symbol: r for r in await seeded.list_market_factors(LAST, VERSION)}
@@ -481,6 +481,7 @@ async def test_snapshot_carries_official_metrics_flag_and_drops_old_versions(see
         "fundamental",
         "value",
         "stability",
+        "potential",
     }
     # a stock with no feed rows: everything official is unknown, the futures flag is False
     assert b.metrics["pe_ratio"] is None and b.metrics["pledge_ratio_pct"] is None
@@ -512,7 +513,7 @@ async def test_new_presets_filter_and_sort_on_the_official_metrics(seeded) -> No
     for key in ("value_yield", "earnings_growth", "sbl_high_inst_buy", "futures_oi_up"):
         assert PRESET_BY_KEY[key]["exclude_risk"] is True
         result = await service.screen(preset=key)
-        assert result.version == "screener_v2"
+        assert result.version == "screener_v3"
     sbl = await service.screen(preset="sbl_high_inst_buy")
     assert [e.symbol for e in sbl.entries] == ["AAA.TW"]
     futures = await service.screen(preset="futures_oi_up")
