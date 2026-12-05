@@ -40,6 +40,7 @@ from quant_signal.settings import Settings, get_settings
 
 PROMPT_VERSION = "quant_analyst_v4"
 DEBATE_PROMPT_VERSION = "debate_v5"
+STREAM_GUIDANCE_PROMPT_VERSION = "stream_guide_v2"
 TAIPEI = ZoneInfo("Asia/Taipei")
 
 SYSTEM_PROMPT = """你是一位以風險管理為優先的量化市場分析師。
@@ -203,6 +204,8 @@ STREAM_GUIDANCE_PROMPT = """你是一位以風險管理為優先的量化市場�
 必須以輸入 JSON 的證據為準，不得補造新聞、價格、基本面或即時資訊；
 清楚寫出可採取的動作、需要確認的條件與失效風險。若資料為 synthetic_demo、
 樣本不足或缺少回測，務必在文中說明限制。不要輸出 Markdown、標題、JSON 或免責聲明以外的內容。
+全文最後另起一行，只寫下列四行之一作為你的整體立場，不加其他文字：
+立場：偏多、立場：中性、立場：謹慎、立場：偏空
 """
 
 
@@ -804,6 +807,7 @@ class LLMAnalysisService:
         benchmark: str | None = "^TWII",
         strategy_version: str = "regime_v1",
         backtest_job_id: UUID | None = None,
+        evidence_sink: dict | None = None,
     ) -> LLMAnalysisReport:
         context = await self.context_service.build(
             symbol=symbol,
@@ -814,10 +818,10 @@ class LLMAnalysisService:
             backtest_job_id=backtest_job_id,
         )
         news_items = await select_news_items(self.context_service.repository, symbol, as_of)
-        judgement_payload = await self.client.complete_json(
-            SYSTEM_PROMPT,
-            prompt_context(context, news_items),
-        )
+        payload = prompt_context(context, news_items)
+        if evidence_sink is not None:
+            evidence_sink.update(payload)  # what the model is shown, for the advice record
+        judgement_payload = await self.client.complete_json(SYSTEM_PROMPT, payload)
         judgement = validate_llm_output(LLMJudgement, judgement_payload)
         return LLMAnalysisReport(
             symbol=symbol,
@@ -838,6 +842,7 @@ class LLMAnalysisService:
         benchmark: str | None = "^TWII",
         strategy_version: str = "regime_v1",
         backtest_job_id: UUID | None = None,
+        evidence_sink: dict | None = None,
     ) -> AsyncIterator[str]:
         context = await self.context_service.build(
             symbol=symbol,
@@ -848,10 +853,10 @@ class LLMAnalysisService:
             backtest_job_id=backtest_job_id,
         )
         news_items = await select_news_items(self.context_service.repository, symbol, as_of)
-        async for token in self.client.stream_text(
-            STREAM_GUIDANCE_PROMPT,
-            prompt_context(context, news_items),
-        ):
+        payload = prompt_context(context, news_items)
+        if evidence_sink is not None:
+            evidence_sink.update(payload)
+        async for token in self.client.stream_text(STREAM_GUIDANCE_PROMPT, payload):
             yield token
 
 
@@ -880,6 +885,7 @@ class DebateAnalysisService:
         benchmark: str | None = "^TWII",
         strategy_version: str = "regime_v1",
         backtest_job_id: UUID | None = None,
+        evidence_sink: dict | None = None,
     ) -> DebateAnalysisReport:
         context = await self.context_service.build(
             symbol=symbol,
@@ -945,6 +951,8 @@ class DebateAnalysisService:
         ]
         evidence_payload["as_of"] = as_of.isoformat()
         evidence_payload["data_sufficient"] = data_sufficient
+        if evidence_sink is not None:
+            evidence_sink.update(evidence_payload)
         bull_payload, bear_payload = await asyncio.gather(
             self.client.complete_json(BULL_SYSTEM_PROMPT, evidence_payload),
             self.client.complete_json(BEAR_SYSTEM_PROMPT, evidence_payload),
