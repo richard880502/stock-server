@@ -194,6 +194,7 @@ async def get_market_environment(
 async def screen_market(
     preset: Literal[
         "balanced",
+        "potential",
         "money_flow",
         "quiet_accumulation",
         "big_holder_increase",
@@ -220,9 +221,9 @@ async def screen_market(
     ``{"key": "ret_20d", "min": -8, "max": 8}`` bounds (either optional) or
     ``{"key": "trend_aligned", "equals": true}`` for boolean metrics (``equals: false`` and
     non-numeric or non-finite bounds are rejected with an ``error`` field); ``sort`` is a score
-    (composite, momentum, trend, flow, accumulation, fundamental, stability) or a numeric
-    metric key. 處置股 are excluded. Money-flow values are in lots (張). An empty result
-    with snapshot_pending=true means no snapshot has been computed yet.
+    (composite, momentum, trend, flow, accumulation, fundamental, value, stability, potential)
+    or a numeric metric key. 處置股 are excluded. Money-flow values are in lots (張). An empty
+    result with snapshot_pending=true means no snapshot has been computed yet.
     """
     try:
         numeric, flags = parse_filter_specs(filters)

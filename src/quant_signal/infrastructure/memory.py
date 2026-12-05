@@ -44,6 +44,7 @@ from quant_signal.infrastructure.db.prices import LatestQuote, MinuteBar
 from quant_signal.infrastructure.memory_advice import MemoryAdviceMixin
 from quant_signal.infrastructure.memory_derivatives import MemoryDerivativesMixin
 from quant_signal.infrastructure.memory_etf import MemoryEtfMixin
+from quant_signal.infrastructure.memory_factor_study import MemoryFactorStudyMixin
 from quant_signal.infrastructure.memory_factors import MemoryFactorDataMixin
 from quant_signal.infrastructure.memory_feed_stats import MemoryFeedStatsMixin
 from quant_signal.infrastructure.memory_fundamentals import MemoryFundamentalsMixin
@@ -76,6 +77,7 @@ class MemoryQuantRepository(
     MemoryNewsMediaMixin,
     MemorySocialMixin,
     MemoryAdviceMixin,
+    MemoryFactorStudyMixin,
 ):
     """Test and demo repository with the same contract as PostgreSQL."""
 

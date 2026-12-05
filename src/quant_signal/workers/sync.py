@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
 from quant_signal.application.derivatives_data import refresh_derivatives_data
+from quant_signal.application.factor_study import FactorStudyService, study_due
 from quant_signal.application.fundamentals_data import (
     refresh_fundamentals_data,
     trading_session_open,
@@ -16,7 +17,7 @@ from quant_signal.application.international_data import refresh_international_da
 from quant_signal.application.market_industry import refresh_industries
 from quant_signal.application.official_events import refresh_official_data
 from quant_signal.application.ports import QuantRepository
-from quant_signal.application.screener import refresh_screener
+from quant_signal.application.screener import ScreenerSnapshotService, refresh_screener
 from quant_signal.application.short_data import refresh_short_data
 from quant_signal.application.sync_jobs import (
     enqueue_daily_refresh,
@@ -30,7 +31,9 @@ from quant_signal.infrastructure.providers.international import InternationalCli
 from quant_signal.infrastructure.providers.taifex import TaifexClient
 from quant_signal.infrastructure.providers.tpex import TpexProvider
 from quant_signal.infrastructure.providers.twse import TwseProvider
+from quant_signal.quant.paper_calendar import matcher_open
 from quant_signal.settings import get_settings
+from quant_signal.workers.news import repository_scope
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +47,13 @@ SCREENER_UPKEEP_EVERY = timedelta(minutes=10)
 _screener_attempt: dict[str, datetime] = {"at": datetime.min.replace(tzinfo=UTC)}
 # Dates already computed for their current source rows, so upkeep does not redo them.
 _screener_settled: dict[date, tuple[tuple, bool]] = {}
+# Factor study (因子成效): looked at most this often, started at most once per attempt window
+# (a failing run must not loop). It runs as its own task so a long run never holds up the sync.
+STUDY_CHECK_EVERY = timedelta(minutes=30)
+STUDY_ATTEMPT_EVERY = timedelta(hours=6)
+_study_check: dict[str, datetime] = {"at": datetime.min.replace(tzinfo=UTC)}
+_study_attempt: dict[str, datetime] = {"at": datetime.min.replace(tzinfo=UTC)}
+_study_task: list[asyncio.Task] = []
 # Older dates without a snapshot (their market rows were repaired late) built per upkeep,
 # outside the trading session only: each is a whole-market compute.
 SCREENER_GAPS_PER_UPKEEP = 2
@@ -352,7 +362,41 @@ async def tick(
                 recompute_latest=False,
                 fill_gaps=SCREENER_GAPS_PER_UPKEEP if quiet else 0,
             )
+        if outcome is None:
+            await _maybe_run_study(repository, now)
         return outcome
+
+
+async def _run_study() -> None:
+    """One study run on its own database session; a failure is logged, never raised."""
+    try:
+        async with repository_scope() as repository:
+            await FactorStudyService(repository, ScreenerSnapshotService(repository)).run()
+    except Exception:
+        logger.exception("factor study failed")
+
+
+async def _maybe_run_study(repository: QuantRepository, now: datetime) -> None:
+    """Start the factor study when it is enabled, the market is closed and a run is due."""
+    if not get_settings().factor_study_enabled or matcher_open(now):
+        return
+    if _study_task and not _study_task[0].done():
+        return
+    if (
+        now - _study_check["at"] < STUDY_CHECK_EVERY
+        or now - _study_attempt["at"] < STUDY_ATTEMPT_EVERY
+    ):
+        return
+    _study_check["at"] = now
+    try:
+        due = await study_due(repository)  # type: ignore[arg-type]
+    except Exception:
+        logger.exception("factor study check failed")
+        await _rollback_quietly(repository)
+        return
+    if due:
+        _study_attempt["at"] = now
+        _study_task[:] = [asyncio.create_task(_run_study(), name="factor-study")]
 
 
 async def _release_job(job_id: UUID) -> None:

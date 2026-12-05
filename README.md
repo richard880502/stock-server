@@ -744,6 +744,36 @@ curl "http://127.0.0.1:18100/api/v1/market/data-status"
   backfills and keeps `/market-environments/TW` current on its own;
   `quant-signal-sync-data market` remains only as a manual full rebuild.
 
+## Screener and its track record (因子成效)
+
+`GET /api/v1/market/screener` ranks every listed and OTC stock on a daily snapshot of about
+75 metrics, eight 0-100 family scores (`momentum`, `trend`, `flow`, `accumulation`,
+`fundamental`, `value`, `stability`, `potential`), a composite and 13 presets. `potential`
+(法人近 60 日連續買超 + 營收連續年增，三項都要有值) is not part of the composite. The stored
+scores change shape with the version (`screener_v3`); older versions are dropped.
+
+```bash
+curl "http://127.0.0.1:18100/api/v1/market/screener?preset=potential&limit=20"
+# What every metric, score and preset did in the past
+curl "http://127.0.0.1:18100/api/v1/market/screener/study"
+```
+
+`/market/screener/study` returns `{"report": ..., "notes": [...]}`. `report` is `null` until the
+sync worker has run the study once. The study rebuilds the snapshot as it looked on every
+5th complete session (point-in-time, nothing published later is read), takes the stocks with
+a 20-day average turnover of at least NT$20M and no risk flag, and measures what they did over
+the next 5 / 20 / 60 sessions, starting from the close of the session after the signal:
+
+- per metric and score: the rank correlation (IC) with the forward return, the return of five
+  value buckets, and the same for the early and the late part of the sample;
+- per preset: its top 20 against the average liquid stock, how often it won, early / late, and
+  a figure over non-overlapping windows net of about 0.585% round-trip cost.
+
+The worker runs it outside the trading session when there is no report for the current
+version or the newest one is at least 5 sessions old, at most once per 6 hours
+(`FACTOR_STUDY_ENABLED`, default on). It is a record of the past, not a forecast, and the
+sample is short; the `notes` say so and the page shows them.
+
 ## All listed stocks, quick view and watchlist
 
 Search (`GET /api/v1/instruments/search?q=`) covers **every** listed stock in the

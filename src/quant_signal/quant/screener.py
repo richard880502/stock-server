@@ -38,7 +38,7 @@ if TYPE_CHECKING:
         ShortLendingMetrics,
     )
 
-VERSION = "screener_v2"
+VERSION = "screener_v3"
 SHARES_PER_LOT = 1000
 MIN_SESSIONS = 20
 HISTORY_SESSIONS = 260
@@ -105,7 +105,15 @@ FAMILY_INPUTS: dict[str, list[tuple[str, float, Transform]]] = {
         ("volatility_20d", 0.50, "neg"),
         ("max_drawdown_60d", 0.50, "id"),
     ],
+    "potential": [
+        ("inst_flow_ratio_60d", 1 / 3, "id"),
+        ("inst_buy_days_60d", 1 / 3, "id"),
+        ("revenue_growth_streak_months", 1 / 3, "id"),
+    ],
 }
+# Families that need every input: one missing percentile gives no score (the others
+# re-weight what is available).
+STRICT_FAMILIES = frozenset({"potential"})
 COMPOSITE_WEIGHTS: dict[str, float] = {
     "momentum": 0.20,
     "trend": 0.10,
@@ -648,6 +656,11 @@ FACTOR_LABELS: dict[str, tuple[str, str]] = {
         "（虧損公司本益比無值；缺項時重新配權）",
     ),
     "stability": ("穩定度", "低波動與較小回檔的全市場百分位"),
+    "potential": (
+        "潛力（法人連續買、營收走高）",
+        "法人近 60 日買超佔量、買超日占比與營收連續年增月數的全市場百分位平均"
+        "（三項都要有值才有分數；不看股價是否已上漲，不計入綜合評分）",
+    ),
 }
 
 # Compact column headers (at most 8 full-width characters) for narrow tables; ``label`` stays
@@ -661,6 +674,7 @@ SHORT_LABELS: dict[str, str] = {
     "fundamental": "成長與獲利",
     "value": "估值",
     "stability": "穩定度",
+    "potential": "潛力",
     "change_pct": "單日漲跌",
     "ret_5d": "5日報酬",
     "ret_20d": "20日報酬",
@@ -1294,7 +1308,11 @@ def score_universe(
     for index in range(len(metrics)):
         scores: dict[str, float | None] = {}
         for family, inputs in FAMILY_INPUTS.items():
-            value = family_score([(percentiles[(k, h)][index], w) for k, w, h in inputs])
+            parts = [(percentiles[(k, h)][index], w) for k, w, h in inputs]
+            if family in STRICT_FAMILIES and any(p is None for p, _ in parts):
+                scores[family] = None
+                continue
+            value = family_score(parts)
             scores[family] = _round(value, 2)
         composite = composite_score(scores)
         result.append((scores, _round(composite, 2)))
