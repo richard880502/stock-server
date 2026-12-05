@@ -20,6 +20,7 @@ announcement the "after" part of the price context is simply not there yet.
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from datetime import UTC, date, datetime, time, timedelta
 
@@ -28,14 +29,18 @@ from quant_signal.application.news_feeds import display_source
 from quant_signal.application.news_matching import clean_text
 from quant_signal.application.official_queries import as_of_cutoff, classify_event
 from quant_signal.application.ports import QuantRepository
+from quant_signal.application.result_cache import ResultCache
 from quant_signal.application.stocks import normalize_listed_symbol
 from quant_signal.application.timeline_linking import (
+    LINK_AFTER,
     LINK_BEFORE,
     MediaItem,
     OfficialItem,
+    Reported,
     company_names,
-    lead_hours,
-    lead_label,
+    effective_at,
+    group_lead,
+    is_early,
     link_media,
     media_moment,
     median_lead,
@@ -59,19 +64,32 @@ from quant_signal.domain.timeline import (
 
 DEFAULT_DAYS = 60
 MAX_DAYS = 90
+# The market-wide list links every company that has an announcement: a shorter window.
+MAX_MARKET_DAYS = 30
 DEFAULT_LIMIT = 40
 MAX_LIMIT = 200
 MIN_LEAD_HOURS = 24.0
 # Prices are read this far before the earliest group so its 3 "before" sessions exist
 # (a long holiday can swallow more than a week of calendar days).
 PRICE_LOOKBACK_DAYS = 25
+# Prices are read from one fixed date per (as_of, days), so the all-market average series is
+# shared by every stock and every page (a group can start ``LINK_BEFORE`` before the window).
+PRICE_START_PAD = PRICE_LOOKBACK_DAYS + LINK_BEFORE.days + 2
+
+# Results shared between requests, keyed on the market-data version like the sector views.
+_market_list_cache = ResultCache(max_entries=8)
+_market_mean_cache = ResultCache(max_entries=8)
 
 NOTES = [
     "公告時間取自交易所重大訊息的發言時間；報導時間取自媒體自己標示的發佈時間，"
     "標示時間晚於本系統首次收錄時改用首次收錄時間。",
-    "報導與公告的配對是用同一家公司、公告前 3 天到後 5 天內、且標題談到同一件事的規則判斷，"
-    "只是參考，可能漏掉或誤配。",
+    "報導與公告的配對是用同一家公司、公告前 3 天到後 5 天內、且標題談到同一件事的規則判斷；"
+    "報導早於公告時，標題還必須與公告有共同的關鍵詞。只是參考，可能漏掉或誤配。",
     "報導只涵蓋本系統收錄的新聞來源，且收錄起點晚於部分公告；沒有看到報導不代表沒有報導。",
+    "月營收、法說會這類預定要公布的事項，常在公告前就有預告報導；澄清公告本來就是回應媒體報導。"
+    "報導早於公告是這些情況的正常現象，標題比對也看不出誰先知道什麼。",
+    "只有日期沒有時間的報導：與公告同一天者無法判斷先後（標「同日」）；其他日子以該日結束算起，"
+    "結果僅供參考，不列入中位數與先見報清單。",
     "盤後（13:30 以後）或休市日的項目算入下一個交易日；後 5 日報酬在資料還沒出現前不顯示。",
 ]
 
@@ -99,6 +117,7 @@ def official_entry(event: MarketEvent) -> TimelineEntry:
 
 def media_entry(row: MediaRawRow) -> TimelineEntry:
     at, basis, date_only = media_moment(row.published_at, row.available_at)
+    early = basis == "published" and is_early(row.published_at, row.available_at)
     return TimelineEntry(
         key=f"media:{row.headline_hash}",
         kind="media",
@@ -110,7 +129,13 @@ def media_entry(row: MediaRawRow) -> TimelineEntry:
         source=display_source(row.source),
         url=row.url,
         date_only=date_only,
+        approximate=date_only or early,
     )
+
+
+def first_report(reports: list[TimelineEntry]) -> TimelineEntry:
+    """The earliest report, a date-only one counted from the end of its date."""
+    return min(reports, key=lambda m: (effective_at(m.at, m.date_only), m.key))
 
 
 def dedupe_media(rows: list[MediaRawRow]) -> list[TimelineEntry]:
@@ -164,10 +189,13 @@ def build_groups(
                 )
             )
             continue
-        first = min(reports, key=lambda m: m.at)
-        lead = lead_hours(official.at, first.at)
-        label = lead_label(lead)
-        earliest = min(official.at, first.at)
+        label, lead, approximate = group_lead(
+            official.at, [Reported(m.at, m.date_only, m.approximate) for m in reports]
+        )
+        if official.category == "clarification":
+            label = "clarification"  # answers a press report: media first by definition
+        first_at = first_report(reports).at
+        earliest = official.at if label == "same_day" else min(official.at, first_at)
         groups.append(
             TimelineGroup(
                 id=official.key,
@@ -175,11 +203,11 @@ def build_groups(
                 official=official,
                 media=reports,
                 first_at=earliest,
-                session=session_of(earliest),
+                session=official.session if label == "same_day" else session_of(earliest),
                 label=label,  # type: ignore[arg-type]
                 label_text=LABEL_TEXT[label],
-                lead_hours=round(lead, 1),
-                approximate=first.date_only,
+                lead_hours=round(lead, 1) if lead is not None else None,
+                approximate=approximate,
             )
         )
     # an ex-rights schedule row is never linked: it is its own group
@@ -207,14 +235,28 @@ def build_groups(
                     session=report.session,
                 )
             )
+    # announcements loaded only so a nearby report is not given to the wrong one: not shown
+    start = window_start
+    groups = [g for g in groups if g.official is None or g.official.at >= start]
     groups.sort(key=lambda g: (g.first_at, g.id), reverse=True)
     return groups
+
+
+def is_measured(group: TimelineGroup) -> bool:
+    """A lead worth aggregating: a real lag, neither a reply to a press report, nor a same-day
+    report of unknown order, nor built on an unreliable time."""
+    return (
+        group.kind == "linked"
+        and group.lead_hours is not None
+        and group.label in ("media_first", "official_first", "simultaneous")
+        and not group.approximate
+    )
 
 
 def summarize(groups: list[TimelineGroup]) -> TimelineSummary:
     material = [g for g in groups if g.official and g.official.event_kind == "material"]
     linked = [g for g in material if g.kind == "linked"]
-    counts = {"media_first": 0, "official_first": 0, "simultaneous": 0}
+    counts = defaultdict(int)
     for group in linked:
         counts[group.label or "simultaneous"] += 1
     return TimelineSummary(
@@ -223,10 +265,41 @@ def summarize(groups: list[TimelineGroup]) -> TimelineSummary:
         media_first=counts["media_first"],
         official_first=counts["official_first"],
         simultaneous=counts["simultaneous"],
-        median_lead_hours=median_lead([g.lead_hours for g in linked if g.lead_hours is not None]),
+        clarification=counts["clarification"],
+        same_day=counts["same_day"],
+        approximate=sum(1 for g in linked if g.approximate),
+        median_lead_hours=median_lead([g.lead_hours for g in linked if is_measured(g)]),  # type: ignore[misc]
         media_items=sum(len(g.media) for g in groups),
         unlinked_media=sum(1 for g in groups if g.kind == "media_only"),
     )
+
+
+def link_everything(
+    own: dict[str, list[MarketEvent]],
+    media: dict[str, list[MediaRawRow]],
+    names: dict[str, str],
+    window_start: datetime,
+    min_hours: float,
+) -> list[tuple[str, TimelineGroup]]:
+    """The market list's candidates: linked groups with a measured lead above ``min_hours``.
+
+    CPU work (regex linking of every company): the service runs it off the event loop.
+    """
+    found: list[tuple[str, TimelineGroup]] = []
+    for symbol, events in own.items():
+        reports = dedupe_media(media.get(symbol, []))
+        if not reports:
+            continue
+        for group in build_groups(symbol, names.get(symbol), events, reports, window_start):
+            if (
+                is_measured(group)
+                and group.label == "media_first"
+                and group.lead_hours is not None
+                and group.lead_hours > min_hours
+            ):
+                found.append((symbol, group))
+    found.sort(key=lambda item: (item[1].official.at, item[0]), reverse=True)  # type: ignore[union-attr]
+    return found
 
 
 class TimelineService:
@@ -234,12 +307,15 @@ class TimelineService:
         self.repository = repository
 
     async def _media(
-        self, symbols: list[str], start: datetime, cutoff: datetime
+        self, symbols: list[str], link_start: datetime, cutoff: datetime
     ) -> dict[str, list[MediaRawRow]]:
-        # ``end`` runs a day past the cutoff so a row dated in the future (and then dated by
-        # its first-seen time) is not lost; ``known_before`` is what keeps the read point-in-time.
+        # Reports from ``LINK_BEFORE`` before the earliest announcement read. ``end`` runs a
+        # day past the cutoff so a row dated in the future (and then dated by its first-seen
+        # time) is not lost; ``known_before`` keeps the read point-in-time. Bounded by
+        # ``published_at`` (``ix_news_feed_items_symbol_published``,
+        # ``ix_news_item_instrument_published``).
         rows = await self.repository.media_raw_rows(
-            start=start - LINK_BEFORE,
+            start=link_start - LINK_BEFORE,
             end=cutoff + timedelta(days=1),
             symbols=symbols,
             known_before=cutoff,
@@ -248,6 +324,22 @@ class TimelineService:
         for row in rows:
             by_symbol[row.symbol].append(row)
         return by_symbol
+
+    async def _market_mean(self, start: date, as_of: date) -> dict[date, float]:
+        """The all-market average return series, shared by every stock and every page."""
+        version = await self.repository.market_data_version()
+        released = (
+            version.newest_available_at is None
+            or version.newest_available_at <= datetime.now(UTC)
+        )
+        key = (self.repository.cache_namespace, version.fingerprint, released, start, as_of)
+        return await _market_mean_cache.get_or_compute(
+            key, lambda: self.repository.timeline_market_mean(start, as_of)
+        )
+
+    async def _prices(self, symbols: list[str], start: date, as_of: date) -> TimelinePrices:
+        stock = await self.repository.timeline_stock_prices(symbols, start, as_of)
+        return TimelinePrices(stock=stock, market=await self._market_mean(start, as_of))
 
     async def stock(
         self,
@@ -263,20 +355,20 @@ class TimelineService:
         cutoff = as_of_cutoff(as_of)
         start_day = as_of - timedelta(days=days)
         window_start = datetime.combine(start_day, time.min, TAIPEI)
-        events = await self.repository.list_market_events([symbol], window_start, cutoff)
-        # an ex-rights row stays listed until its date passes: keep the ones first seen in range
-        events = [e for e in events if e.announced_at >= window_start]
+        # Announcements are read from ``LINK_AFTER`` before the window so a report about one
+        # of them is not linked to a later, wrong announcement; those groups are dropped
+        # again after linking. Bounded by ``announced_at`` (``ix_market_events_symbol_announced``).
+        link_start = window_start - LINK_AFTER
+        events = await self.repository.timeline_events([symbol], link_start, cutoff)
         name = (await self.repository.timeline_names([symbol], as_of)).get(symbol)
-        rows = (await self._media([symbol], window_start, cutoff)).get(symbol, [])
+        rows = (await self._media([symbol], link_start, cutoff)).get(symbol, [])
         media = dedupe_media(rows)
-
-        start_session = min(
-            [start_day, *(e.session for e in media if e.at >= _utc(window_start))]
+        prices = await self._prices(
+            [symbol], start_day - timedelta(days=PRICE_START_PAD), as_of
         )
-        prices = await self.repository.timeline_prices(
-            [symbol], start_session - timedelta(days=PRICE_LOOKBACK_DAYS), as_of
+        groups = await asyncio.to_thread(
+            build_groups, symbol, name, events, media, _utc(window_start)
         )
-        groups = build_groups(symbol, name, events, media, _utc(window_start))
         returns = stock_returns(prices.stock.get(symbol, []))
         for group in groups:
             group.price = group_price(group.session, returns, prices.market)
@@ -307,6 +399,30 @@ class TimelineService:
             notes=list(NOTES),
         )
 
+    async def _market_candidates(
+        self, as_of: date, days: int, min_hours: float
+    ) -> tuple[dict[str, str], list[tuple[str, TimelineGroup]]]:
+        cutoff = as_of_cutoff(as_of)
+        window_start = datetime.combine(as_of - timedelta(days=days), time.min, TAIPEI)
+        link_start = window_start - LINK_AFTER
+        # Bounded by ``announced_at`` (``ix_market_events_announced``): only the window is ranked.
+        events = await self.repository.timeline_events(
+            None, link_start, cutoff, material_only=True
+        )
+        symbols = sorted({e.symbol for e in events})
+        if not symbols:
+            return {}, []
+        names = await self.repository.timeline_names(symbols, as_of)
+        media = await self._media(symbols, link_start, cutoff)
+        own: dict[str, list[MarketEvent]] = defaultdict(list)
+        for event in events:
+            if media.get(event.symbol):
+                own[event.symbol].append(event)
+        found = await asyncio.to_thread(
+            link_everything, own, media, names, _utc(window_start), min_hours
+        )
+        return {s: names[s] for s in {s for s, _ in found} if s in names}, found
+
     async def media_first(
         self,
         *,
@@ -316,50 +432,41 @@ class TimelineService:
         limit: int = 20,
         offset: int = 0,
     ) -> MediaFirstList:
-        """Recent announcements a linked media report preceded by more than ``min_hours``."""
-        days = max(1, min(days, MAX_DAYS))
-        cutoff = as_of_cutoff(as_of)
-        start_day = as_of - timedelta(days=days)
-        window_start = datetime.combine(start_day, time.min, TAIPEI)
-        events = [
-            e
-            for e in await self.repository.list_market_events(None, window_start, cutoff)
-            if e.kind == "material" and e.announced_at >= window_start
-        ]
-        symbols = sorted({e.symbol for e in events})
-        names = await self.repository.timeline_names(symbols, as_of) if symbols else {}
-        media_rows = await self._media(symbols, window_start, cutoff) if symbols else {}
-        by_symbol_events: dict[str, list[MarketEvent]] = defaultdict(list)
-        for event in events:
-            by_symbol_events[event.symbol].append(event)
+        """Recent announcements a linked media report preceded by more than ``min_hours``.
 
-        found: list[tuple[str, TimelineGroup]] = []
-        for symbol, own in by_symbol_events.items():
-            media = dedupe_media(media_rows.get(symbol, []))
-            if not media:
-                continue
-            for group in build_groups(symbol, names.get(symbol), own, media, _utc(window_start)):
-                if (
-                    group.kind == "linked"
-                    and group.lead_hours is not None
-                    and group.lead_hours > min_hours
-                ):
-                    found.append((symbol, group))
-        found.sort(key=lambda item: (item[1].official.at, item[0]), reverse=True)  # type: ignore[union-attr]
+        Only groups with a measured lead: replies to press reports (clarifications), reports
+        with only a date and approximate times are not listed. The linking runs once per
+        (as_of, days, min_hours) and data version; pages read the cached candidates.
+        """
+        days = max(1, min(days, MAX_MARKET_DAYS))
+        version = await self.repository.market_data_version()
+        released = (
+            version.newest_available_at is None
+            or version.newest_available_at <= datetime.now(UTC)
+        )
+        key = (
+            self.repository.cache_namespace,
+            version.fingerprint,
+            released,
+            as_of,
+            days,
+            min_hours,
+        )
+        names, found = await _market_list_cache.get_or_compute(
+            key, lambda: self._market_candidates(as_of, days, min_hours)
+        )
         total = len(found)
         page = found[offset : offset + limit]
 
         rows: list[MediaFirstRow] = []
         if page:
             wanted = sorted({symbol for symbol, _ in page})
-            earliest = min(g.session for _, g in page)
-            prices = await self.repository.timeline_prices(
-                wanted, earliest - timedelta(days=PRICE_LOOKBACK_DAYS), as_of
-            )
+            start = as_of - timedelta(days=days) - timedelta(days=PRICE_START_PAD)
+            prices = await self._prices(wanted, start, as_of)
             returns = {s: stock_returns(prices.stock.get(s, [])) for s in wanted}
             for symbol, group in page:
                 official = group.official
-                first = min(group.media, key=lambda m: m.at)
+                first = first_report(group.media)
                 rows.append(
                     MediaFirstRow(
                         symbol=symbol,
@@ -369,7 +476,10 @@ class TimelineService:
                         media_count=len(group.media),
                         lead_hours=group.lead_hours or 0.0,
                         pre_move=pre_move(
-                            first.session, official.session, returns[symbol], prices.market  # type: ignore[union-attr]
+                            session_of(first.at),
+                            official.session,  # type: ignore[union-attr]
+                            returns[symbol],
+                            prices.market,
                         ),
                     )
                 )

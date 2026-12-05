@@ -11,7 +11,13 @@ export const LABEL_TEXT: Record<TimelineLabel, string> = {
   media_first: "先見報",
   official_first: "先公告",
   simultaneous: "同時",
+  clarification: "澄清媒體報導",
+  same_day: "同日",
 };
+
+/** Shown with every timeline: why a report before an announcement proves nothing about who knew what. */
+export const CAVEAT_NOTE =
+  "月營收、法說會這類預定公布的事項常有預告報導，澄清公告本來就是回應媒體報導；標題比對只能看出兩則談同一件事，看不出誰先知道什麼。";
 
 const TAIPEI = "Asia/Taipei";
 
@@ -48,18 +54,20 @@ export function formatSpan(hours: number): string {
 
 /** The sentence under a linked group's label: how far apart the first report and the announcement were. */
 export function leadSentence(group: Pick<TimelineGroup, "label" | "lead_hours" | "approximate">): string | null {
+  if (group.label === "clarification") return "這則公告是在回應媒體報導，報導在前是預期中的事";
+  if (group.label === "same_day") return "報導只標了日期，與公告同一天，無法判斷先後";
   if (!group.label || group.lead_hours === null) return null;
   const about = group.approximate ? "約" : "";
   if (group.label === "simultaneous") return "報導與公告相差一小時內";
   const span = `${about}${formatSpan(group.lead_hours)}`;
-  return group.label === "media_first" ? `報導比公告早 ${span}` : `公告後 ${span}才見報`;
+  return group.label === "media_first" ? `第一則連結到的報導早於公告 ${span}` : `第一則連結到的報導晚於公告 ${span}`;
 }
 
 /** Text for the median lead in the summary line. */
 export function medianSentence(hours: number | null): string | null {
   if (hours === null) return null;
   if (Math.abs(hours) < 1) return "第一則報導和公告大約同時";
-  return hours > 0 ? `中位數：報導比公告早 ${formatSpan(hours)}` : `中位數：公告後 ${formatSpan(hours)}才見報`;
+  return hours > 0 ? `中位數：第一則報導早於公告 ${formatSpan(hours)}` : `中位數：第一則報導晚於公告 ${formatSpan(hours)}`;
 }
 
 export const toneClass = (value: number | null | undefined): string =>
@@ -83,7 +91,9 @@ export function priceLines(price: GroupPrice | null | undefined): PriceLine[] {
     label: `${formatSession(price.session)} 當日`,
     text:
       price.session_return_pct === null
-        ? "這個交易日還沒有價格"
+        ? price.closed
+          ? "這天休市"
+          : "這個交易日還沒有價格"
         : `${formatSigned(price.session_return_pct, 2)}%${price.market_session_pct === null ? "" : `（大盤 ${formatSigned(price.market_session_pct, 2)}%）`}`,
     tone: toneClass(price.session_return_pct),
   };
@@ -104,6 +114,7 @@ export const BASIS_NOTE: Record<TimelineEntry["time_basis"], string | null> = {
 export function basisNote(entry: TimelineEntry): string | null {
   if (entry.event_kind === "ex_rights") return "除權息預告沒有公告時間，以本系統首次看到的時間為準";
   if (entry.date_only) return "媒體只標了日期，沒有時間";
+  if (entry.approximate) return "媒體標示的發佈時間比本系統收錄時間早很多，時間僅供參考";
   return BASIS_NOTE[entry.time_basis];
 }
 

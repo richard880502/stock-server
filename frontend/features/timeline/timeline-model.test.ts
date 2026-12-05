@@ -26,6 +26,7 @@ const window = (overrides: Partial<PriceWindow> = {}): PriceWindow => ({
 
 const price = (overrides: Partial<GroupPrice> = {}): GroupPrice => ({
   session: "2026-12-04",
+  closed: false,
   session_return_pct: 2.5,
   market_session_pct: -0.4,
   before: window({ stock_pct: -1, excess_pct: -2, sessions: 3, expected: 3 }),
@@ -57,18 +58,21 @@ describe("times", () => {
 
 describe("lead wording", () => {
   it("names who was first and by how much", () => {
-    expect(leadSentence({ label: "media_first", lead_hours: 30, approximate: false })).toBe("報導比公告早 30 小時");
-    expect(leadSentence({ label: "official_first", lead_hours: -24.5, approximate: false })).toBe("公告後 24.5 小時才見報");
+    expect(leadSentence({ label: "media_first", lead_hours: 30, approximate: false })).toBe("第一則連結到的報導早於公告 30 小時");
+    expect(leadSentence({ label: "official_first", lead_hours: -24.5, approximate: false })).toBe("第一則連結到的報導晚於公告 24.5 小時");
     expect(leadSentence({ label: "simultaneous", lead_hours: 0.2, approximate: false })).toBe("報導與公告相差一小時內");
-    expect(leadSentence({ label: "media_first", lead_hours: 30, approximate: true })).toBe("報導比公告早 約30 小時");
+    expect(leadSentence({ label: "media_first", lead_hours: 30, approximate: true })).toBe("第一則連結到的報導早於公告 約30 小時");
     expect(leadSentence({ label: null, lead_hours: null, approximate: false })).toBeNull();
+    // a reply to a press report and a date-only same-day report have no lead to state
+    expect(leadSentence({ label: "clarification", lead_hours: 13, approximate: false })).toContain("回應媒體報導");
+    expect(leadSentence({ label: "same_day", lead_hours: null, approximate: true })).toContain("無法判斷先後");
   });
 
   it("reads the median lead", () => {
     expect(medianSentence(null)).toBeNull();
     expect(medianSentence(0.4)).toBe("第一則報導和公告大約同時");
-    expect(medianSentence(12)).toBe("中位數：報導比公告早 12 小時");
-    expect(medianSentence(-30)).toBe("中位數：公告後 30 小時才見報");
+    expect(medianSentence(12)).toBe("中位數：第一則報導早於公告 12 小時");
+    expect(medianSentence(-30)).toBe("中位數：第一則報導晚於公告 30 小時");
   });
 });
 
@@ -92,6 +96,11 @@ describe("price lines", () => {
     expect(partial[2].text).toContain("（只有 2 個交易日）");
     expect(priceLines(null)).toEqual([]);
   });
+
+  it("reads an unscheduled closure as 休市, not as a missing price", () => {
+    const closed = priceLines(price({ closed: true, session_return_pct: null, market_session_pct: null }));
+    expect(closed[0].text).toBe("這天休市");
+  });
 });
 
 describe("notes on a time", () => {
@@ -100,6 +109,7 @@ describe("notes on a time", () => {
     expect(basisNote(entry({ date_only: true, kind: "media" }))).toContain("只標了日期");
     expect(basisNote(entry({ kind: "official", event_kind: "ex_rights", time_basis: "first_seen" }))).toContain("除權息預告");
     expect(basisNote(entry({ kind: "official", event_kind: "material" }))).toBeNull();
+    expect(basisNote(entry({ kind: "media", approximate: true }))).toContain("僅供參考");
   });
 });
 

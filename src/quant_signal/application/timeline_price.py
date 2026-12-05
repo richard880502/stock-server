@@ -65,8 +65,11 @@ def group_price(
     after = sessions[stop : stop + AFTER_SESSIONS]
     on_day = stock.get(session)
     market_day = market.get(session)
+    # no stock traded on a session that later sessions follow: the exchange was closed
+    closed = session not in market and bool(sessions) and sessions[-1] > session
     return GroupPrice(
         session=session,
+        closed=closed,
         session_return_pct=_pct(on_day) if on_day is not None else None,
         market_session_pct=_pct(market_day) if market_day is not None else None,
         before=window_move(before, stock, market, BEFORE_SESSIONS),

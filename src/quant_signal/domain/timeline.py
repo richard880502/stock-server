@@ -6,7 +6,8 @@ display and measurement feature: nothing here feeds an AI prompt or a score.
 
 Times are UTC instants; ``session`` fields are trading dates. Returns are percentages
 (1.5 = 1.5%). ``lead_hours`` is positive when the first linked media report came out *before*
-the announcement.
+the announcement. It is a measurement of timestamps only: a preview of a scheduled event or a
+reply to a press report is published before the announcement for ordinary reasons.
 """
 
 from __future__ import annotations
@@ -22,12 +23,19 @@ EntryKind = Literal["official", "media"]
 # time is missing, in the future or only a date).
 TimeBasis = Literal["announced", "published", "first_seen"]
 GroupKind = Literal["linked", "official_only", "media_only"]
-LeadLabel = Literal["media_first", "official_first", "simultaneous"]
+# ``clarification``: the announcement answers a press report, so the report precedes it by
+# definition. ``same_day``: the only evidence of the report's time is its date, the same date
+# as the announcement, so the order is unknown.
+LeadLabel = Literal[
+    "media_first", "official_first", "simultaneous", "clarification", "same_day"
+]
 
 LABEL_TEXT: dict[str, str] = {
     "media_first": "先見報",
     "official_first": "先公告",
     "simultaneous": "同時",
+    "clarification": "澄清媒體報導",
+    "same_day": "同日",
 }
 
 
@@ -50,6 +58,9 @@ class TimelineEntry(BaseModel):
     polarity: str | None = None
     # media entries only: the publisher's time is a date without a clock time
     date_only: bool = False
+    # media entries only: the time is not reliable (a date only, or a publisher time more than
+    # 36 hours before the system first held the row); a lead built on it is approximate.
+    approximate: bool = False
 
 
 class PriceWindow(BaseModel):
@@ -65,6 +76,8 @@ class PriceWindow(BaseModel):
 
 class GroupPrice(BaseModel):
     session: date
+    # No stock traded that session although later sessions exist (an unscheduled closure).
+    closed: bool = False
     # The stock's and the market average's return on that session (None: no price yet).
     session_return_pct: float | None = None
     market_session_pct: float | None = None
@@ -84,7 +97,8 @@ class TimelineGroup(BaseModel):
     label: LeadLabel | None = None
     label_text: str | None = None
     lead_hours: float | None = None
-    # The first media time is only a date: the lead is approximate.
+    # The first media time is not reliable (a date only, or implausibly early): the lead is
+    # approximate and the group stays out of the median and the market list.
     approximate: bool = False
     price: GroupPrice | None = None
 
@@ -102,7 +116,14 @@ class TimelineSummary(BaseModel):
     media_first: int
     official_first: int
     simultaneous: int
-    # Median of ``lead_hours`` over the groups with media; None without any.
+    # Announcements answering a press report (counted apart: media first by definition) and
+    # groups whose only report time is the announcement's own date.
+    clarification: int = 0
+    same_day: int = 0
+    # Linked groups whose lead is approximate (counted in the labels above too).
+    approximate: int = 0
+    # Median of ``lead_hours`` over the groups with a measured lead (not clarification, not
+    # same-day, not approximate); None without any.
     median_lead_hours: float | None = None
     media_items: int
     # Media reports not linked to any announcement (the bulk of coverage for a big company).

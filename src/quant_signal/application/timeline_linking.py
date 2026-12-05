@@ -10,8 +10,15 @@ Linking rule (media report -> official announcement), per stock:
    classifier files under "other"; see ``TOPICS``), or it shares a *distinctive term* with
    the announcement title (a run of four or more characters that is not boilerplate, not the
    company's own name; or a Latin word of four letters or more).
-3. A report that qualifies for several announcements goes to the one with the most evidence
-   (topic hit, then shared terms), then the nearest in time, then the earlier one.
+3. A report published MORE than the simultaneous tolerance (one hour) BEFORE the announcement
+   links only through at least one shared distinctive term: previews of scheduled events
+   (monthly revenue, an investor conference) use the same topic words every month, so a topic
+   hit alone proves nothing in that direction. After the announcement a topic hit with the
+   company named still links. A monthly-revenue topic hit also has to name the same month as
+   the announcement title.
+4. A report that qualifies for several announcements goes to the one with the most evidence
+   (shared terms, a topic hit counting as one more, so a topic hit never beats two or more
+   shared terms), then a topic hit, then the nearest in time, then the earlier one.
 
 The rule favours precision: a market round-up that merely names the company inside the date
 window is not linked.
@@ -35,6 +42,9 @@ LINK_AFTER = timedelta(days=5)
 SIMULTANEOUS_HOURS = 1.0
 # A publisher time this far after the moment we first held the row is not believable.
 FUTURE_TOLERANCE = timedelta(minutes=10)
+# A publisher time this far BEFORE the moment we first held the row is kept but marked
+# approximate (aggregators re-date old stories; a search row can be days late).
+IMPLAUSIBLE_EARLY = timedelta(hours=36)
 
 
 def company_names(symbol: str, name: str | None) -> tuple[str, ...]:
@@ -72,6 +82,25 @@ def media_moment(
     return published_at, "published", local.time() == time(0, 0)
 
 
+def taipei_date(moment: datetime) -> date:
+    return moment.astimezone(TAIPEI).date()
+
+
+def date_end(moment: datetime) -> datetime:
+    """The end (next 00:00 Taipei) of the Taipei date ``moment`` falls on."""
+    return datetime.combine(taipei_date(moment) + timedelta(days=1), time.min, TAIPEI)
+
+
+def effective_at(at: datetime, date_only: bool) -> datetime:
+    """A date-only report may have come out any time that day: its latest possible moment."""
+    return date_end(at) if date_only else at
+
+
+def is_early(published_at: datetime, first_seen_at: datetime) -> bool:
+    """The publisher time is implausibly far before the first sighting."""
+    return published_at < first_seen_at - IMPLAUSIBLE_EARLY
+
+
 def lead_hours(official_at: datetime, first_media_at: datetime) -> float:
     """Hours by which the first media report preceded the announcement (negative: followed)."""
     return (official_at - first_media_at).total_seconds() / 3600.0
@@ -81,6 +110,35 @@ def lead_label(hours: float) -> str:
     if abs(hours) <= SIMULTANEOUS_HOURS:
         return "simultaneous"
     return "media_first" if hours > 0 else "official_first"
+
+
+@dataclass(frozen=True)
+class Reported:
+    """One linked report as ``group_lead`` needs it."""
+
+    at: datetime
+    date_only: bool = False
+    approximate: bool = False
+
+
+def group_lead(official_at: datetime, reports: list[Reported]) -> tuple[str, float | None, bool]:
+    """``(label, lead hours, approximate)`` of a linked group.
+
+    A date-only report on the announcement's own Taipei date has an unknown order: no lead,
+    the label ``same_day``. A date-only report on another day counts from the END of its
+    date (the latest it can have been published), and the group is approximate. When a
+    same-day date-only report exists and no timed or other-day report clearly precedes the
+    announcement, the order is unknown too.
+    """
+    day = taipei_date(official_at)
+    same_day = [r for r in reports if r.date_only and taipei_date(r.at) == day]
+    rest = [r for r in reports if r not in same_day]
+    if rest:
+        first = min(rest, key=lambda r: effective_at(r.at, r.date_only))
+        lead = lead_hours(official_at, effective_at(first.at, first.date_only))
+        if lead > SIMULTANEOUS_HOURS or not same_day:
+            return lead_label(lead), lead, first.date_only or first.approximate
+    return "same_day", None, True
 
 
 def median_lead(values: list[float]) -> float | None:
@@ -126,7 +184,8 @@ _EXTRA_TOPIC_TITLE: tuple[tuple[str, re.Pattern[str]], ...] = (
 _BOILERPLATE = re.compile(
     "|".join(
         [
-            "股份有限公司", "有限公司", "股份", "本公司", "子公司", "孫公司", "重要子公司", "公司",
+            "股份有限公司", "有限公司", "股份有限", "股東常會", "股東會", "背書保證",
+            "資金貸與", "精密工業", "股份", "本公司", "子公司", "孫公司", "重要子公司", "公司",
             "代為", "代子", "公告", "董事會", "董事長", "決議", "通過", "相關", "事宜", "訊息",
             "說明", "舉辦", "召開", "辦理", "取得", "處分", "資產", "設備", "營業", "使用", "供",
             "關係人", "非關係人", "公開", "資訊", "投資人", "受邀", "參加", "主辦", "合辦", "日期",
@@ -165,6 +224,10 @@ def title_terms(title: str, names: tuple[str, ...] = ()) -> frozenset[str]:
     (after dropping boilerplate and anything that contains the company's own name) and
     Latin words of four letters or more that are not generic."""
     text = unicodedata.normalize("NFKC", title or "")
+    # the company's own legal name ("<short name>…股份有限公司") is not a distinctive term
+    for name in names:
+        if name and not name.isascii():
+            text = re.sub(re.escape(name) + r"[㐀-䶿一-鿿]{0,6}?(?:股份)?有限公司", " ", text)
     terms: set[str] = set()
     for word in _LATIN_WORD.findall(text):
         if word.lower() not in _GENERIC_LATIN:
@@ -193,13 +256,29 @@ def is_roundup(headline: str) -> bool:
     return _ROUNDUP.search(unicodedata.normalize("NFKC", headline or "")) is not None
 
 
-def topic_hit(headline: str, topic: str | None, names: tuple[str, ...] = ()) -> bool:
-    """The headline uses a word of ``topic`` and names the company."""
+_TITLE_MONTH = re.compile(r"(?<!\d)(1[0-2]|[1-9])月")
+
+
+def _month_of(title: str) -> int | None:
+    found = _TITLE_MONTH.search(unicodedata.normalize("NFKC", title or ""))
+    return int(found.group(1)) if found else None
+
+
+def topic_hit(
+    headline: str, topic: str | None, names: tuple[str, ...] = (), title: str = ""
+) -> bool:
+    """The headline uses a word of ``topic`` and names the company. For monthly revenue it
+    also has to name the month the announcement's ``title`` is about (last month's revenue
+    story is not this month's announcement)."""
     if topic is None:
         return False
     text = unicodedata.normalize("NFKC", headline or "")
     if names and not any(name and name in text for name in names):
         return False
+    if topic == "monthly_revenue":
+        month = _month_of(title)
+        if month is None or re.search(rf"(?<!\d){month}月", text) is None:
+            return False
     return TOPICS[topic].search(text) is not None
 
 
@@ -220,6 +299,7 @@ class MediaItem:
     key: str
     at: datetime
     headline: str
+    date_only: bool = False
 
 
 @dataclass
@@ -228,6 +308,17 @@ class Link:
     media_keys: list[str] = field(default_factory=list)
     # media key -> (topic hit, shared terms) behind the link, for inspection and tests
     evidence: dict[str, tuple[bool, list[str]]] = field(default_factory=dict)
+
+
+def _came_before(report: MediaItem, item: OfficialItem) -> bool:
+    """The report came out more than the simultaneous tolerance before the announcement.
+
+    A date-only report on the announcement's own date has an unknown order: not "before".
+    """
+    if report.date_only and taipei_date(report.at) == taipei_date(item.at):
+        return False
+    moment = effective_at(report.at, report.date_only)
+    return moment < item.at - timedelta(hours=SIMULTANEOUS_HOURS)
 
 
 def link_media(
@@ -256,13 +347,15 @@ def link_media(
         for item, topic, terms in prepared:
             if not item.at - LINK_BEFORE <= report.at <= item.at + LINK_AFTER:
                 continue
-            topical = topic_hit(report.headline, topic, names)
+            topical = topic_hit(report.headline, topic, names, item.title)
             shared = headline_terms_hit(report.headline, terms)
             if not topical and not shared:
                 continue
-            score = (int(topical), min(len(shared), MAX_SHARED_TERMS))
+            if _came_before(report, item) and not shared:
+                continue  # a topic word alone says nothing about an earlier report
+            strength = min(len(shared), MAX_SHARED_TERMS) + int(topical)
             gap = abs((report.at - item.at).total_seconds())
-            rank = (-score[0], -score[1], gap, item.at.timestamp())
+            rank = (-strength, -int(topical), gap, item.at.timestamp())
             if best is None or rank < best[0]:
                 best = (rank, item.key, topical, shared)
         if best is None:

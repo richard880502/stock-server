@@ -8,6 +8,7 @@ import type { StockTimeline, TimelineEntry, TimelineGroup, TimelineScope } from 
 import {
   basisNote,
   CATEGORY_TEXT,
+  CAVEAT_NOTE,
   COLLAPSED_GROUPS,
   formatMoment,
   formatSession,
@@ -106,7 +107,8 @@ function SummaryLine({ data }: { data: StockTimeline }) {
   return (
     <p className="tl-summary">
       近 {data.days} 天有 {s.official_events} 則重大訊息，其中 {s.with_media} 則找得到相關報導：先見報 {s.media_first} 則、先公告 {s.official_first}{" "}
-      則、同時 {s.simultaneous} 則。{median && `${median}。`}
+      則、同時 {s.simultaneous} 則{s.clarification > 0 && `、澄清媒體報導 ${s.clarification} 則`}
+      {s.same_day > 0 && `、同日（先後不明）${s.same_day} 則`}。{median && `${median}（不含澄清、同日與時間不準的）。`}
     </p>
   );
 }
@@ -136,6 +138,7 @@ export function TimelineBody({
   return (
     <>
       <SummaryLine data={data} />
+      <p className="note tl-caveat">{CAVEAT_NOTE}</p>
       {groups.length === 0 ? (
         <p className="note">這段期間沒有可列出的公告或報導。</p>
       ) : (
@@ -186,7 +189,7 @@ export function StockTimelineCard({ symbol, asOf }: { symbol: string; asOf: stri
   return (
     <Card
       title="公告與報導時間軸"
-      sub={`近 ${TIMELINE_DAYS} 天：公司公告和媒體報導誰先誰後，以及當時股價的反應。`}
+      sub={`近 ${TIMELINE_DAYS} 天：公司公告和媒體報導的先後，以及公告前後的股價。`}
       aside={<SegmentedControl label="時間軸範圍" value={scope} options={SCOPES} onChange={changeScope} />}
       className={`tl-card${resource.stale || (resource.loading && data) ? " is-refreshing" : ""}`}
       id="timeline"

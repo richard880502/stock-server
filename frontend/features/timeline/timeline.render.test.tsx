@@ -10,7 +10,7 @@ describe("GroupView", () => {
   it("shows a linked group together: label, lead time, both kinds of entry and the price", () => {
     const out = html(<GroupView group={linkedGroup()} />);
     expect(out).toContain("先見報");
-    expect(out).toContain("報導比公告早 30 小時");
+    expect(out).toContain("第一則連結到的報導早於公告 30 小時");
     expect(out).toContain("公司公告");
     expect(out).toContain("媒體報導");
     expect(out).toContain("12/04 16:00"); // the announcement, Taipei time
@@ -34,7 +34,7 @@ describe("GroupView", () => {
     const group = linkedGroup({ label: "official_first", label_text: "先公告", lead_hours: -24.5 });
     const out = html(<GroupView group={group} />);
     expect(out).toContain("先公告");
-    expect(out).toContain("公告後 24.5 小時才見報");
+    expect(out).toContain("第一則連結到的報導晚於公告 24.5 小時");
   });
 
   it("links a media entry to the original, safely, and shows the publisher", () => {
@@ -54,6 +54,20 @@ describe("GroupView", () => {
     expect(out).not.toContain("<img src=x");
     expect(out).toContain("&lt;img");
     expect(out).toContain("首次看到的時間");
+  });
+
+  it("labels a clarification and a same-day report on their own terms", () => {
+    const clarification = html(
+      <GroupView group={linkedGroup({ label: "clarification", label_text: "澄清媒體報導", lead_hours: 13 })} />,
+    );
+    expect(clarification).toContain("澄清媒體報導");
+    expect(clarification).toContain("回應媒體報導");
+    expect(clarification).not.toContain("先見報");
+    const sameDay = html(
+      <GroupView group={linkedGroup({ label: "same_day", label_text: "同日", lead_hours: null, approximate: true })} />,
+    );
+    expect(sameDay).toContain("同日");
+    expect(sameDay).toContain("無法判斷先後");
   });
 
   it("shows a stand-alone report with no label and no price", () => {
@@ -82,9 +96,20 @@ describe("TimelineBody", () => {
     const out = html(<TimelineBody data={timeline()} shown={6} onMore={noop} />);
     expect(out).toContain("近 60 天有 4 則重大訊息，其中 3 則找得到相關報導");
     expect(out).toContain("先見報 1 則、先公告 1 則");
-    expect(out).toContain("中位數：報導比公告早 12 小時");
+    expect(out).toContain("中位數：第一則報導早於公告 12 小時（不含澄清、同日與時間不準的）");
     expect(out).toContain("PTT 股板每日發文");
     expect(out).toContain("12/02 3 篇");
+  });
+
+  it("counts clarifications and same-day groups apart and always carries the caveat", () => {
+    const data = timeline({
+      summary: { ...timeline().summary, clarification: 2, same_day: 1 },
+    });
+    const out = html(<TimelineBody data={data} shown={6} onMore={noop} />);
+    expect(out).toContain("澄清媒體報導 2 則");
+    expect(out).toContain("同日（先後不明）1 則");
+    expect(out).toContain("看不出誰先知道什麼");
+    expect(out).not.toContain("當時股價的反應");
   });
 
   it("collapses to the newest groups and offers show more", () => {

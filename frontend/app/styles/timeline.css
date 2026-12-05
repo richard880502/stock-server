@@ -53,7 +53,9 @@
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
-.label-official_first .tl-label {
+.label-official_first .tl-label,
+.label-clarification .tl-label,
+.label-same_day .tl-label {
   background: var(--flat-soft);
   color: var(--text-2);
 }

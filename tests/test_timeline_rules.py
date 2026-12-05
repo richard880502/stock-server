@@ -11,8 +11,11 @@ import pytest
 from quant_signal.application.timeline_linking import (
     MediaItem,
     OfficialItem,
+    Reported,
     company_names,
     event_topic,
+    group_lead,
+    is_early,
     lead_hours,
     lead_label,
     link_media,
@@ -160,9 +163,9 @@ def linked(officials, media, names=NAMES) -> dict[str, list[str]]:
 
 def test_a_report_links_by_topic_when_it_names_the_company() -> None:
     event = official("e", "公告本公司董事會決議買回庫藏股", "buyback")
-    assert linked([event], [report("m", "台積電啟動庫藏股護盤", -5)]) == {"e": ["m"]}
+    assert linked([event], [report("m", "台積電啟動庫藏股護盤", 5)]) == {"e": ["m"]}
     # a topic word without the company name is somebody else's story
-    assert linked([event], [report("m", "大立光啟動庫藏股護盤", -5)]) == {"e": []}
+    assert linked([event], [report("m", "大立光啟動庫藏股護盤", 5)]) == {"e": []}
     # the company name without a topic word is not about the announcement
     assert linked([event], [report("m", "台積電今天股價創高", -5)]) == {"e": []}
 
@@ -185,7 +188,7 @@ def test_attending_somebody_elses_conference_is_not_the_companys_own_investor_da
 
 def test_the_window_is_three_days_before_and_five_days_after() -> None:
     event = official("e", "公告本公司董事會決議買回庫藏股", "buyback")
-    headline = "台積電庫藏股買回"
+    headline = "台積電買回庫藏股"
     for hours, expected in [(-72, True), (-72.01, False), (120, True), (120.01, False)]:
         got = linked([event], [report("m", headline, hours)])["e"]
         assert (got == ["m"]) is expected, hours
@@ -205,7 +208,7 @@ def test_a_report_goes_to_the_announcement_with_the_most_evidence_then_the_neare
     assert got == {"buyback": ["m"], "dividend": []}
     # same evidence for both: the one nearer in time takes it
     twin = official("twin", "公告本公司董事會決議買回庫藏股第二次", "buyback", 40)
-    got = linked([buyback, twin], [report("m", "台積電庫藏股買回", 30)])
+    got = linked([buyback, twin], [report("m", "台積電買回庫藏股", 30)])
     assert got == {"buyback": [], "twin": ["m"]}
 
 
@@ -288,3 +291,97 @@ def test_the_pre_announcement_move_stops_before_the_announcements_own_session() 
     assert move.stock_pct == pytest.approx(5.06)  # 1.03 * 1.02 - 1; the 50% day is excluded
     assert pre_move(sessions[2], sessions[2], stock, market) is None
     assert pre_move(sessions[3], sessions[2], stock, market) is None
+
+
+# --- review fixes: direction, months, ranking, stop terms, date-only ---------------------------
+
+
+def test_a_report_before_the_announcement_needs_a_shared_term_not_just_a_topic_word() -> None:
+    event = official("e", "公告本公司董事會決議買回庫藏股", "buyback")
+    # topic word + company name, but nothing in common with the title: only after it links
+    assert linked([event], [report("m", "台積電啟動庫藏股護盤", -5)]) == {"e": []}
+    assert linked([event], [report("m", "台積電啟動庫藏股護盤", 5)]) == {"e": ["m"]}
+    # a shared distinctive term links in both directions
+    assert linked([event], [report("m", "台積電買回庫藏股護盤", -5)]) == {"e": ["m"]}
+    # within the one-hour band a topic hit is enough
+    assert linked([event], [report("m", "台積電啟動庫藏股護盤", -0.5)]) == {"e": ["m"]}
+    assert linked([event], [report("m", "台積電啟動庫藏股護盤", -1.5)]) == {"e": []}
+
+
+def test_a_monthly_revenue_report_must_name_the_month_of_the_announcement() -> None:
+    event = official("e", "公告本公司115年10月份自結合併營收", "other")
+    assert linked([event], [report("m", "台積電9月營收創高", 2)]) == {"e": []}
+    assert linked([event], [report("m", "台積電月營收創高", 2)]) == {"e": []}
+    assert linked([event], [report("m", "台積電10月營收創高", 2)]) == {"e": ["m"]}
+    # "10月" is not "0月" nor the tail of "110月"
+    assert linked([event], [report("m", "台積電110月營收", 2)]) == {"e": []}
+
+
+def test_a_topic_hit_does_not_beat_two_shared_terms() -> None:
+    dividend = official("dividend", "公告本公司董事會決議配發現金股利", "dividend")
+    trial = official("trial", "公告取得新藥臨床試驗結果", "other")
+    got = linked([dividend, trial], [report("m", "台積電配息 新藥臨床試驗結果出爐", 2)])
+    assert got == {"dividend": [], "trial": ["m"]}
+    # one shared term and a topic hit on the other: the topic hit leads
+    other = official("other", "公告取得臨床試驗結果", "other")
+    got = linked([dividend, other], [report("m", "台積電配息 臨床試驗", 2)])
+    assert got == {"dividend": ["m"], "other": []}
+
+
+def test_generic_corporate_terms_are_not_distinctive() -> None:
+    for title in (
+        "公告本公司董事會決議召開股東常會",
+        "公告本公司為子公司背書保證",
+        "公告本公司資金貸與他公司",
+        "公告子公司精密工業股份有限公司相關事宜",
+    ):
+        assert title_terms(title) == frozenset(), title
+
+
+def test_the_companys_own_legal_name_is_not_a_distinctive_term() -> None:
+    terms = title_terms("公告鴻海興邦實業股份有限公司取得土地使用權", names=("鴻海",))
+    assert not any("興邦" in t or "邦實" in t or "海興" in t for t in terms)
+    # another company's legal name still is
+    other = title_terms("公告大立光電股份有限公司取得專利授權", names=("鴻海",))
+    assert "大立光電" in other
+
+
+def test_a_date_only_report_has_no_lead_on_the_announcement_date_and_counts_from_its_end() -> None:
+    official_at = datetime(2026, 12, 2, 8, 0, tzinfo=UTC)  # 16:00 Taipei, Dec 2
+    same = Reported(datetime(2026, 12, 1, 16, 0, tzinfo=UTC), date_only=True)  # Dec 2 00:00
+    assert group_lead(official_at, [same]) == ("same_day", None, True)
+    earlier = Reported(datetime(2026, 11, 30, 16, 0, tzinfo=UTC), date_only=True)  # Dec 1 00:00
+    label, lead, approximate = group_lead(official_at, [earlier])
+    assert (label, lead, approximate) == ("media_first", 16.0, True)
+    # a timed report clearly before the announcement outranks a same-day date-only one
+    timed = Reported(official_at - timedelta(hours=5))
+    assert group_lead(official_at, [same, timed]) == ("media_first", 5.0, False)
+    # ... but a timed report after it leaves the order unknown
+    after = Reported(official_at + timedelta(hours=5))
+    assert group_lead(official_at, [same, after]) == ("same_day", None, True)
+    assert group_lead(official_at, [after]) == ("official_first", -5.0, False)
+
+
+def test_a_date_only_report_needs_a_shared_term_only_when_on_an_earlier_day() -> None:
+    event = official("e", "公告本公司董事會決議買回庫藏股", "buyback")  # Dec 2 16:00 Taipei
+    headline = "台積電啟動庫藏股護盤"
+    same_day = MediaItem("m", datetime(2026, 12, 1, 16, 0, tzinfo=UTC), headline, True)
+    earlier = MediaItem("m", datetime(2026, 11, 30, 16, 0, tzinfo=UTC), headline, True)
+    assert link_media([event], [same_day], NAMES)[0][0].media_keys == ["m"]
+    assert link_media([event], [earlier], NAMES)[0][0].media_keys == []
+
+
+def test_an_implausibly_early_publisher_time_is_flagged() -> None:
+    seen = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    assert is_early(seen - timedelta(hours=36, minutes=1), seen)
+    assert not is_early(seen - timedelta(hours=36), seen)
+
+
+def test_an_unscheduled_closure_is_marked_closed() -> None:
+    sessions = days(6)
+    market = {d: 0.0 for d in sessions if d != sessions[2]}
+    stock = {d: 0.0 for d in market}
+    assert group_price(sessions[2], stock, market).closed
+    assert not group_price(sessions[1], stock, market).closed
+    # nothing after it: simply not priced yet
+    assert not group_price(sessions[5] + timedelta(days=1), stock, market).closed

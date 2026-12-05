@@ -14,6 +14,7 @@ export const entry = (overrides: Partial<TimelineEntry> = {}): TimelineEntry => 
   category: null,
   polarity: null,
   date_only: false,
+  approximate: false,
   ...overrides,
 });
 
@@ -35,6 +36,7 @@ export const official = (overrides: Partial<TimelineEntry> = {}): TimelineEntry 
 
 const price = {
   session: "2026-12-03",
+  closed: false,
   session_return_pct: 2.5,
   market_session_pct: 0.5,
   before: { stock_pct: 1, market_pct: 0, excess_pct: 1, sessions: 3, expected: 3 },
@@ -83,6 +85,9 @@ export const timeline = (overrides: Partial<StockTimeline> = {}): StockTimeline 
     media_first: 1,
     official_first: 1,
     simultaneous: 1,
+    clarification: 0,
+    same_day: 0,
+    approximate: 0,
     median_lead_hours: 12,
     media_items: 9,
     unlinked_media: 5,

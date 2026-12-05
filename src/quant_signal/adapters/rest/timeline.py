@@ -19,6 +19,7 @@ from quant_signal.application.timeline import (
     DEFAULT_LIMIT,
     MAX_DAYS,
     MAX_LIMIT,
+    MAX_MARKET_DAYS,
     MIN_LEAD_HOURS,
     TimelineService,
 )
@@ -58,7 +59,7 @@ def install_timeline(app, get_repository: Callable) -> None:
     async def media_first(
         repository: Annotated[QuantRepository, Depends(get_repository)],
         as_of: Annotated[date | None, Query()] = None,
-        days: Annotated[int, Query(ge=1, le=MAX_DAYS)] = 30,
+        days: Annotated[int, Query(ge=1, le=MAX_MARKET_DAYS)] = 30,
         min_hours: Annotated[float, Query(ge=1, le=72)] = MIN_LEAD_HOURS,
         limit: Annotated[int, Query(ge=1, le=50)] = 20,
         offset: Annotated[int, Query(ge=0, le=10_000)] = 0,

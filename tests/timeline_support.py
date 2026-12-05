@@ -96,7 +96,7 @@ def events() -> list[MarketEvent]:
 def media() -> list[FeedNewsItem]:
     return [
         # Mon 10:00 = 30 hours before the buyback announcement: first, by a day and a bit
-        feed(1, f"{NAME}傳啟動庫藏股護盤 預計買回1500張", at(0, 10)),
+        feed(1, f"{NAME}傳買回庫藏股護盤 預計1500張", at(0, 10)),
         # Wed 09:00: after the announcement, same thing
         feed(2, f"{NAME}庫藏股今天開始買進", at(2, 9)),
         # Wed 11:00: about the company, not about an announcement

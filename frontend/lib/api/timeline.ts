@@ -1,13 +1,15 @@
 // 公告與報導時間軸: official announcements and media reports on one time line.
 // The JSON mirrors src/quant_signal/domain/timeline.py. Returns are percentages (1.5 = 1.5%);
-// `lead_hours` is positive when the first linked media report came out before the announcement.
+// `lead_hours` is positive when the first linked media report is dated before the announcement
+// (a timestamp comparison only, not evidence of who knew what).
 // A 404 means an older API without the route: "not available", distinct from a failure.
 import { apiUrl, fetchJson } from "./client";
 import { ApiError } from "./errors";
 
 type Init = Pick<RequestInit, "signal">;
 
-export type TimelineLabel = "media_first" | "official_first" | "simultaneous";
+// clarification: the announcement answers a press report; same_day: only a date, the announcement's own date.
+export type TimelineLabel = "media_first" | "official_first" | "simultaneous" | "clarification" | "same_day";
 export type GroupKind = "linked" | "official_only" | "media_only";
 export type TimelineScope = "all" | "official";
 
@@ -28,6 +30,8 @@ export type TimelineEntry = {
   category: string | null;
   polarity: "positive" | "negative" | "neutral" | null;
   date_only: boolean;
+  /** The time is unreliable (a date only, or a publisher time far before we first held the row). */
+  approximate: boolean;
 };
 
 export type PriceWindow = {
@@ -40,6 +44,8 @@ export type PriceWindow = {
 
 export type GroupPrice = {
   session: string;
+  /** No stock traded that session although later sessions exist (休市). */
+  closed: boolean;
   session_return_pct: number | null;
   market_session_pct: number | null;
   before: PriceWindow;
@@ -66,6 +72,9 @@ export type TimelineSummary = {
   media_first: number;
   official_first: number;
   simultaneous: number;
+  clarification: number;
+  same_day: number;
+  approximate: number;
   median_lead_hours: number | null;
   media_items: number;
   unlinked_media: number;
