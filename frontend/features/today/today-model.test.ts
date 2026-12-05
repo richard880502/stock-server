@@ -125,14 +125,16 @@ const meta = {
     { key: "balanced", label: "綜合評分", description: "d1", sort: "composite", order: "desc", filters: [], columns: ["composite", "momentum"] },
     { key: "momentum", label: "強勢動能", description: "d2", sort: "momentum", order: "desc", filters: [], columns: ["momentum", "ret_20d"] },
     { key: "quiet_accumulation", label: "資金緩步流入", description: "d3", sort: "accumulation", order: "desc", filters: [], columns: ["accumulation", "inst_flow_ratio_60d"] },
+    { key: "potential", label: "潛力股", description: "d4", sort: "potential", order: "desc", filters: [], columns: ["potential", "inst_flow_ratio_60d"] },
   ],
 } as unknown as ScreenerMeta;
 
 describe("candidatePresets", () => {
   it("keeps the configured order and drops keys the server lacks", () => {
-    expect(candidatePresets(meta).map((p) => p.key)).toEqual(["quiet_accumulation", "balanced", "momentum"]);
-    const partial = { ...meta, presets: meta.presets.filter((p) => p.key !== "balanced") } as ScreenerMeta;
-    expect(candidatePresets(partial).map((p) => p.key)).toEqual(["quiet_accumulation", "momentum"]);
+    expect(candidatePresets(meta).map((p) => p.key)).toEqual(["potential", "balanced", "momentum"]);
+    // an API that does not have the newest preset yet simply offers the others
+    const partial = { ...meta, presets: meta.presets.filter((p) => p.key !== "potential") } as ScreenerMeta;
+    expect(candidatePresets(partial).map((p) => p.key)).toEqual(["balanced", "momentum"]);
     expect(candidatePresets(null)).toEqual([]);
   });
   it("builds the screener link with the preset parameter", () => {
