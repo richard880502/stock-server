@@ -10,9 +10,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from quant_signal.adapters.rest.main import app, get_repository
+from quant_signal.application import factor_study as study_module
 from quant_signal.application.factor_study import (
+    HOLD_SESSIONS,
     KEEP_REPORTS,
+    STUDY_NOTES,
+    TOP_N,
     FactorStudyService,
+    build_curves,
 )
 from quant_signal.application.screener import ScreenerSnapshotService
 from quant_signal.domain.factor_study import FactorStudyReport
@@ -127,6 +132,89 @@ async def test_a_preset_that_picks_the_best_stocks_beats_the_universe(ranked_mar
     assert balanced[5].dates >= maths.MIN_DATES
 
 
+async def test_every_preset_list_gets_an_equity_curve_held_and_rebalanced(
+    ranked_market, monkeypatch
+) -> None:
+    monkeypatch.setattr(study_module.build_curves, "__kwdefaults__", {"min_periods": 3})
+    report = await _service(ranked_market).run()
+    assert report is not None
+    indexes = maths.sample_indexes(len(DAYS))
+    curves = {curve.key: curve for curve in report.curves}
+    balanced = curves["balanced"]
+    assert balanced.hold_sessions == HOLD_SESSIONS and balanced.top_n == TOP_N
+    # bought at the close of the session after the first sample date that has a list (the
+    # composite needs more history than the first few have); both series start at 1
+    first = balanced.points[0]
+    start = next(n for n, i in enumerate(indexes) if DAYS[i + maths.LAG] == first.day)
+    assert 0 < start < 6
+    assert (first.equity, first.benchmark) == (pytest.approx(1.0, abs=0.002), 1.0)
+    assert balanced.points[-1].day == DAYS[-1]
+    # one switch every 20 sessions = every 4th sample date
+    assert balanced.rebalances == len(indexes[start::4])
+    assert balanced.periods == balanced.rebalances
+    # the best 20 of stocks with constant returns beat the average of all 60, every period
+    assert balanced.excess_return_pct > 0 and balanced.period_win_share == 1.0
+    assert balanced.cost_paid_pct > 0
+    # the same rules started one, two and three sample dates later
+    assert len(balanced.start_excess_pct) == 3
+    assert all(value > 0 for value in balanced.start_excess_pct)
+    # the list measured on dates when the market fell is carried through to the report
+    record = next(p for p in report.presets if p.key == "balanced" and p.horizon == 20)
+    assert record.up_market_dates + record.down_market_dates == record.dates
+
+
+WINNERS = tuple(f"11{n:02d}.TW" for n in range(5))
+
+
+def _two_sided_market(sessions: int) -> tuple[list[date], dict[str, np.ndarray]]:
+    """Five stocks up 1% a day and five down 1% a day."""
+    days = _weekdays(date(2027, 3, 26), sessions)
+    daily = {symbol: np.full(sessions, 0.01) for symbol in WINNERS}
+    daily |= {f"12{n:02d}.TW": np.full(sessions, -0.01) for n in range(5)}
+    return days, daily
+
+
+def test_a_curve_holds_the_list_against_the_whole_universe_without_looking_ahead() -> None:
+    days, daily = _two_sided_market(30)
+    for symbol in WINNERS:  # a jump on the sample date and on the purchase session
+        daily[symbol][0] = daily[symbol][1] = 0.5  # must not be earned
+    curves = build_curves(
+        days, daily, [(days[0], tuple(daily))], {"winner": [(days[0], WINNERS)]}, min_periods=1
+    )
+    assert [curve.key for curve in curves] == ["winner"]
+    curve = curves[0]
+    assert curve.points[0].day == days[1] and curve.points[-1].day == days[-1]
+    held = 28  # sessions after the purchase at the close of days[1]
+    buy_cost = 0.1425 / 100
+    assert curve.points[-1].equity == pytest.approx((1 - buy_cost) * 1.01**held, rel=1e-5)
+    # the universe held in equal weights from the same close, weights drifting, no costs
+    assert curve.points[-1].benchmark == pytest.approx((1.01**held + 0.99**held) / 2, rel=1e-4)
+    assert curve.rebalances == 1 and curve.start_excess_pct == []
+    assert curve.excess_return_pct == pytest.approx(
+        curve.total_return_pct - curve.benchmark_return_pct, abs=1e-3
+    )
+
+
+def test_a_curve_starts_when_the_preset_first_lists_enough_stocks() -> None:
+    days, daily = _two_sided_market(120)
+    sample_days = days[0:100:5]
+    universe = [(day, tuple(daily)) for day in sample_days]
+    # nothing to list on the first six sample dates (its data begins later), then five stocks
+    late = [(day, () if i < 6 else WINNERS) for i, day in enumerate(sample_days)]
+    thin = [(day, WINNERS[:2]) for day in sample_days]  # never enough to measure
+    curves = build_curves(days, daily, universe, {"late": late, "thin": thin}, min_periods=3)
+    assert [curve.key for curve in curves] == ["late"]
+    curve = curves[0]
+    # it does not sit in cash against the benchmark for the first thirty sessions
+    assert curve.points[0].day == days[31]
+    assert (curve.points[0].equity, curve.points[0].benchmark) == (pytest.approx(1, abs=0.002), 1)
+    assert curve.excess_return_pct > 0
+    # the same list bought one, two and three sample dates later
+    assert len(curve.start_excess_pct) == 3
+    # too few holding periods to show: left out
+    assert build_curves(days, daily, universe, {"late": late}, min_periods=5) == []
+
+
 async def test_forward_returns_never_use_the_snapshot_day_or_the_entry_session(
     ranked_market,
 ) -> None:
@@ -156,7 +244,7 @@ async def test_forward_returns_never_use_the_snapshot_day_or_the_entry_session(
     service = _service(repo)
     sessions = await service.complete_sessions()
     assert sessions == days
-    table = await service.forward_returns(sessions, [entry])
+    table, _daily = await service.forward_returns(sessions, [entry])
     column = list(maths.HORIZONS).index(horizon)
     assert table["1000.TW"][0, column] == pytest.approx(0.0)
     assert table["1001.TW"][0, column] == pytest.approx(0.0)
@@ -180,7 +268,7 @@ async def test_a_missing_session_is_no_return_and_missing_ends_are_unknown() -> 
     service = _service(repo)
     sessions = await service.complete_sessions()
     assert sessions == days
-    table = await service.forward_returns(sessions, [27, 40, 46, 58])
+    table, _daily = await service.forward_returns(sessions, [27, 40, 46, 58])
     h5 = list(maths.HORIZONS).index(5)
     # the missing session counts as 0 inside the window ...
     assert table["1000.TW"][0, h5] == pytest.approx(1.01**4 - 1)
@@ -191,6 +279,67 @@ async def test_a_missing_session_is_no_return_and_missing_ends_are_unknown() -> 
     # a stock with no row on the entry session: unknown; with one: known
     assert np.isnan(table["3000.TW"][1, h5])
     assert table["3000.TW"][2, h5] == pytest.approx(1.01**5 - 1)
+
+
+async def test_a_day_only_one_market_published_is_carried_into_the_next_session() -> None:
+    repo = MemoryQuantRepository()
+    days = DAYS[:60]
+    hole = 44
+    rows = _series("1000.TW", days, [0.01] * len(days))
+    for filler in ("1500.TW", "1501.TW", "1502.TW"):
+        rows += _series(filler, days, [0.0] * len(days))
+    otc = [row for row in _series("2000.TWO", days, [0.0] * len(days))]
+    otc = [row for row in otc if row.trading_date != days[hole]]  # TWO never published it
+    await repo.upsert_market_stock_days([*rows, *otc])
+    service = _service(repo)
+    sessions = await service.complete_sessions()
+    assert sessions == [day for day in days if day != days[hole]]
+    table, daily = await service.forward_returns(sessions, [41])
+    h5 = list(maths.HORIZONS).index(5)
+    # five sessions after the entry span six trading days: the listed stock's move on the
+    # day that is not a session is not lost
+    assert table["1000.TW"][0, h5] == pytest.approx(1.01**6 - 1)
+    assert daily["1000.TW"][44] == pytest.approx(1.01**2 - 1)
+
+
+async def test_a_run_releases_its_reads_and_stops_when_told(ranked_market) -> None:
+    released: list[int] = []
+
+    async def release() -> None:
+        released.append(1)
+
+    service = FactorStudyService(
+        ranked_market, ScreenerSnapshotService(ranked_market), release=release
+    )
+    assert await service.run() is not None
+    # once after the history pass and once after every sample date
+    assert len(released) == 1 + len(maths.sample_indexes(len(DAYS)))
+
+    stopping = FactorStudyService(
+        ranked_market,
+        ScreenerSnapshotService(ranked_market),
+        should_stop=lambda: len(released) > 0,
+    )
+    before = await ranked_market.latest_factor_study(VERSION)
+    assert await stopping.run() is None
+    assert await ranked_market.latest_factor_study(VERSION) == before  # nothing stored
+
+
+async def test_a_preset_designed_on_this_history_reports_the_dates_after_it(
+    ranked_market, monkeypatch
+) -> None:
+    indexes = maths.sample_indexes(len(DAYS))
+    designed = DAYS[indexes[-8]]
+    monkeypatch.setattr(study_module, "PRESET_DESIGNED_ON", {"balanced": designed})
+    report = await _service(ranked_market).run()
+    assert report is not None
+    record = next(p for p in report.presets if p.key == "balanced" and p.horizon == 5)
+    assert record.designed_on == designed
+    # the sample dates after it that already have a 5-session outcome
+    assert 0 < record.after_design_dates < 8
+    assert record.excess_after_design_pct is not None and record.excess_after_design_pct > 0
+    other = next(p for p in report.presets if p.key != "balanced")
+    assert other.designed_on is None and other.after_design_dates == 0
 
 
 async def test_too_few_sessions_gives_no_report() -> None:
@@ -228,7 +377,7 @@ async def test_the_study_route_serves_the_current_report_and_the_notes(ranked_ma
         with _client(ranked_market) as client:
             empty = client.get("/api/v1/market/screener/study")
             assert empty.status_code == 200
-            assert empty.json()["report"] is None and len(empty.json()["notes"]) == 4
+            assert empty.json()["report"] is None and len(empty.json()["notes"]) == len(STUDY_NOTES)
             report = await _service(ranked_market).run()
             assert report is not None
             # a report of an older scoring version is not served
@@ -249,6 +398,7 @@ async def test_the_study_route_serves_the_current_report_and_the_notes(ranked_ma
         "universe_return_pct",
         "metrics",
         "presets",
+        "curves",
     }
     assert body["notes"][0].startswith("過去表現是用歷史資料回算的結果")
 

@@ -354,11 +354,12 @@ def test_period_win_share() -> None:
 def test_period_returns_multiply_to_the_final_equity() -> None:
     """Each period holds its own switch's cost, so the periods chain up to the final equity."""
     sessions = _sessions(4)
+    # A is bought at the close of session 1 (lag 1), so its +10% of that session is not earned.
     returns = {
         "A": np.array([0.0, 0.1, -0.05, 0.02]),
         "B": np.array([0.0, 0.0, 0.0, 0.3]),
     }
-    benchmark = np.array([0.0, 0.02, 0.02, 0.5])
+    benchmark = np.array([0.0, 0.02, -0.1, 0.5])
     result = simulate(
         sessions,
         returns,
@@ -367,16 +368,16 @@ def test_period_returns_multiply_to_the_final_equity() -> None:
     )
 
     assert result is not None
-    # Period 1: the 0.1425% buy of A, then A's +10% up to the next switch session.
-    first_period = (1.0 - 0.001425) * 1.1 - 1.0
-    # Period 2: the 0.585% sell-and-buy into B, then B's +30% up to the final session.
+    # Period 1: the 0.1425% buy of A, then A's -5% on session 2, where the switch happens.
+    first_period = (1.0 - 0.001425) * 0.95 - 1.0
+    # Period 2: the 0.585% sell-and-buy into B, then B's +30% on the final session.
     second_period = (1.0 - 0.00585) * 1.3 - 1.0
     assert result.periods == 2
-    # The product of the two period returns is the final equity, 1.4196...
+    # The product of the two period returns is the final equity, 1.2260...
     assert result.points[-1].equity == pytest.approx(
         (1.0 + first_period) * (1.0 + second_period), abs=1e-6
     )
-    # Period 1 beats the benchmark's +2%, period 2 loses to its +50%.
+    # Period 1 (-5.1%) beats the benchmark's -10%, period 2 (+29.2%) loses to its +50%.
     assert result.period_win_share == pytest.approx(0.5)
 
 
@@ -390,10 +391,8 @@ def test_a_period_loses_when_its_switching_cost_eats_the_edge() -> None:
 
     charged = simulate(sessions, returns, even, picks)
     free = simulate(sessions, returns, even, picks, buy_cost_pct=0.0, sell_cost_pct=0.0)
-    charged_edge = simulate(
-        sessions, returns, just_below, picks, buy_cost_pct=0.0, sell_cost_pct=0.0
-    )
-    free_edge = simulate(sessions, returns, just_below, picks)
+    charged_edge = simulate(sessions, returns, just_below, picks)
+    free_edge = simulate(sessions, returns, just_below, picks, buy_cost_pct=0.0, sell_cost_pct=0.0)
 
     assert charged is not None and free is not None
     assert charged.periods == 1 and free.periods == 1
@@ -434,7 +433,8 @@ def test_a_switch_on_the_final_session_opens_no_period() -> None:
     assert mixed.rebalances == 2
     assert mixed.periods == 1
     assert mixed.period_win_share == pytest.approx(1.0)
-    assert mixed.cost_paid_pct == pytest.approx(0.7267, abs=1e-4)
+    # 0.1425% of 1.0 to buy A, then 0.585% of the equity after A's +20% to switch into B.
+    assert mixed.cost_paid_pct == pytest.approx(0.1425 + 0.585 * (1.0 - 0.001425) * 1.2, abs=1e-4)
     # A single switch on the last session leaves no period at all.
     assert alone.rebalances == 1
     assert alone.periods == 0

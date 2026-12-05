@@ -31,7 +31,6 @@ from quant_signal.infrastructure.providers.international import InternationalCli
 from quant_signal.infrastructure.providers.taifex import TaifexClient
 from quant_signal.infrastructure.providers.tpex import TpexProvider
 from quant_signal.infrastructure.providers.twse import TwseProvider
-from quant_signal.quant.paper_calendar import matcher_open
 from quant_signal.settings import get_settings
 from quant_signal.workers.news import repository_scope
 
@@ -51,6 +50,7 @@ _screener_settled: dict[date, tuple[tuple, bool]] = {}
 # (a failing run must not loop). It runs as its own task so a long run never holds up the sync.
 STUDY_CHECK_EVERY = timedelta(minutes=30)
 STUDY_ATTEMPT_EVERY = timedelta(hours=6)
+STUDY_TIMEOUT = timedelta(hours=3)
 _study_check: dict[str, datetime] = {"at": datetime.min.replace(tzinfo=UTC)}
 _study_attempt: dict[str, datetime] = {"at": datetime.min.replace(tzinfo=UTC)}
 _study_task: list[asyncio.Task] = []
@@ -368,17 +368,32 @@ async def tick(
 
 
 async def _run_study() -> None:
-    """One study run on its own database session; a failure is logged, never raised."""
+    """One study run on its own database session; a failure is logged, never raised.
+
+    The session's read transaction is ended between sample dates (a run reads most market
+    tables, and an open transaction would hold their locks against a migration for the whole
+    run). The run gives up when the trading session opens or after ``STUDY_TIMEOUT``; the
+    next attempt starts from the beginning.
+    """
     try:
         async with repository_scope() as repository:
-            await FactorStudyService(repository, ScreenerSnapshotService(repository)).run()
+            service = FactorStudyService(
+                repository,
+                ScreenerSnapshotService(repository),
+                release=repository.session.rollback,
+                should_stop=lambda: trading_session_open(datetime.now(UTC)),
+            )
+            await asyncio.wait_for(service.run(), timeout=STUDY_TIMEOUT.total_seconds())
+    except TimeoutError:
+        logger.warning("factor study gave up after %s", STUDY_TIMEOUT)
     except Exception:
         logger.exception("factor study failed")
 
 
 async def _maybe_run_study(repository: QuantRepository, now: datetime) -> None:
-    """Start the factor study when it is enabled, the market is closed and a run is due."""
-    if not get_settings().factor_study_enabled or matcher_open(now):
+    """Start the factor study when it is enabled, a run is due and it is outside 08:00-15:00
+    on weekdays (the same quiet hours as the backfills)."""
+    if not get_settings().factor_study_enabled or trading_session_open(now):
         return
     if _study_task and not _study_task[0].done():
         return

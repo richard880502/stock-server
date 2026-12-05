@@ -73,7 +73,8 @@ PRESETS: list[dict[str, Any]] = [
         "label": "潛力股",
         "description": (
             "法人近 60 個交易日持續淨買超、營收連續年增，依兩者的全市場排名排序。"
-            "這是回測中最穩定的組合，成效見下方「過去表現」；股價是否已經上漲不在條件內。"
+            "這組條件是看過歷史回測後才訂的，過去的成績會偏樂觀，之後的表現見下方「過去表現」；"
+            "股價是否已經上漲不在條件內。"
         ),
         "sort": "potential",
         "order": "desc",
@@ -953,10 +954,12 @@ class ScreenerSnapshotService:
         if fill_gaps > 0 and newest is not None:
             targets.update(await self._gaps(calendar, newest, targets, fill_gaps))
         done: list[date] = []
-        for day in sorted(targets):
+        # Newest first: readers are served the newest stored date, so after a version bump
+        # the current session must not wait behind the older ones.
+        for day in sorted(targets, reverse=True):
             if await self.compute(day):
                 done.append(day)
-        return done
+        return sorted(done)
 
 
 async def refresh_screener(

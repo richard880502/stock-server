@@ -69,9 +69,7 @@ def pick_days_with_universe(returns: list[float], universes: list[float]) -> lis
             universe_mean=universe_mean,
             beat_median_share=0.5,
         )
-        for index, (mean_return, universe_mean) in enumerate(
-            zip(returns, universes, strict=True)
-        )
+        for index, (mean_return, universe_mean) in enumerate(zip(returns, universes, strict=True))
     ]
 
 
@@ -86,12 +84,16 @@ def test_forward_return_treats_a_missing_session_as_zero() -> None:
     assert forward_return(returns, 0, 2) == pytest.approx(0.03)
 
 
-def test_forward_return_needs_rows_on_entry_and_exit() -> None:
+def test_forward_return_needs_a_row_on_the_entry_session() -> None:
     no_entry = np.array([math.nan, 0.02, 0.03, 0.04, 0.05])
     assert forward_return(no_entry, 0, 2) is None
 
-    no_exit = np.array([0.01, 0.02, 0.03, 0.04, math.nan])
-    assert forward_return(no_exit, 0, 4) is None
+
+def test_a_stock_that_stops_trading_keeps_its_last_price() -> None:
+    # No row from the third session on (suspended or delisted): it is not dropped, or only
+    # the survivors would be measured.
+    stopped = np.array([0.01, -0.2, math.nan, math.nan, math.nan])
+    assert forward_return(stopped, 0, 4) == pytest.approx(-0.2)
 
 
 def test_forward_return_at_the_end_of_the_array() -> None:

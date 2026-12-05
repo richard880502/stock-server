@@ -129,14 +129,16 @@ def forward_return(returns: np.ndarray, entry: int, horizon: int) -> float | Non
     """The forward return over ``horizon`` sessions starting after the ``entry`` session.
 
     ``returns[i]`` is that session's daily return and is nan when the stock has no row that day,
-    which contributes 0. None when the stock has no row on the entry or the exit session, or when
-    the exit session is past the end of the array.
+    which contributes 0: a stock that stops trading during the window (suspended, delisted)
+    keeps its last price instead of dropping out, since dropping it would leave only the
+    survivors. None when the stock has no row on the entry session (it could not be bought),
+    or when the exit session is past the end of the array.
     """
     if horizon <= 0:
         return None
     if entry < 0 or entry + horizon >= len(returns):
         return None
-    if not _is_finite(returns[entry]) or not _is_finite(returns[entry + horizon]):
+    if not _is_finite(returns[entry]):
         return None
     window = np.nan_to_num(np.asarray(returns[entry + 1 : entry + horizon + 1], dtype=float))
     return float(np.prod(1.0 + window) - 1.0)
@@ -277,9 +279,7 @@ def pick_day(
         count=len(pick_values),
         mean_return=float(np.mean(pick_values)),
         universe_mean=float(np.mean(universe_values)),
-        beat_median_share=float(
-            np.mean([1.0 if value > median else 0.0 for value in pick_values])
-        ),
+        beat_median_share=float(np.mean([1.0 if value > median else 0.0 for value in pick_values])),
     )
 
 

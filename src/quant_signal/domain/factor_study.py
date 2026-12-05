@@ -71,6 +71,50 @@ class SelectionRecord(BaseModel):
     independent_dates: int
     independent_net_excess_pct: float | None
     independent_win_share: float | None
+    up_market_dates: int = 0  # sample dates where the universe's own mean return was > 0
+    excess_up_market_pct: float | None = None
+    down_market_dates: int = 0  # ... was <= 0
+    excess_down_market_pct: float | None = None
+    raw_down_market_pct: float | None = None  # the list's own mean return on those dates
+    # Set when the preset's rules were chosen after looking at the history up to that day:
+    # everything up to it is in-sample. The two figures below count only the dates after it.
+    designed_on: date | None = None
+    after_design_dates: int = 0
+    excess_after_design_pct: float | None = None
+
+
+class CurvePoint(BaseModel):
+    day: date
+    equity: float
+    benchmark: float
+
+
+class StudyCurve(BaseModel):
+    """One preset's list really held: bought, rebalanced every ``hold_sessions``, costs paid.
+
+    ``equity`` and ``benchmark`` both start at 1 on the first session held. The benchmark is
+    the whole universe of the day held the same way (equal weights, same rebalance days) with
+    no costs. ``points`` keeps one session in every few (and the last); the drawdowns and
+    returns are measured on every session.
+    """
+
+    key: str
+    hold_sessions: int
+    top_n: int
+    rebalances: int
+    points: list[CurvePoint]
+    total_return_pct: float
+    benchmark_return_pct: float
+    excess_return_pct: float
+    max_drawdown_pct: float
+    benchmark_max_drawdown_pct: float
+    avg_turnover: float
+    cost_paid_pct: float
+    periods: int
+    period_win_share: float | None
+    # The excess return when the first purchase is made one, two, ... sample dates later
+    # (same rules, other weeks): how much of the result is the luck of the starting week.
+    start_excess_pct: list[float] = []
 
 
 class FactorStudyReport(BaseModel):
@@ -83,3 +127,4 @@ class FactorStudyReport(BaseModel):
     universe_return_pct: dict[str, float]  # horizon -> mean forward return of the universe, %
     metrics: list[MetricRecord]
     presets: list[SelectionRecord]
+    curves: list[StudyCurve] = []
