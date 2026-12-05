@@ -1,6 +1,6 @@
 "use client";
 
-import { type KeyboardEvent, useEffect, useRef } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import type { ScreenerPreset } from "@/lib/api/types";
 
 /** 策略快選: one scrollable row of chips from the meta, single choice (radiogroup, arrows move and select). */
@@ -8,10 +8,13 @@ export function PresetRow({
   presets,
   selected,
   onSelect,
+  children,
 }: {
   presets: ScreenerPreset[];
   selected: string | null;
   onSelect: (key: string) => void;
+  /** Extra content inside the section, after the description (the preset's past record). */
+  children?: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const index = presets.findIndex((p) => p.key === selected);
@@ -59,6 +62,7 @@ export function PresetRow({
         ))}
       </div>
       {description && <p className="sc-preset-desc">{description}</p>}
+      {children}
     </section>
   );
 }

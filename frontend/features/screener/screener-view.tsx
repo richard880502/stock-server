@@ -10,6 +10,7 @@ import { useDashboard } from "@/lib/dashboard-context";
 import { formatLots } from "@/lib/format";
 import { useCommittedAsOf } from "@/features/market/use-committed-as-of";
 import { FilterBar } from "./filter-bar";
+import { PresetRecord } from "./preset-record";
 import { PresetRow } from "./preset-row";
 import { ResultCards, ResultsSkeleton, ResultsTable, usePhoneLayout } from "./results";
 import {
@@ -30,9 +31,11 @@ import {
   visibleColumns,
   withPage,
 } from "./screener-model";
+import { StudyPanel } from "./study-panel";
 import { useScreenerMeta } from "./use-screener-meta";
 import { useScreenerParams } from "./use-screener-params";
 import { useScreenerResults } from "./use-screener-results";
+import { useScreenerStudy } from "./use-screener-study";
 
 export function ScreenerView() {
   const { query } = useDashboard();
@@ -40,6 +43,7 @@ export function ScreenerView() {
   const { meta, error: metaError, retry: retryMeta } = useScreenerMeta();
   const asOf = useCommittedAsOf(query.asOf);
   const phone = usePhoneLayout();
+  const { study } = useScreenerStudy();
 
   const effective = useMemo(() => resolveEffective(state, meta), [state, meta]);
   const base = useMemo(
@@ -112,7 +116,13 @@ export function ScreenerView() {
           presets={meta.presets}
           selected={effective.preset?.key ?? null}
           onSelect={(key) => edit((current) => selectPreset(current, key))}
-        />
+        >
+          <PresetRecord
+            report={study?.report ?? null}
+            presetKey={effective.preset?.key ?? null}
+            presetLabel={effective.preset?.label ?? null}
+          />
+        </PresetRow>
       )}
       {meta && <FilterBar meta={meta} state={state} effective={effective} edit={edit} />}
 
@@ -217,6 +227,8 @@ export function ScreenerView() {
           </>
         ) : null}
       </section>
+
+      <StudyPanel study={study} meta={meta} />
 
       <footer className="market-foot" aria-label="資料說明">
         <p>
