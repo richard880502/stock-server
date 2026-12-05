@@ -365,6 +365,26 @@ def test_composite_renormalises_over_available_families() -> None:
     assert s.composite_score({"momentum": None, "flow": 40.0}) == pytest.approx(40.0)
 
 
+def test_potential_needs_every_input_and_is_not_in_the_composite() -> None:
+    assert "potential" in s.STRICT_FAMILIES and "potential" not in s.COMPOSITE_WEIGHTS
+    full = {
+        "inst_flow_ratio_60d": 1.0,
+        "inst_buy_days_60d": 60.0,
+        "revenue_growth_streak_months": 3,
+    }
+    metrics = [
+        {**full, "inst_flow_ratio_60d": float(i), "inst_buy_days_60d": float(i)}
+        | {"revenue_growth_streak_months": i}
+        for i in range(5)
+    ]
+    # the last stock lacks one input: other families would re-weight, "potential" must not
+    metrics.append({"inst_flow_ratio_60d": 9.0, "inst_buy_days_60d": 90.0})
+    out = s.score_universe(metrics)
+    assert [scores["potential"] is not None for scores, _ in out] == [True] * 5 + [False]
+    assert out[4][0]["potential"] > out[0][0]["potential"]
+    assert out[5][0]["accumulation"] is None  # a re-weighting family with 2 of 5 inputs
+
+
 def test_weights_are_one_table_and_sum_to_one() -> None:
     assert sum(s.COMPOSITE_WEIGHTS.values()) == pytest.approx(1.0)
     for inputs in s.FAMILY_INPUTS.values():
