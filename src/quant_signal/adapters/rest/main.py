@@ -41,6 +41,8 @@ from quant_signal.application.data_sync import (
     TpexDataSyncService,
     TwseDataSyncService,
 )
+from quant_signal.application.factor_study import ScreenerStudyResponse, latest_study
+from quant_signal.application.factor_study_ports import FactorStudyRepository
 from quant_signal.application.llm_analysis import (
     DebateAnalysisService,
     LLMAnalysisService,
@@ -649,6 +651,14 @@ def create_app() -> FastAPI:
     ) -> dict:
         """Factor, metric, preset and industry catalogue for the screener UI."""
         return await ScreenerService(repository).meta()
+
+    @router.get("/market/screener/study", response_model=ScreenerStudyResponse)
+    async def market_screener_study(
+        repository: Annotated[FactorStudyRepository, Depends(get_repository)],
+    ) -> ScreenerStudyResponse:
+        """How every metric, score and preset did in the past (``report`` is null until the
+        sync worker has run the study for the current screener version)."""
+        return await latest_study(repository)
 
     @router.get("/market/screener", response_model=ScreenerResult)
     async def market_screener(

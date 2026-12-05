@@ -26,6 +26,7 @@ import type {
   PriceSeries,
   ScreenerMeta,
   ScreenerResponse,
+  ScreenerStudyResponse,
   SectorRotation,
   SectorStockSort,
   SectorStocks,
@@ -327,3 +328,7 @@ export const getScreenerMeta = (init?: Init) =>
 /** `query` is the already-built query string (see features/screener/screener-model.ts). */
 export const getScreener = (query: URLSearchParams, init?: Init) =>
   fetchJson<ScreenerResponse>(apiUrl(`/api/v1/market/screener?${query}`), init);
+
+/** Factor study (因子成效): a slow batch report; callers treat a failure as "no data". */
+export const getScreenerStudy = (init?: Init) =>
+  fetchJson<ScreenerStudyResponse>(apiUrl("/api/v1/market/screener/study"), init);

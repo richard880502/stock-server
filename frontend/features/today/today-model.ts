@@ -284,8 +284,12 @@ export function internationalFootnote(data: InternationalLinkage | null | undefi
 
 /* ---- Screener candidates ---------------------------------------------------------------- */
 
-/** The presets the home page offers, in order. */
-export const CANDIDATE_PRESETS = ["quiet_accumulation", "balanced", "momentum"] as const;
+/**
+ * The presets the home page offers, in order. 潛力股 leads: of the lists measured by the
+ * factor study it held up best (its record, and the caveat that it is in-sample, are on the
+ * 選股 page). A key the server does not have is dropped.
+ */
+export const CANDIDATE_PRESETS = ["potential", "balanced", "momentum"] as const;
 export const CANDIDATE_ROWS = 5;
 export const CANDIDATE_DISCLAIMER = "依條件篩出的排行，並非買進建議。";
 
