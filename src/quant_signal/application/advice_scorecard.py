@@ -23,7 +23,7 @@ GroupField = Literal["kind", "prompt_version", "regime", "stance"]
 # Rates and averages are shown with four decimals; counts stay exact.
 ROUND_DIGITS = 4
 
-# A record asked for a past date or built on thin data is left out of the scorecard.
+# Group key used when the grouped field has no value.
 UNKNOWN_KEY = "unknown"
 
 
