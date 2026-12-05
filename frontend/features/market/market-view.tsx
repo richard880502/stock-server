@@ -15,6 +15,7 @@ import { MarketControls } from "./market-controls";
 import { AwaitingReportNotice, BackfillNotice, PartialHistoryNotice } from "./market-notices";
 import { METRICS } from "./metrics";
 import { RankingBoard } from "./ranking-board";
+import { SectorFlowSection } from "../sector-flow/sector-flow-section";
 import { SectorSection } from "./sector-section";
 import { useCommittedAsOf } from "./use-committed-as-of";
 import { useMarketParams } from "./use-market-params";
@@ -138,6 +139,8 @@ export function MarketView() {
       <DerivativesSection asOf={asOf} />
 
       <SectorSection asOf={asOf} />
+
+      <SectorFlowSection asOf={asOf} />
 
       <MarketDataFooter refreshKey={flows.data} />
     </>

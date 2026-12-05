@@ -27,6 +27,7 @@ from quant_signal.adapters.rest.media import install_media
 from quant_signal.adapters.rest.paper import install_paper
 from quant_signal.adapters.rest.paper_proposals import install_paper_proposals
 from quant_signal.adapters.rest.quotes import install_quotes
+from quant_signal.adapters.rest.sector_flow import install_sector_flow
 from quant_signal.adapters.rest.security import (
     Principal,
     advice_user_id,
@@ -256,6 +257,7 @@ def create_app() -> FastAPI:
     install_paper(application, settings, get_repository)
     install_paper_proposals(application, settings, get_repository)
     install_advice_review(application, get_repository)
+    install_sector_flow(application, get_repository)
 
     @application.exception_handler(DataSyncPending)
     async def data_sync_pending(_: Request, exc: DataSyncPending) -> JSONResponse:
