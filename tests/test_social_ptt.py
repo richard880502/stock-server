@@ -88,6 +88,28 @@ def test_index_page_counts_deleted_rows_and_keeps_no_author_anywhere() -> None:
     assert "刪除" not in dumped and "author" not in dumped
 
 
+@pytest.mark.parametrize(
+    "notice",
+    [
+        "(本文已被移除) &lt;someone&gt;: 4-0",
+        "(已被someone刪除) &lt;other&gt; 鬧板",
+        "(本文已被刪除) [x]",
+    ],
+)
+def test_a_post_removed_by_a_moderator_is_a_gone_row_not_odd_markup(notice: str) -> None:
+    # Seen live on 2026-12-05: half the runs stopped as "blocked" on this row.
+    html = page("index_10610").replace("(本文已被刪除) [x]", notice, 1)
+    parsed = ptt.parse_index(html)
+    assert len(parsed.rows) == 18 and parsed.deleted == 2
+    assert "someone" not in repr(parsed)
+
+
+def test_a_linkless_row_that_is_not_a_removal_notice_is_still_odd_markup() -> None:
+    html = page("index_10610").replace("(本文已被刪除) [x]", "請先登入", 1)
+    with pytest.raises(ptt.PttMarkupError, match="without a link"):
+        ptt.parse_index(html)
+
+
 def test_every_push_count_form_that_was_seen_and_the_constructed_ones() -> None:
     seen = {
         row.net_pushes
