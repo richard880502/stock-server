@@ -485,6 +485,45 @@ AI panel and the command palette.
 splits are only caught by the price-jump guard; ETF history starts when ETF daily
 data started being collected.
 
+### Daily holdings review (每日持股檢視)
+
+The paper page opens with a 持股檢視 block: for each open position, the latest
+official close, the unrealised P&L and a short list of alerts, most urgent first, with
+a one-line count of holdings that need action or attention. It is computed from stored
+data when you ask (no model, no vendor call, no order, nothing is sold for you) by
+`GET /api/v1/paper/accounts/{id}/review` (see `docs/API.md`). Without `as_of` it reviews
+the latest stored session; with `as_of=YYYY-MM-DD` it is point-in-time (the fills, the
+close, the dividend announcements and risk flags known by the end of that date).
+
+Severities are 需要處理 (`action`), 留意 (`watch`) and 資訊 (`info`). The rules live in
+`quant/paper_review.py` (pure, unit-tested at their boundaries):
+
+- **Stop and target.** The stop and target come from the accepted AI proposal the holding
+  was bought through (an accepted proposal's `order_id` is one of the buy orders filled
+  since the position was opened). The close at or below the stop, or at or above the
+  target, is 需要處理; within 3% of either is 留意. A holding without a stop (a manual
+  buy, or a proposal without one) gets an 資訊 line saying so; no stop is invented.
+- **Signal turned.** The same signal engine as the stock page, run on the stored daily
+  bars as of the review session and as of the day the position was opened: 暫停進場, or a
+  fall of two categories, is 需要處理; 降低風險, or any fall since the buy, is 留意.
+  Stocks without stored daily bars (not tracked yet) have no signal and no alert; the
+  response says so in `notes`.
+- **Institutional flow reversed.** From `market_stock_daily.total_net` (the three
+  institutions together): net buying over the 5 sessions up to the buy, and net selling
+  over both the last 5 and the last 20 sessions, is 留意. A missing day in a window means
+  no alert; ETFs have no such rows and are skipped.
+- **Ex-dividend / ex-rights.** A scheduled date inside the next 10 sessions, with the
+  cash the holding would receive: 留意 within 2 sessions, else 資訊.
+- **Risk flags.** 處置股 is 需要處理, 注意股 is 留意.
+- **Concentration.** One holding at least 30% of equity is 留意, at least 50% is 需要處理.
+
+The thresholds are in `Thresholds` (and echoed in the response). Prices are the official
+daily close, not live quotes, so the block can differ from the positions table during a
+session. Investor conferences are not reviewed: the exchanges publish no structured
+source for them and the stored official events carry no future-dated kind (material
+announcements have no event date), so nothing is guessed. A buy made today, before today's
+official row exists, is reviewed at the previous close.
+
 ### News pipeline (消息面)
 
 **Who fetches.** Only the ingest service. API, MCP and the compute worker never

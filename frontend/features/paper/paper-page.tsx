@@ -31,6 +31,7 @@ import { readStorage, writeStorage } from "@/lib/safe-storage";
 import { AccountSettingsForm, NewAccountForm, type SettingsFocus } from "./account-forms";
 import { AccountHeader, AccountHeaderSkeleton } from "./account-header";
 import { EquityCard } from "./equity-card";
+import { HoldingsReviewBlock } from "./holdings-review";
 import { OrderTicket, type TicketPrefill } from "./order-ticket";
 import "@/features/proposals/proposals.css";
 import { OrdersPanel } from "./orders-panel";
@@ -331,6 +332,7 @@ export function PaperPage() {
           {equity.error && !equity.data && (
             <ErrorBanner message={equity.error.message} onDismiss={() => {}} onRetry={equity.reload} />
           )}
+          {accountId && <HoldingsReviewBlock accountId={accountId} refreshToken={ordersToken} />}
           <PositionsTable
             positions={live?.positions ?? null}
             loading={detail.loading}
