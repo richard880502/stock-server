@@ -66,6 +66,7 @@ from quant_signal.domain.social import (
     SocialPostView,
     SocialRun,
 )
+from quant_signal.domain.timeline import TimelinePrices
 from quant_signal.infrastructure.db.prices import LatestQuote, MinuteBar
 
 
@@ -456,6 +457,13 @@ class QuantRepository(Protocol):
     async def purge_social_text(self, titles_before: datetime, keys_before: datetime) -> int: ...
 
     async def social_first_ok_run(self, before: datetime | None = None) -> datetime | None: ...
+
+    # Announcement-and-coverage timeline (see ``infrastructure/db/timeline_repository.py``).
+    async def timeline_prices(
+        self, symbols: list[str], start: date, as_of: date
+    ) -> TimelinePrices: ...
+
+    async def timeline_names(self, symbols: list[str], as_of: date) -> dict[str, str]: ...
 
     async def latest_quotes(self, symbols: list[str]) -> dict[str, LatestQuote]: ...
 

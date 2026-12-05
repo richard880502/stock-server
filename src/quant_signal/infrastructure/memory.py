@@ -57,6 +57,7 @@ from quant_signal.infrastructure.memory_paper_proposals import MemoryPaperPropos
 from quant_signal.infrastructure.memory_paper_transfers import MemoryPaperTransferMixin
 from quant_signal.infrastructure.memory_short_data import MemoryShortDataMixin
 from quant_signal.infrastructure.memory_social import MemorySocialMixin
+from quant_signal.infrastructure.memory_timeline import MemoryTimelineMixin
 
 
 class MemoryQuantRepository(
@@ -74,6 +75,7 @@ class MemoryQuantRepository(
     MemoryEtfMixin,
     MemoryInternationalMixin,
     MemoryNewsMediaMixin,
+    MemoryTimelineMixin,
     MemorySocialMixin,
     MemoryAdviceMixin,
 ):

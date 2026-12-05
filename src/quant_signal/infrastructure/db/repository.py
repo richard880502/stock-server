@@ -91,6 +91,7 @@ from quant_signal.infrastructure.db.prices import (
 )
 from quant_signal.infrastructure.db.short_data_repository import ShortDataRepositoryMixin
 from quant_signal.infrastructure.db.social_repository import SocialRepositoryMixin
+from quant_signal.infrastructure.db.timeline_repository import TimelineRepositoryMixin
 
 KEEP_FIRST_SEEN = {"available_at", "retrieved_at"}
 MARKET_EXCHANGES = ("TW", "TWO")
@@ -114,6 +115,7 @@ class PostgresQuantRepository(
     EtfRepositoryMixin,
     InternationalRepositoryMixin,
     NewsMediaRepositoryMixin,
+    TimelineRepositoryMixin,
     SocialRepositoryMixin,
     AdviceRepositoryMixin,
 ):
