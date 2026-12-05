@@ -37,6 +37,7 @@ point-in-time filtering, execution timing, or performance calculations.
 - FastAPI endpoints
 - MCP tools over stdio or Streamable HTTP
 - Optional built-in LLM analyst over quantitative evidence
+- AI advice review: every AI guide, debate and proposal is stored and scored against what the stock did afterwards
 - OpenAI-compatible hosted or local model support
 - Responsive web dashboard for signals, alerts, LLM guidance, and backtests
 - Official TWSE provider for listed-symbol and TAIEX historical daily bars
@@ -422,6 +423,67 @@ it. Set `JUDGE_LLM_ENABLED=true` plus `JUDGE_LLM_BASE_URL`/`JUDGE_LLM_MODEL`/
 `JUDGE_LLM_API_KEY` to use an independent model for only the final synthesis
 call — reduces the risk of a single model rubber-stamping its own debate.
 Falls back to the bull/bear model when left disabled.
+
+### AI advice review (AI 成績單)
+
+Every AI guide, debate and paper-trade proposal is stored and scored later
+against what the stock actually did. Nothing is fed back into prompts yet.
+
+**What is stored.** A record is written for every streamed guide
+(`/api/v1/llm-analyses/stream`), every structured guide (`/api/v1/llm-analyses`),
+every bull/bear debate (`/api/v1/debate-analyses`), the two matching MCP tools,
+and every paper-trade proposal. Each record keeps the model, the prompt version,
+the stance (bullish / neutral / cautious / bearish), the text shown, the quant
+signal and market regime at the time, and a trimmed copy of the evidence the
+model was given — long series such as backtest curves are dropped and the copy is
+capped at about 120 KB. Proposal records never contain sizing, cash or any
+account data. Recording can never break the advice itself: a storage failure is
+logged and swallowed.
+
+The streamed guide ends with one extra line — `立場：偏多`, `立場：中性`,
+`立場：謹慎` or `立場：偏空` — so free text has a stance that can be scored
+(prompt version `stream_guide_v2`).
+
+**How it is measured.** A job inside the ingest worker (`ADVICE_REVIEW_ENABLED`,
+default `true`) runs every 30 minutes outside the trading session, from the daily
+prices already in the database: no network, no model calls. For each record it
+measures 5, 20 and 60 market sessions after the entry session:
+
+- return, with cash dividends added back
+- TAIEX return and the excess
+- maximum gain and maximum drawdown
+- for proposals, whether the stop or the target was reached first
+
+The entry session is the session the advice was given on (the latest session on
+or before its creation date in Taipei); advice asked for a past date enters on
+that date and is flagged `backdated`. An outcome is final only when the stock's
+own row and the index close for the last session exist, or three more sessions
+have passed for suspended stocks. Outcomes that crossed a stock dividend, a
+capital increase or a price jump beyond the daily limit are flagged and left out
+of the scorecard.
+
+**How it is scored.** Bullish is right when the stock rose, bearish or cautious
+when it fell; neutral is not counted in the hit rate. Backdated records and
+records built on insufficient data are excluded. Repeated advice for the same
+stock, entry session, prompt version and model counts once (the newest). The
+quant signal is scored on the same samples as the baseline.
+
+**API** (signed-in callers):
+
+- `GET /api/v1/ai-review/summary?horizon=5|20|60&days=180&kind=` — hit rate,
+  average return and excess, grouped by kind, prompt version, market regime and
+  stance
+- `GET /api/v1/ai-review/records?kind=&symbol=&limit=&offset=`
+- `GET /api/v1/ai-review/records/{id}` — with the stored evidence
+
+Responses never say who asked. Guides and debates are visible to every signed-in
+caller; a proposal record is visible only to the user who created it. The summary
+aggregates all records. The page is `/ai-review` in the web app, reached from the
+AI panel and the command palette.
+
+**Known limits.** Nothing is fed back into prompts yet; capital reductions and
+splits are only caught by the price-jump guard; ETF history starts when ETF daily
+data started being collected.
 
 ### News pipeline (消息面)
 
@@ -972,6 +1034,7 @@ Current strategy mechanics:
 - `market_events`, `market_risk_flags`, `monthly_revenue`
 - `users`, `user_sessions`, `usage_counters`
 - `watchlist_items`
+- `ai_advice`, `ai_advice_outcomes`
 
 The first migration is under `migrations/versions/0001_initial.py`.
 
