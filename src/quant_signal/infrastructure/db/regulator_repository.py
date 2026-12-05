@@ -5,9 +5,10 @@ Behaves like ``memory_regulator.MemoryRegulatorMixin``. Helpers are prefixed ``_
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime
 
-from sqlalchemy import case, func, literal_column, select
+from sqlalchemy import and_, func, literal_column, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,8 +19,11 @@ _RG_CHUNK = 500
 _RG_FIELDS = tuple(RegulatorNotice.model_fields)
 
 
-def _rg_notice(row: RegulatorNoticeRow) -> RegulatorNotice:
-    return RegulatorNotice.model_validate({name: getattr(row, name) for name in _RG_FIELDS})
+def _rg_notice(row: RegulatorNoticeRow, cutoff: datetime | None = None) -> RegulatorNotice:
+    notice = RegulatorNotice.model_validate({name: getattr(row, name) for name in _RG_FIELDS})
+    if cutoff is not None and notice.symbols_matched_at and notice.symbols_matched_at > cutoff:
+        notice.symbols = []  # the link did not exist yet as of the cutoff
+    return notice
 
 
 class RegulatorRepositoryMixin:
@@ -31,22 +35,48 @@ class RegulatorRepositoryMixin:
         for offset in range(0, len(items), _RG_CHUNK):
             chunk = items[offset : offset + _RG_CHUNK]
             statement = insert(cls).values([item.model_dump(mode="python") for item in chunk])
-            excluded = statement.excluded
-            statement = statement.on_conflict_do_update(
-                constraint="uq_regulator_notice",
-                # nothing but an empty symbol list is ever filled in later
-                set_={
-                    "symbols": case(
-                        (func.cardinality(cls.symbols) == 0, excluded.symbols),
-                        else_=cls.symbols,
-                    )
-                },
-            )
-            # ``xmax = 0`` is true only for a freshly inserted row (an update sets it).
-            result = await self.session.execute(statement.returning(literal_column("(xmax = 0)")))
-            written += sum(1 for row in result.all() if row[0])
+            # a stored notice is never touched: its link was decided when it was first stored
+            statement = statement.on_conflict_do_nothing(constraint="uq_regulator_notice")
+            # ``do nothing`` returns only the rows that were inserted
+            result = await self.session.execute(statement.returning(literal_column("1")))
+            written += len(result.all())
         await self.session.commit()
         return written
+
+    async def known_regulator_notices(
+        self, items: list[RegulatorNotice]
+    ) -> set[tuple[str, str, str]]:
+        cls = RegulatorNoticeRow
+        keys = sorted({(i.source, i.kind, i.external_id) for i in items})
+        known: set[tuple[str, str, str]] = set()
+        for offset in range(0, len(keys), _RG_CHUNK):
+            chunk = keys[offset : offset + _RG_CHUNK]
+            rows = await self.session.execute(
+                select(cls.source, cls.kind, cls.external_id).where(
+                    tuple_(cls.source, cls.kind, cls.external_id).in_(chunk)
+                )
+            )
+            known.update((a, b, c) for a, b, c in rows.all())
+        return known
+
+    async def rematch_regulator_symbols(
+        self, match: Callable[[RegulatorNotice], list[str]], at: datetime
+    ) -> tuple[int, int]:
+        cls = RegulatorNoticeRow
+        rows = (await self.session.execute(select(cls).where(cls.kind == "penalty"))).scalars()
+        examined = changed = 0
+        for row in rows.all():
+            examined += 1
+            symbols = match(_rg_notice(row))
+            if symbols != list(row.symbols):
+                await self.session.execute(
+                    update(cls)
+                    .where(cls.id == row.id)
+                    .values(symbols=symbols, symbols_matched_at=at)
+                )
+                changed += 1
+        await self.session.commit()
+        return examined, changed
 
     @staticmethod
     def _rg_visible(statement, as_of: date, cutoff: datetime, start: date | None, end: date | None):
@@ -76,7 +106,12 @@ class RegulatorRepositoryMixin:
             if kind is not None:
                 statement = statement.where(cls.kind == kind)
             if symbols is not None:
-                statement = statement.where(cls.symbols.overlap([s.upper() for s in symbols]))
+                statement = statement.where(
+                    and_(
+                        cls.symbols.overlap([s.upper() for s in symbols]),
+                        cls.symbols_matched_at <= cutoff,
+                    )
+                )
             return statement
 
         total = (
@@ -89,8 +124,9 @@ class RegulatorRepositoryMixin:
                     .order_by(
                         cls.published_on.desc(),
                         cls.first_seen_at.desc(),
-                        cls.kind.desc(),
-                        cls.external_id.desc(),
+                        # code-point order, independent of the database's collation
+                        cls.kind.collate("C").desc(),
+                        cls.external_id.collate("C").desc(),
                     )
                     .limit(limit)
                     .offset(offset)
@@ -99,7 +135,7 @@ class RegulatorRepositoryMixin:
             .scalars()
             .all()
         )
-        return [_rg_notice(row) for row in rows], total
+        return [_rg_notice(row, cutoff) for row in rows], total
 
     async def regulator_daily_counts(
         self,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime
 
 from quant_signal.domain.regulator import RegulatorNotice
@@ -22,9 +23,38 @@ class MemoryRegulatorMixin:
             if previous is None:
                 store[key] = item.model_copy(deep=True)
                 written += 1
-            elif not previous.symbols and item.symbols:
-                store[key] = previous.model_copy(update={"symbols": list(item.symbols)})
         return written
+
+    async def known_regulator_notices(
+        self, items: list[RegulatorNotice]
+    ) -> set[tuple[str, str, str]]:
+        store = self._rg_rows()
+        keys = {(i.source, i.kind, i.external_id) for i in items}
+        return {key for key in keys if key in store}
+
+    async def rematch_regulator_symbols(
+        self, match: Callable[[RegulatorNotice], list[str]], at: datetime
+    ) -> tuple[int, int]:
+        examined = changed = 0
+        for key, row in list(self._rg_rows().items()):
+            if row.kind != "penalty":
+                continue
+            examined += 1
+            symbols = match(row)
+            if symbols != row.symbols:
+                self._rg_rows()[key] = row.model_copy(
+                    update={"symbols": list(symbols), "symbols_matched_at": at}
+                )
+                changed += 1
+        return examined, changed
+
+    @staticmethod
+    def _rg_as_seen(row: RegulatorNotice, cutoff: datetime) -> RegulatorNotice:
+        """A copy as of ``cutoff``: a link made after it does not exist yet."""
+        copy = row.model_copy(deep=True)
+        if row.symbols_matched_at and row.symbols_matched_at > cutoff:
+            copy.symbols = []
+        return copy
 
     def _rg_visible(
         self, as_of: date, cutoff: datetime, start: date | None, end: date | None
@@ -54,12 +84,15 @@ class MemoryRegulatorMixin:
             row
             for row in self._rg_visible(as_of, cutoff, start, end)
             if (kind is None or row.kind == kind)
-            and (symbols is None or any(s.upper() in row.symbols for s in symbols))
         ]
+        rows = [self._rg_as_seen(row, cutoff) for row in rows]
+        if symbols is not None:
+            rows = [r for r in rows if any(s.upper() in r.symbols for s in symbols)]
+        # plain code-point order on every key, as the database does with COLLATE "C"
         rows.sort(
             key=lambda r: (r.published_on, r.first_seen_at, r.kind, r.external_id), reverse=True
         )
-        return [r.model_copy(deep=True) for r in rows[offset : offset + limit]], len(rows)
+        return rows[offset : offset + limit], len(rows)
 
     async def regulator_daily_counts(
         self,

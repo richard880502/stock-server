@@ -304,6 +304,7 @@ class MediaIngestService:
                 spec,
                 state,
                 backoff,
+                log=logger,
             )
             items = result.items
             if result.status == "ok":

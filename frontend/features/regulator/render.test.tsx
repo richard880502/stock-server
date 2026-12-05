@@ -91,7 +91,9 @@ describe("home block", () => {
 describe("stock page penalties", () => {
   it("lists the penalties that name the company", () => {
     const out = html(<StockPenaltiesView layer={ready(page([item({ symbols: ["2330.TW"] })], { total: 8 }))} />);
-    expect(out).toContain("主管機關裁罰");
+    expect(out).toContain("標題提及本公司的主管機關裁罰");
+    expect(out).toContain("依標題用公司名稱比對");
+    expect(out).not.toContain(">主管機關裁罰<");
     expect(out).toContain("台灣人壽保險股份有限公司核處新臺幣960萬元罰鍰");
     expect(out).toContain("另有 7 則較早的紀錄");
   });

@@ -34,3 +34,5 @@ class RegulatorNoticeRow(Base):
     symbols: Mapped[list[str]] = mapped_column(
         ARRAY(String(32)), nullable=False, server_default=text("'{}'")
     )
+    # When ``symbols`` was decided: the first sighting, or the last explicit re-match.
+    symbols_matched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

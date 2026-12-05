@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # One kind per official feed. ``press`` 新聞稿, ``announcement`` 重要公告, ``penalty`` 裁罰案件,
 # ``interpretation`` 法令函釋.
@@ -26,8 +27,22 @@ KIND_LABELS: dict[str, str] = {
 # every state whose source starts with this prefix.
 STATE_SOURCE_PREFIX = "fsc:"
 SOURCE_FSC = "fsc"
-# A title that names more companies than this is not filed under any of them one by one.
-MAX_SYMBOLS_PER_NOTICE = 5
+FSC_DOMAIN = "fsc.gov.tw"
+
+
+def host_is_fsc(host: str | None) -> bool:
+    """``fsc.gov.tw`` or any subdomain of it."""
+    host = (host or "").lower().rstrip(".")
+    return host == FSC_DOMAIN or host.endswith(f".{FSC_DOMAIN}")
+
+
+def url_is_fsc(url: str) -> bool:
+    """An ``http(s)`` URL on an FSC host: the only links a notice may carry."""
+    try:
+        parts = urlsplit(url.strip())
+        return parts.scheme in ("http", "https") and host_is_fsc(parts.hostname)
+    except ValueError:
+        return False
 
 
 class RegulatorNotice(BaseModel):
@@ -44,7 +59,17 @@ class RegulatorNotice(BaseModel):
     url: str
     published_on: date
     first_seen_at: datetime
+    # Listed companies the title names as the penalised party, decided once, when the notice
+    # was first stored, against the names known then. ``symbols_matched_at`` is that moment (or
+    # the moment of the last explicit re-match); a link is never visible before it.
     symbols: list[str] = Field(default_factory=list)
+    symbols_matched_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def _matched_when_first_seen(self) -> RegulatorNotice:
+        if self.symbols_matched_at is None:
+            self.symbols_matched_at = self.first_seen_at
+        return self
 
 
 # --- read API -----------------------------------------------------------------------------

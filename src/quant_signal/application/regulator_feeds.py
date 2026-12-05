@@ -22,6 +22,7 @@ import asyncio
 import hashlib
 import html
 import logging
+import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -38,13 +39,14 @@ from quant_signal.application.news_feeds import (
     charge_attempt,
     plan_polls,
 )
-from quant_signal.application.news_matching import NameIndex, clean_text
+from quant_signal.application.news_matching import clean_company_name, clean_text
 from quant_signal.domain.media import FeedState
 from quant_signal.domain.regulator import (
-    MAX_SYMBOLS_PER_NOTICE,
     STATE_SOURCE_PREFIX,
     Kind,
     RegulatorNotice,
+    host_is_fsc,
+    url_is_fsc,
 )
 from quant_signal.infrastructure.providers.news import (
     RssFeedProvider,
@@ -133,8 +135,8 @@ def parse_regulator_feed(
 ) -> list[RegulatorNotice]:
     """An FSC RSS 2.0 document as notices of ``kind``.
 
-    Items without a title, an ``http(s)`` link or a readable date are dropped. Titles are
-    unescaped (some links and titles are escaped twice) and cleaned; the body is ignored.
+    Items without a title, a readable date or a link on an FSC host (``http(s)``) are dropped.
+    Titles are unescaped (some links and titles are escaped twice) and cleaned; the body is ignored.
     """
     root = safe_xml_root(xml_text)
     notices: list[RegulatorNotice] = []
@@ -143,7 +145,7 @@ def parse_regulator_feed(
         link = html.unescape((item.findtext("link") or "").strip())
         guid = html.unescape((item.findtext("guid") or "").strip())
         published = _published_on(item.findtext("pubDate") or "", fetched_at)
-        if not title or published is None or not link.startswith(("http://", "https://")):
+        if not title or published is None or not url_is_fsc(link):
             continue
         notices.append(
             RegulatorNotice(
@@ -158,12 +160,90 @@ def parse_regulator_feed(
     return notices
 
 
-def match_symbols(notice: RegulatorNotice, index: NameIndex) -> list[str]:
-    """Listed symbols a penalty's title names, by the media layer's own rules (stock code or a
-    full listed name; a two-character name needs context). Only penalties are matched."""
+# What may stand before the penalised party's name in a title: who acted and the verb.
+_LEAD_INS = (
+    "金融監督管理委員會",
+    "行政院金融監督管理委員會",
+    "金管會",
+    "本會",
+    "對於",
+    "對",
+    "核處",
+    "裁處",
+    "處分",
+    "核予",
+    "予以",
+    "糾正",
+    "函請",
+)
+_OPENERS = "「『【([（ "
+# The company's legal ending: the short name must be followed by one of these.
+_COMPANY_ENDINGS = ("股份有限公司", "公司")
+# Right after the ending, these mean the title goes on to name another party or a parent.
+_NEXT_PARTY = "之及與暨和、,，;；"
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).replace("臺", "台")
+
+
+class PenalisedParty:
+    """Finds the listed company a penalty title is *about*, and nothing more.
+
+    A link on a sanction is reputationally sensitive, so it is made only when the title starts
+    (after a lead-in such as 對 or 核處) with a listed short name that is immediately followed
+    by 股份有限公司 or 公司. A name that merely appears somewhere in the title (an audited
+    company, a fund's holdings), a subsidiary (永豐金證券股份有限公司 is not 永豐金), a
+    title naming several parties and a short name shared by two symbols all get no link.
+    """
+
+    def __init__(self, names: dict[str, str]) -> None:
+        by_name: dict[str, set[str]] = {}
+        for symbol, raw in names.items():
+            name = _fold(clean_company_name(raw))
+            if len(name) >= 2:
+                by_name.setdefault(name, set()).add(symbol)
+        self._by_name = by_name
+        self._longest = max(map(len, by_name), default=0)
+
+    def match(self, title: str) -> list[str]:
+        text = _fold(clean_text(title))
+        while True:
+            for lead in (*_LEAD_INS, *_OPENERS):
+                if text.startswith(lead):
+                    text = text[len(lead) :].lstrip()
+                    break
+            else:
+                break
+        for size in range(min(self._longest, len(text)), 1, -1):
+            symbols = self._by_name.get(text[:size])
+            if not symbols:
+                continue
+            rest = text[size:]
+            ending = next((e for e in _COMPANY_ENDINGS if rest.startswith(e)), None)
+            if ending is None or rest[len(ending) : len(ending) + 1] in tuple(_NEXT_PARTY):
+                continue
+            return sorted(symbols) if len(symbols) == 1 else []
+        return []
+
+
+def match_symbols(notice: RegulatorNotice, party: PenalisedParty) -> list[str]:
+    """The listed company a penalty names as the penalised party (empty when unsure). Only
+    penalties are matched."""
     if notice.kind not in MATCHED_KINDS:
         return []
-    return index.match(notice.title)[:MAX_SYMBOLS_PER_NOTICE]
+    return party.match(notice.title)
+
+
+async def rematch_symbols(repository_factory: Callable[[], Any], at: datetime) -> tuple[int, int]:
+    """Maintenance only (never run by the poll): decide every stored penalty's link again
+    against today's name list, overwriting what was there (a wrong link is removed) and
+    stamping ``symbols_matched_at`` with ``at`` on each row that changed. Returns
+    ``(examined, changed)``."""
+    async with repository_factory() as repo:
+        names = await repo.news_universe_names()
+        party = PenalisedParty(names)
+        return await repo.rematch_regulator_symbols(lambda n: match_symbols(n, party), at)
 
 
 @dataclass
@@ -195,7 +275,7 @@ class RegulatorIngestService:
         self.provider = provider
         self.settings = settings
         self._sleep = sleep
-        self._index: NameIndex | None = None
+        self._index: PenalisedParty | None = None
         self._index_at: datetime | None = None
         # Feeds requested by this process, so a state that could not be saved never turns
         # into a request every minute.
@@ -253,7 +333,10 @@ class RegulatorIngestService:
             # the request is charged (budget, attempt time) before it is made
             state = charge_attempt(by_url.get(spec.url), spec, now)
             self._attempted[spec.url] = now
-            await self._save_state(state)
+            if not await self._save_state(state):
+                # an uncharged request would escape the daily budget: do not send it
+                report.notes.append("charge not saved; request skipped")
+                continue
             report.polled += 1
             report.requests_today += 1
             result = await guarded_poll(
@@ -267,10 +350,13 @@ class RegulatorIngestService:
                         text, kind=kind, fetched_at=now
                     ),
                     max_bytes=MAX_RESPONSE_BYTES,
+                    allowed_host=host_is_fsc,
                 ),
                 spec,
                 state,
                 backoff,
+                log=logger,
+                label="regulator feed",
             )
             if result.status in ("ok", "not_modified"):
                 report.ok += 1
@@ -297,28 +383,37 @@ class RegulatorIngestService:
         if found:
             await self._store(found, now, report)
 
-    async def _save_state(self, state: FeedState) -> None:
+    async def _save_state(self, state: FeedState) -> bool:
         try:
             async with self._repo() as repo:
                 await repo.save_feed_state(state)
         except Exception:
             # the in-process attempt record still spaces the next request by the interval
             logger.exception("could not save the poll state of %s", state.url)
+            return False
+        return True
 
-    async def _name_index(self, now: datetime) -> NameIndex:
+    async def _name_index(self, now: datetime) -> PenalisedParty:
         if self._index is None or self._index_at is None or now - self._index_at > NAMES_TTL:
             async with self._repo() as repo:
                 names = await repo.news_universe_names()
-            self._index = await asyncio.to_thread(NameIndex, names)
+            self._index = await asyncio.to_thread(PenalisedParty, names)
             self._index_at = now
         return self._index
 
     async def _store(
         self, notices: list[RegulatorNotice], now: datetime, report: RegulatorRunReport
     ) -> None:
-        if any(n.kind in MATCHED_KINDS for n in notices):
-            index = await self._name_index(now)
-            notices = [n.model_copy(update={"symbols": match_symbols(n, index)}) for n in notices]
-        report.linked = sum(1 for n in notices if n.symbols)
         async with self._repo() as repo:
-            report.stored = await repo.upsert_regulator_notices(notices)
+            known = await repo.known_regulator_notices(notices)
+        # a link is decided once, when a notice is first stored, against the names of that day
+        fresh = [n for n in notices if (n.source, n.kind, n.external_id) not in known]
+        if any(n.kind in MATCHED_KINDS for n in fresh):
+            party = await self._name_index(now)
+            fresh = [
+                n.model_copy(update={"symbols": match_symbols(n, party), "symbols_matched_at": now})
+                for n in fresh
+            ]
+        report.linked = sum(1 for n in fresh if n.symbols)
+        async with self._repo() as repo:
+            report.stored = await repo.upsert_regulator_notices(fresh)

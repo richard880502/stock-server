@@ -59,7 +59,7 @@ async def test_upsert_is_idempotent_and_keeps_the_first_seen_stamp(sessions) -> 
         assert await repo.upsert_regulator_notices([notice("press", "ZZ1", seen=SEEN)]) == 1
 
 
-async def test_symbols_filter_fill_in_and_overlap(sessions) -> None:
+async def test_symbols_filter_and_a_stored_link_is_never_rewritten(sessions) -> None:
     code = f"ZZ{uuid4().hex[:5].upper()}"
     async with sessions() as session:
         repo = PostgresQuantRepository(session)
@@ -79,15 +79,65 @@ async def test_symbols_filter_fill_in_and_overlap(sessions) -> None:
         assert await hits(f"{code}.TW") == ["Penalty:ZZ3"]
         assert await hits(f"{code}.TW", f"{code}.TWO") == ["Penalty:ZZ3"]
         assert await hits(f"{code}.TWO") == []
-        # an empty symbol list is filled in later; a made link is never rewritten
+        # a later sighting changes nothing: no link is filled in, none rewritten
         await repo.upsert_regulator_notices(
             [
                 notice("penalty", "ZZ4", seen=SEEN, symbols=[f"{code}.TWO"]),
                 notice("penalty", "ZZ3", seen=SEEN, symbols=["ZZOTHER.TW"]),
             ]
         )
-        assert await hits(f"{code}.TWO") == ["Penalty:ZZ4"]
+        assert await hits(f"{code}.TWO") == []
         assert await hits("ZZOTHER.TW") == []
+        assert await hits(f"{code}.TW") == ["Penalty:ZZ3"]
+
+
+async def test_a_link_made_after_as_of_is_hidden_and_a_rematch_overwrites(sessions) -> None:
+    code = f"ZZ{uuid4().hex[:5].upper()}"
+    late = SEEN + timedelta(days=5)
+    async with sessions() as session:
+        repo = PostgresQuantRepository(session)
+        linked = notice("penalty", "ZZ10", seen=SEEN, symbols=[f"{code}.TW"])
+        await repo.upsert_regulator_notices([linked, notice("penalty", "ZZ11", seen=SEEN)])
+        titles = {"Penalty:ZZ10": "wrong", "Penalty:ZZ11": "right"}
+        # the maintenance re-match: overwrite, so ZZ10 loses its link and ZZ11 gains one
+        examined, changed = await repo.rematch_regulator_symbols(
+            lambda n: [f"{code}.TWO"] if titles[n.external_id] == "right" else [], late
+        )
+        assert (examined, changed) == (2, 2)
+        after = CUTOFF + timedelta(days=10)
+
+        async def hits(symbol: str, cutoff: datetime) -> list[str]:
+            rows, _ = await repo.list_regulator_notices(
+                as_of=cutoff.date(), cutoff=cutoff, symbols=[symbol], limit=10
+            )
+            return [r.external_id for r in rows]
+
+        assert await hits(f"{code}.TW", after) == []
+        assert await hits(f"{code}.TWO", after) == ["Penalty:ZZ11"]
+        # as of the day before the re-match the new link does not exist yet, but the row does
+        assert await hits(f"{code}.TWO", CUTOFF) == []
+        rows, total = await repo.list_regulator_notices(as_of=AS_OF, cutoff=CUTOFF, limit=10)
+        assert total == 2 and all(r.symbols == [] for r in rows)
+        assert await repo.rematch_regulator_symbols(lambda n: [], late) == (2, 1)
+
+
+async def test_ties_follow_code_point_order_whatever_the_collation(sessions) -> None:
+    async with sessions() as session:
+        repo = PostgresQuantRepository(session)
+        await repo.upsert_regulator_notices(
+            [notice("penalty", key, "t", seen=SEEN) for key in ("a", "B", "_", "b")]
+        )
+        rows, _ = await repo.list_regulator_notices(as_of=AS_OF, cutoff=CUTOFF, limit=10)
+        assert [r.external_id for r in rows] == [
+            "Penalty:b",
+            "Penalty:a",
+            "Penalty:_",
+            "Penalty:B",
+        ]
+        known = await repo.known_regulator_notices(
+            [notice("penalty", "a", seen=SEEN), notice("penalty", "zz", seen=SEEN)]
+        )
+        assert known == {("fsc", "penalty", "Penalty:a")}
 
 
 async def test_point_in_time_paging_and_counts(sessions) -> None:

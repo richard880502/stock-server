@@ -39,7 +39,9 @@ AI_HOSTS = ["cna.com.tw", "fsc.gov.tw", "www.fsc.gov.tw", "fsc"]
 SEEN = datetime(2026, 11, 27, 2, 0, tzinfo=UTC)
 
 
-async def add_regulator_layer(repo: MemoryQuantRepository, symbol: str = "2330.TW") -> None:
+async def add_regulator_layer(
+    repo: MemoryQuantRepository, symbol: str = "2330.TW", *, notices: bool = True
+) -> None:
     """Notices (one penalty naming ``symbol``, one press release) and two polled feeds."""
     await repo.upsert_regulator_notices(
         [
@@ -50,6 +52,8 @@ async def add_regulator_layer(repo: MemoryQuantRepository, symbol: str = "2330.T
                 for n in range(1, 30)
             ],
         ]
+        if notices
+        else []
     )
     for kind_source, url in zip(("fsc:penalty", "fsc:press"), FSC_FEEDS, strict=True):
         await repo.save_feed_state(
@@ -70,15 +74,16 @@ async def add_regulator_layer(repo: MemoryQuantRepository, symbol: str = "2330.T
 
 
 async def test_the_media_layer_answers_the_same_with_and_without_notices() -> None:
-    async def run(with_notices: bool) -> dict:
+    async def run(with_notices: bool, *, states_only: bool = False) -> dict:
         repo, llm = await seeded_repo(), FakeLLM()
-        if with_notices:
-            await add_regulator_layer(repo)
+        if with_notices or states_only:
+            await add_regulator_layer(repo, notices=not states_only)
         service = make_service(repo, Transport(), llm)
         report = await service.run_cycle(NOW)
         media = MediaService(repo, now=NOW + timedelta(hours=1))
         return {
-            "report": report.__dict__ | {"requests_today": 0},
+            # including requests_today: 9,999 regulator requests must not show up in it
+            "report": report.__dict__,
             "rows": sorted(r.model_dump_json() for r in repo._nm_feed().values()),
             "daily": sorted(r.model_dump_json() for r in repo._nm_daily().values()),
             "stock": (await media.stock("2330.TW", as_of=date(2026, 11, 29))).model_dump(),
@@ -92,7 +97,10 @@ async def test_the_media_layer_answers_the_same_with_and_without_notices() -> No
 
     plain, with_notices = await run(False), await run(True)
     assert plain["rows"], "the control run must have media rows to compare"
+    assert plain["report"]["requests_today"] < 100
     assert with_notices == plain
+    # the shared state table alone (feed states of the commission, no notices) changes nothing
+    assert await run(False, states_only=True) == plain
 
 
 async def test_notices_alone_give_no_media_attention_tone_or_coverage() -> None:
@@ -193,6 +201,7 @@ SRC = Path(quant_signal.__file__).parent
 ALLOWED = {
     "adapters/rest/main.py",
     "application/feed_poll.py",
+    "application/news_feeds.py",
     "application/news_media.py",
     "infrastructure/db/news_media_repository.py",
     "infrastructure/db/repository.py",

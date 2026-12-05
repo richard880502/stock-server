@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime
 from typing import Protocol
 
@@ -10,8 +11,22 @@ from quant_signal.domain.regulator import RegulatorNotice
 
 class RegulatorRepository(Protocol):
     async def upsert_regulator_notices(self, items: list[RegulatorNotice]) -> int:
-        """Insert items; a known ``(source, kind, external_id)`` keeps its first-seen stamp,
-        title and link and only gains symbols it had none of. Returns rows inserted."""
+        """Insert items; a known ``(source, kind, external_id)`` is left exactly as it is
+        (stamp, title, link, symbols). Returns rows inserted."""
+        ...
+
+    async def known_regulator_notices(
+        self, items: list[RegulatorNotice]
+    ) -> set[tuple[str, str, str]]:
+        """``(source, kind, external_id)`` of the items already stored."""
+        ...
+
+    async def rematch_regulator_symbols(
+        self, match: Callable[[RegulatorNotice], list[str]], at: datetime
+    ) -> tuple[int, int]:
+        """Maintenance: set each matched-kind row's symbols to ``match(row)``, overwriting (a
+        link can be removed), and stamp ``symbols_matched_at = at`` on rows that changed.
+        Returns ``(examined, changed)``."""
         ...
 
     async def list_regulator_notices(
@@ -28,7 +43,8 @@ class RegulatorRepository(Protocol):
     ) -> tuple[list[RegulatorNotice], int]:
         """Newest first (``published_on``, ``first_seen_at``, then identity, descending) with
         the total before paging. Point in time: only rows published on or before ``as_of``
-        and first held at or before ``cutoff``. ``symbols``: rows linked to any of them."""
+        and first held at or before ``cutoff``. A link made after ``cutoff`` is not shown and does
+        not match ``symbols``. ``symbols``: rows linked to any of them."""
         ...
 
     async def regulator_daily_counts(

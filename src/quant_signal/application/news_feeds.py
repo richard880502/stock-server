@@ -11,13 +11,17 @@ run commercially each publisher must agree: a feed is switched off by host in
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from quant_signal.domain.media import FeedState
+from quant_signal.domain.regulator import host_is_fsc
 from quant_signal.infrastructure.providers.news import RssFeedProvider
 from quant_signal.settings import Settings
+
+logger = logging.getLogger(__name__)
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 # Network work stays out of the open and the close, when the realtime quote collector
@@ -78,6 +82,10 @@ def resolve_feeds(settings: Settings) -> list[FeedSpec]:
             source=RssFeedProvider.source_for(url),
             host=(urlsplit(url).hostname or "").lower(),
         )
+        if host_is_fsc(spec.host):
+            # official notices have their own reader; they never enter the media items
+            logger.warning("ignoring feed %s: the commission's feeds are not media feeds", url)
+            continue
         if not feed_disabled(spec, disabled):
             specs.append(spec)
     return specs

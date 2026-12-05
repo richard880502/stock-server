@@ -36,6 +36,9 @@ async def guarded_poll(
     spec: FeedSpec,
     state: FeedState,
     backoff: timedelta,
+    *,
+    log: logging.Logger = logger,
+    label: str = "news feed",
 ) -> PollResult:
     """Run ``fetch(etag, last_modified)`` with the validators ``state`` holds.
 
@@ -48,8 +51,9 @@ async def guarded_poll(
         poll = await fetch(state.etag, state.last_modified)
     except FeedBlocked as error:
         result.status, result.http = "blocked", error.http
-        logger.warning(
-            "news feed %s refused us (%s): leaving it alone for %.0f h",
+        log.warning(
+            "%s %s refused us (%s): leaving it alone for %.0f h",
+            label,
             spec.url,
             error,
             backoff.total_seconds() / 3600,
@@ -58,7 +62,7 @@ async def guarded_poll(
     except Exception as error:
         result.status = "error"
         result.http = getattr(error, "http", None)
-        logger.warning("news feed %s failed: %s", spec.url, error)
+        log.warning("%s %s failed: %s", label, spec.url, error)
         return result
     result.http, result.items = poll.http, poll.items
     if poll.not_modified:

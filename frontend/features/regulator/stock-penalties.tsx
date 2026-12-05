@@ -18,7 +18,7 @@ export function StockPenaltiesView({ layer }: { layer: Layer<RegulatorNoticePage
   const note = coverageNote(view.data.coverage_from);
   return (
     <div id="regulator" className="stock-sec stock-main">
-      <Card title="主管機關裁罰" sub="金管會公布的裁罰案件中，標題載明這家公司的紀錄；連結為金管會原文。僅供參考，不是買賣訊號。" className="reg-card">
+      <Card title="標題提及本公司的主管機關裁罰" sub="依標題用公司名稱比對，不保證受處分的就是這家公司，請以金管會原文為準；僅供參考，不是買賣訊號。" className="reg-card">
         <NoticeList items={view.data.items} />
         {view.data.total > view.data.items.length && (
           <p className="today-meta">另有 {view.data.total - view.data.items.length} 則較早的紀錄，請至金管會網站查詢。</p>

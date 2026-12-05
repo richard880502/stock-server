@@ -3,7 +3,9 @@
 Kept out of ``news_feed_items`` on purpose: that table is what the media aggregates, the
 sentiment classifier and the AI evidence read, and these rows must reach none of them. One row
 per ``(source, kind, external_id)``; ``first_seen_at`` is the point-in-time stamp and is never
-rewritten. ``symbols`` holds the listed companies a penalty's title names (empty otherwise).
+rewritten. ``symbols`` holds the listed company a penalty's title names as the penalised party
+(empty otherwise); ``symbols_matched_at`` is when that link was made, and no as-of read shows a
+link made after its date.
 """
 
 from collections.abc import Sequence
@@ -13,7 +15,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0034_regulator_notices"
-down_revision: str | None = "0032_ai_advice"
+down_revision: str | None = "0033_factor_study_reports"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -35,6 +37,7 @@ def upgrade() -> None:
             server_default=sa.text("'{}'"),
             nullable=False,
         ),
+        sa.Column("symbols_matched_at", sa.DateTime(timezone=True), nullable=False),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("source", "kind", "external_id", name="uq_regulator_notice"),
     )

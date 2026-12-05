@@ -268,6 +268,7 @@ class RssFeedProvider:
         fetched_at: datetime | None = None,
         parse: Callable[[str], list[Any]] | None = None,
         max_bytes: int = MAX_RESPONSE_BYTES,
+        allowed_host: Callable[[str | None], bool] | None = None,
     ) -> FeedPoll:
         """One polite conditional GET: ``If-None-Match`` / ``If-Modified-Since`` when the
         feed handed out validators, so an unchanged feed costs one tiny 304.
@@ -275,7 +276,8 @@ class RssFeedProvider:
         Raises ``FeedBlocked`` on 403/429 or a bot-challenge page (the caller backs off for
         hours and never retries in a loop) and ``FeedHttpError`` on any other bad status.
         ``parse`` replaces the headline parser (the regulator feeds carry more than a
-        headline) and ``max_bytes`` the size cap of one answer.
+        headline), ``max_bytes`` the size cap of one answer and ``allowed_host`` a check of the
+        host that finally answered (after redirects): any other host and the body is never read.
         """
         conditional: dict[str, str] = {}
         if etag:
@@ -286,6 +288,8 @@ class RssFeedProvider:
             "GET", url, headers={**_FEED_HEADERS, **conditional}
         ) as response:
             status = response.status_code
+            if allowed_host is not None and not allowed_host(response.url.host):
+                raise FeedError(f"{urlsplit(url).hostname} redirected to another host")
             if status == 304:
                 return FeedPoll([], 304, etag, last_modified, not_modified=True)
             if status in (403, 429):

@@ -687,7 +687,7 @@ curl "http://127.0.0.1:18100/api/v1/regulator/notices/daily?start=2026-11-01&end
 ```
 
 - `GET /api/v1/regulator/notices`: `kind` (`press`, `announcement`, `penalty`, `interpretation`),
-  `symbol` (a company a penalty's title names; `2330` also finds `2330.TWO`), `start` / `end`
+  `symbol` (a company a penalty's title names as the penalised party, by name match; `2330` also finds `2330.TWO`), `start` / `end`
   (publication date), `as_of` (default today in Taipei), `limit` (1-200, default 20), `offset`.
   Newest first. Returns `{as_of, total, limit, offset, items: [{id, kind, kind_label, title, url,
   published_on, first_seen_at, symbols}], data_through, coverage_from, notice}`; `total` is before
@@ -699,6 +699,11 @@ curl "http://127.0.0.1:18100/api/v1/regulator/notices/daily?start=2026-11-01&end
 The dashboard shows a compact 「主管機關公告」 block on 今日總覽 (the newest notices with kind
 badges, the last 7 days' counts, links to the FSC's page) and, on a stock page, the penalties whose
 title names that company (point-in-time for a past date; nothing is drawn when there are none).
+A company link is made only when the title starts with the listed short name followed by
+股份有限公司 or 公司 (after a lead-in such as 對 or 核處); a subsidiary, an auditor that merely
+mentions the company, a title with several parties or an ambiguous name gets no link. It is decided
+once, when a notice is first stored, and shown only from that moment on; `rematch_symbols` is the
+explicit maintenance step that re-decides (and can remove) links.
 The route requires the same API key as the others when `API_AUTH_ENABLED=true`.
 
 ### Frontend login gate
