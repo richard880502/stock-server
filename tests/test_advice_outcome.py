@@ -273,6 +273,23 @@ def test_no_side_leaves_hit_fields_none() -> None:
         assert outcome.hit_date is None
 
 
+def test_missing_level_leaves_that_field_none() -> None:
+    window = days(START + timedelta(days=1), [101.0, 102.0])
+    outcome = measure(window, direction=1, take_profit=110.0)
+    assert outcome is not None
+    assert outcome.hit_stop is None
+    assert outcome.hit_target is False
+    assert outcome.first_hit is None
+    assert outcome.hit_date is None
+
+    outcome = measure(window, direction=1, stop_loss=95.0)
+    assert outcome is not None
+    assert outcome.hit_stop is False
+    assert outcome.hit_target is None
+    assert outcome.first_hit is None
+    assert outcome.hit_date is None
+
+
 def test_empty_window_returns_none() -> None:
     assert measure([]) is None
 
