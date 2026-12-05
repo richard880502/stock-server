@@ -19,6 +19,8 @@ import {
   presetRecord,
   selectionVerdict,
   studyRows,
+  THIN_SAMPLE_DATES,
+  thinSample,
   verdictTone,
 } from "./study-model";
 
@@ -302,6 +304,18 @@ describe("studyRows", () => {
       ],
     });
     expect(studyRows(source, 20, "t").map((row) => row.key)).toEqual(["c", "d", "a", "b"]);
+  });
+
+  it("puts a metric measured on too few sample dates after the others", () => {
+    const source = report({
+      metrics: [
+        metric({ key: "few", ic_t: 9, dates: THIN_SAMPLE_DATES - 1 }),
+        metric({ key: "weak", ic_t: 0.5, dates: THIN_SAMPLE_DATES }),
+        metric({ key: "strong", ic_t: 2, dates: 60 }),
+      ],
+    });
+    expect(studyRows(source, 20, "t").map((row) => row.key)).toEqual(["strong", "weak", "few"]);
+    expect(source.metrics.map(thinSample)).toEqual([true, false, false]);
   });
 
   it("sorts by ic_mean, spread_pct and ic_positive_share", () => {

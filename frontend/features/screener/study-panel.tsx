@@ -9,6 +9,7 @@ import {
   formatShare,
   formatStudyPct,
   icInconsistent,
+  thinSample,
   STUDY_HORIZONS,
   studyRows,
   type StudySort,
@@ -108,6 +109,7 @@ export function StudyPanel({
                         {labelFor(record.key, record.kind)}
                         {record.kind === "score" && <span className="sc-study-tag">分數</span>}
                         {icInconsistent(record) && <span className="sc-study-tag tone-warn">前後不一致</span>}
+                        {thinSample(record) && <span className="sc-study-tag tone-warn">樣本少</span>}
                       </th>
                       <td className="num">{record.dates}</td>
                       <td className={`num ${toneClass(record.ic_mean)}`.trim()}>{formatIc(record.ic_mean)}</td>

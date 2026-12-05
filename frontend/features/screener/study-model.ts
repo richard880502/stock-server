@@ -97,10 +97,19 @@ export function icInconsistent(record: StudyMetricRecord): boolean {
 
 export type StudySort = "t" | "ic" | "spread" | "positive";
 
+/** Fewer sample dates than this is too thin to rank a metric on (about five months). */
+export const THIN_SAMPLE_DATES = 20;
+
+/** A metric measured on so few sample dates that its figures are mostly noise. */
+export function thinSample(record: StudyMetricRecord): boolean {
+  return record.dates < THIN_SAMPLE_DATES;
+}
+
 /**
  * Rows of one horizon, sorted descending by: "t" -> |ic_t| (null last), "ic" -> ic_mean,
  * "spread" -> spread_pct, "positive" -> ic_positive_share. Ties keep the report order.
- * Does not mutate the report.
+ * Thin samples go after all the others under every sort: a handful of dates gives the
+ * largest figures by chance. Does not mutate the report.
  */
 export function studyRows(
   report: ScreenerStudyReport | null,
@@ -116,6 +125,7 @@ export function studyRows(
     return row.ic_positive_share;
   };
   return rows.sort((a, b) => {
+    if (thinSample(a) !== thinSample(b)) return thinSample(a) ? 1 : -1;
     const left = value(a);
     const right = value(b);
     if (left === null) return right === null ? 0 : 1;
