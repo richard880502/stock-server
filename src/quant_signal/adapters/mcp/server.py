@@ -9,6 +9,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from quant_signal.application.advice_recorder import AdviceRecorder
 from quant_signal.application.auth import ApiKeyService
 from quant_signal.application.data_sync import TAIPEI, TpexDataSyncService, TwseDataSyncService
 from quant_signal.application.derivatives_queries import MarketDerivativesService
@@ -559,8 +560,10 @@ async def generate_llm_analysis(
     if settings.llm_errors():
         raise ValueError(f"LLM is not configured: {', '.join(settings.llm_errors())}")
     async with session_factory() as session:
+        repository = PostgresQuantRepository(session)
+        sink: dict[str, Any] = {}
         report = await LLMAnalysisService(
-            PostgresQuantRepository(session),
+            repository,
             create_llm_client(settings),
             auto_sync=True,
         ).analyze(
@@ -570,7 +573,9 @@ async def generate_llm_analysis(
             benchmark=benchmark.strip().upper() if benchmark else None,
             strategy_version=strategy_version,
             backtest_job_id=UUID(backtest_job_id) if backtest_job_id else None,
+            evidence_sink=sink,
         )
+        await AdviceRecorder(repository).record_report(report, payload=sink, channel="mcp")
         return report.model_dump(mode="json")
 
 
@@ -587,8 +592,10 @@ async def generate_debate_analysis(
     if settings.llm_errors():
         raise ValueError(f"LLM is not configured: {', '.join(settings.llm_errors())}")
     async with session_factory() as session:
+        repository = PostgresQuantRepository(session)
+        sink: dict[str, Any] = {}
         report = await DebateAnalysisService(
-            PostgresQuantRepository(session),
+            repository,
             create_llm_client(settings),
             judge_client=create_judge_llm_client(settings),
             auto_sync=True,
@@ -599,7 +606,9 @@ async def generate_debate_analysis(
             benchmark=benchmark.strip().upper() if benchmark else None,
             strategy_version=strategy_version,
             backtest_job_id=UUID(backtest_job_id) if backtest_job_id else None,
+            evidence_sink=sink,
         )
+        await AdviceRecorder(repository).record_debate(report, payload=sink, channel="mcp")
         return report.model_dump(mode="json")
 
 

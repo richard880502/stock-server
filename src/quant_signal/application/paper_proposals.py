@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 from annotated_types import MaxLen
 from pydantic import BaseModel, Field, StringConstraints
 
+from quant_signal.application.advice_recorder import AdviceRecorder
 from quant_signal.application.llm_analysis import (
     NEWS_GUARD,
     OFFICIAL_GUARD,
@@ -193,6 +194,7 @@ class PaperProposalService:
         max_risk_pct: float = 0.02,
         auto_sync: bool = False,
         context_service: AnalysisContextService | None = None,
+        recorder: AdviceRecorder | None = None,
     ) -> None:
         self.paper = paper
         self.repo = repo  # also a PaperProposalRepository (duck-typed on both twins)
@@ -202,6 +204,8 @@ class PaperProposalService:
             repo,  # type: ignore[arg-type]
             auto_sync=auto_sync,
         )
+        # Every proposal is also kept as AI advice for the scorecard (failures are swallowed).
+        self.recorder = recorder or AdviceRecorder(repo)  # type: ignore[arg-type]
 
     # --- create --------------------------------------------------------------------
 
@@ -236,6 +240,8 @@ class PaperProposalService:
         payload["evidence"] = sorted(valid_refs)
         payload["as_of"] = as_of.isoformat()
         payload["data_sufficient"] = data_sufficient
+        # The market context only: account and trading-rule blocks are added after this copy.
+        advice_evidence = dict(payload)
         payload["account"] = self._account_block(valuation, symbol, state)
         payload["trading_rules"] = self._rules_block(account, rules, session_date)
         # The reads above opened a transaction on the request's session. End it before the
@@ -325,6 +331,25 @@ class PaperProposalService:
             payload=served,
         )
         await self.repo.add_paper_proposal(record)  # type: ignore[attr-defined]
+        await self.recorder.record_proposal(
+            proposal_id=record.id,
+            symbol=symbol,
+            name=record.name,
+            as_of=as_of,
+            model=self.client.model_name,
+            prompt_version=TRADE_PROPOSAL_PROMPT_VERSION,
+            action=draft.action,
+            headline=draft.headline,
+            rationale=draft.rationale,
+            entry_price=_f(result.entry_price) if result.has_order else None,
+            stop_loss=_f(result.stop_loss),
+            take_profit=_f(result.take_profit),
+            horizon_days=draft.horizon_days,
+            confidence=draft.confidence,
+            data_sufficient=data_sufficient,
+            payload=advice_evidence,
+            user_id=user_id,
+        )
         return self._model(record, account.epoch, now)
 
     async def _ask(self, payload: dict) -> tuple[TradeProposalDraft, dict]:

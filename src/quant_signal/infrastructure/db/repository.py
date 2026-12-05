@@ -48,6 +48,7 @@ from quant_signal.domain.ranking import (
     SHARE_COLUMNS,
     finalize_ranking_value,
 )
+from quant_signal.infrastructure.db.advice_repository import AdviceRepositoryMixin
 from quant_signal.infrastructure.db.derivatives_repository import DerivativesRepositoryMixin
 from quant_signal.infrastructure.db.etf_repository import EtfRepositoryMixin
 from quant_signal.infrastructure.db.factor_repository import FactorDataRepositoryMixin
@@ -114,6 +115,7 @@ class PostgresQuantRepository(
     InternationalRepositoryMixin,
     NewsMediaRepositoryMixin,
     SocialRepositoryMixin,
+    AdviceRepositoryMixin,
 ):
     def __init__(self, session: AsyncSession) -> None:
         self.session = session

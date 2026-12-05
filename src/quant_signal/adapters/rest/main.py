@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+from quant_signal.adapters.rest.advice_review import install_advice_review
 from quant_signal.adapters.rest.derivatives import install_derivatives
 from quant_signal.adapters.rest.fundamentals import install_fundamentals
 from quant_signal.adapters.rest.international import install_international
@@ -26,9 +27,15 @@ from quant_signal.adapters.rest.media import install_media
 from quant_signal.adapters.rest.paper import install_paper
 from quant_signal.adapters.rest.paper_proposals import install_paper_proposals
 from quant_signal.adapters.rest.quotes import install_quotes
-from quant_signal.adapters.rest.security import Principal, enforce_quota, require_principal
+from quant_signal.adapters.rest.security import (
+    Principal,
+    advice_user_id,
+    enforce_quota,
+    require_principal,
+)
 from quant_signal.adapters.rest.short_data import install_short_data
 from quant_signal.adapters.rest.social import install_social
+from quant_signal.application.advice_recorder import AdviceRecorder
 from quant_signal.application.data_sync import (
     DataSyncPending,
     TpexDataSyncService,
@@ -248,6 +255,7 @@ def create_app() -> FastAPI:
     install_social(application, get_repository)
     install_paper(application, settings, get_repository)
     install_paper_proposals(application, settings, get_repository)
+    install_advice_review(application, get_repository)
 
     @application.exception_handler(DataSyncPending)
     async def data_sync_pending(_: Request, exc: DataSyncPending) -> JSONResponse:
@@ -845,6 +853,7 @@ def create_app() -> FastAPI:
     async def create_llm_analysis(
         request: LLMAnalysisRequest,
         repository: Annotated[QuantRepository, Depends(get_repository)],
+        principal: Annotated[Principal, Depends(require_principal)],
     ) -> LLMAnalysisReport:
         settings = get_settings()
         if settings.llm_errors():
@@ -858,14 +867,20 @@ def create_app() -> FastAPI:
                 create_llm_client(settings),
                 auto_sync=True,
             )
-            return await service.analyze(
+            sink: dict = {}
+            report = await service.analyze(
                 symbol=normalize_symbol(request.symbol),
                 as_of=request.as_of,
                 market=normalize_symbol(request.market),
                 benchmark=normalize_symbol(request.benchmark) if request.benchmark else None,
                 strategy_version=request.strategy_version,
                 backtest_job_id=request.backtest_job_id,
+                evidence_sink=sink,
             )
+            await AdviceRecorder(repository).record_report(
+                report, payload=sink, user_id=advice_user_id(principal)
+            )
+            return report
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ValueError, httpx.HTTPError) as exc:
@@ -879,6 +894,7 @@ def create_app() -> FastAPI:
     async def create_debate_analysis(
         request: LLMAnalysisRequest,
         repository: Annotated[QuantRepository, Depends(get_repository)],
+        principal: Annotated[Principal, Depends(require_principal)],
     ) -> DebateAnalysisReport:
         settings = get_settings()
         if settings.llm_errors():
@@ -893,14 +909,20 @@ def create_app() -> FastAPI:
                 judge_client=create_judge_llm_client(settings),
                 auto_sync=True,
             )
-            return await service.analyze(
+            sink: dict = {}
+            report = await service.analyze(
                 symbol=normalize_symbol(request.symbol),
                 as_of=request.as_of,
                 market=normalize_symbol(request.market),
                 benchmark=normalize_symbol(request.benchmark) if request.benchmark else None,
                 strategy_version=request.strategy_version,
                 backtest_job_id=request.backtest_job_id,
+                evidence_sink=sink,
             )
+            await AdviceRecorder(repository).record_debate(
+                report, payload=sink, user_id=advice_user_id(principal)
+            )
+            return report
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ValueError, httpx.HTTPError) as exc:
@@ -946,6 +968,7 @@ def create_app() -> FastAPI:
     async def stream_llm_guidance(
         request: LLMAnalysisRequest,
         repository: Annotated[QuantRepository, Depends(get_repository)],
+        principal: Annotated[Principal, Depends(require_principal)],
     ) -> StreamingResponse:
         settings = get_settings()
         if settings.llm_errors():
@@ -962,16 +985,29 @@ def create_app() -> FastAPI:
                 client = create_llm_client(settings)
                 service = LLMAnalysisService(repository, client, auto_sync=True)
                 yield encode_event("meta", {"model": client.model_name})
+                symbol = normalize_symbol(request.symbol)
+                sink: dict = {}
+                parts: list[str] = []
                 async for token in service.stream_guidance(
-                    symbol=normalize_symbol(request.symbol),
+                    symbol=symbol,
                     as_of=request.as_of,
                     market=normalize_symbol(request.market),
                     benchmark=normalize_symbol(request.benchmark) if request.benchmark else None,
                     strategy_version=request.strategy_version,
                     backtest_job_id=request.backtest_job_id,
+                    evidence_sink=sink,
                 ):
+                    parts.append(token)
                     yield encode_event("delta", {"text": token})
-                yield encode_event("done", {})
+                advice_id = await AdviceRecorder(repository).record_guide_text(
+                    symbol=symbol,
+                    as_of=request.as_of,
+                    model=client.model_name,
+                    text="".join(parts),
+                    payload=sink,
+                    user_id=advice_user_id(principal),
+                )
+                yield encode_event("done", {"advice_id": str(advice_id)} if advice_id else {})
             except DataSyncPending as exc:
                 yield encode_event("error", {"message": str(exc), "status": 503})
             except LookupError as exc:

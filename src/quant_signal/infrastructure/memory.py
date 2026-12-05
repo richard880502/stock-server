@@ -41,6 +41,7 @@ from quant_signal.domain.ranking import finalize_ranking_value, ranking_raw_valu
 from quant_signal.infrastructure.column_limits import enforce_column_limits
 from quant_signal.infrastructure.db.models import FetchCoverageRow
 from quant_signal.infrastructure.db.prices import LatestQuote, MinuteBar
+from quant_signal.infrastructure.memory_advice import MemoryAdviceMixin
 from quant_signal.infrastructure.memory_derivatives import MemoryDerivativesMixin
 from quant_signal.infrastructure.memory_etf import MemoryEtfMixin
 from quant_signal.infrastructure.memory_factors import MemoryFactorDataMixin
@@ -74,6 +75,7 @@ class MemoryQuantRepository(
     MemoryInternationalMixin,
     MemoryNewsMediaMixin,
     MemorySocialMixin,
+    MemoryAdviceMixin,
 ):
     """Test and demo repository with the same contract as PostgreSQL."""
 
