@@ -85,7 +85,7 @@ export function ScoreSummary({ summary }: { summary: ReviewSummary }) {
           )}
         </div>
       )}
-      <p className="note">
+      <p className="note air-counts">
         {`已評分 ${summary.scored} 筆，等待中 ${summary.pending} 筆，未列入 ${summary.excluded} 筆（回溯日期、資料不足或遇到除權）。`}
       </p>
     </Card>

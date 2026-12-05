@@ -143,6 +143,7 @@ describe("RecordDetail", () => {
   it("shows the facts, the text, the price level and the evidence", () => {
     const out = html(<RecordDetail record={detail()} loading={false} error={null} onClose={() => {}} />);
     expect(out).toContain("2330 台積電・AI 判讀");
+    expect(out).toContain('class="air-fact"');
     expect(out).toContain("資料日");
     expect(out).toContain("2026-11-03");
     expect(out).toContain("2026-11-03 09:12");
@@ -159,6 +160,23 @@ describe("RecordDetail", () => {
     expect(out).toContain("當時給模型看的資料");
     expect(out).toContain("<details");
     expect(out).toContain("關閉");
+  });
+
+  it("hides the headline when the text already starts with it", () => {
+    const repeated = html(<RecordDetail record={detail()} loading={false} error={null} onClose={() => {}} />);
+    expect(repeated).toContain("法人買超延續，趨勢結構仍強");
+    expect(repeated).not.toContain("air-headline");
+
+    const other = html(
+      <RecordDetail
+        record={detail({ headline: "外資連買，法人動向轉多", text: "法人買超延續，趨勢結構仍強。" })}
+        loading={false}
+        error={null}
+        onClose={() => {}}
+      />,
+    );
+    expect(other).toContain("air-headline");
+    expect(other).toContain("外資連買，法人動向轉多");
   });
 
   it("notes when there is no outcome yet", () => {

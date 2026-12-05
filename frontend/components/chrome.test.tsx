@@ -32,6 +32,6 @@ describe("navigation lists", () => {
   it("follows the research journey and keeps 預測 out of the primary nav", () => {
     expect(VIEWS.map((v) => v.href)).toEqual(["/", "/market", "/screener", "/watchlist", "/backtest", "/paper"]);
     expect(VIEWS.map((v) => v.label)).not.toContain("預測");
-    expect(SECONDARY_VIEWS.map((v) => v.href)).toEqual(["/forecast"]);
+    expect(SECONDARY_VIEWS.map((v) => v.href)).toEqual(["/forecast", "/ai-review"]);
   });
 });

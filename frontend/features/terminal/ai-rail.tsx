@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
+import Link from "next/link";
 import { SparkIcon } from "@/components/icons";
 import { StanceChip } from "@/components/status-chip";
 import { SyncPendingNotice } from "@/components/sync-pending-notice";
@@ -239,6 +240,7 @@ export function AiRail({
             )}
           </>
         )}
+        <p className="ai-note"><Link href="/ai-review">看 AI 過去建議的成績單</Link></p>
         <p className="ai-note ai-disclaimer">{AI_DISCLAIMER}</p>
       </section>
 

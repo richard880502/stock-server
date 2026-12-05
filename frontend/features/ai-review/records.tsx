@@ -152,50 +152,64 @@ export function RecordDetail(props: {
       {record && (
         <>
           <dl className="air-facts">
-            <dt>資料日</dt>
-            <dd>{record.as_of}</dd>
-            <dt>產生時間</dt>
-            <dd>{record.created_at.slice(0, 16).replace("T", " ")}</dd>
-            <dt>模型</dt>
-            <dd>{record.judge_model ? `${record.model}／評審 ${record.judge_model}` : record.model}</dd>
-            <dt>提示詞版本</dt>
-            <dd>{record.prompt_version}</dd>
-            <dt>AI 立場</dt>
-            <dd>{stanceLabel(record.stance)}</dd>
-            <dt>量化訊號</dt>
-            <dd>{signalLabel(record.signal_action)}</dd>
+            <div className="air-fact">
+              <dt>資料日</dt>
+              <dd>{record.as_of}</dd>
+            </div>
+            <div className="air-fact">
+              <dt>產生時間</dt>
+              <dd>{record.created_at.slice(0, 16).replace("T", " ")}</dd>
+            </div>
+            <div className="air-fact">
+              <dt>模型</dt>
+              <dd>{record.judge_model ? `${record.model}／評審 ${record.judge_model}` : record.model}</dd>
+            </div>
+            <div className="air-fact">
+              <dt>提示詞版本</dt>
+              <dd>{record.prompt_version}</dd>
+            </div>
+            <div className="air-fact">
+              <dt>AI 立場</dt>
+              <dd>{stanceLabel(record.stance)}</dd>
+            </div>
+            <div className="air-fact">
+              <dt>量化訊號</dt>
+              <dd>{signalLabel(record.signal_action)}</dd>
+            </div>
             {record.entry_price !== null && (
-              <>
+              <div className="air-fact">
                 <dt>進場價</dt>
                 <dd>{formatPrice(record.entry_price)}</dd>
-              </>
+              </div>
             )}
             {record.stop_loss !== null && (
-              <>
+              <div className="air-fact">
                 <dt>停損</dt>
                 <dd>{formatPrice(record.stop_loss)}</dd>
-              </>
+              </div>
             )}
             {record.take_profit !== null && (
-              <>
+              <div className="air-fact">
                 <dt>目標價</dt>
                 <dd>{formatPrice(record.take_profit)}</dd>
-              </>
+              </div>
             )}
             {record.horizon_days !== null && (
-              <>
+              <div className="air-fact">
                 <dt>預期持有</dt>
                 <dd>{record.horizon_days} 日</dd>
-              </>
+              </div>
             )}
             {record.confidence && (
-              <>
+              <div className="air-fact">
                 <dt>信心</dt>
                 <dd>{record.confidence}</dd>
-              </>
+              </div>
             )}
           </dl>
-          {record.headline && <p className="air-headline">{record.headline}</p>}
+          {record.headline && !record.text.startsWith(record.headline) && (
+            <p className="air-headline">{record.headline}</p>
+          )}
           <p className="air-text">{record.text}</p>
           {record.outcomes.length === 0 ? (
             <p className="note">還沒有成效資料，下一個交易日收盤後開始計算。</p>

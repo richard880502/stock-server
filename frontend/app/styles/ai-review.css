@@ -32,7 +32,7 @@
 
 .air-groups {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 34rem), 1fr));
   gap: var(--space-4);
   align-items: start;
 }
@@ -40,6 +40,14 @@
 .air-method {
   margin: 0;
   line-height: 1.7;
+}
+
+.air-counts {
+  margin: var(--space-3) 0 0;
+}
+
+.air-privacy {
+  margin: 0 0 var(--space-3);
 }
 
 .air-records-wrap {
@@ -106,13 +114,26 @@
   margin: 0 0 var(--space-3);
   white-space: pre-wrap;
   line-height: 1.7;
+  color: var(--text-2);
+  font-size: var(--text-sm);
 }
 
 .air-facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
-  gap: var(--space-2) var(--space-3);
+  gap: var(--space-3);
   margin: 0 0 var(--space-3);
+}
+
+.air-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.air-fact dd {
+  overflow-wrap: anywhere;
 }
 
 .air-facts dt {
