@@ -1,0 +1,316 @@
+import { describe, expect, it } from "vitest";
+import type { ScreenerStudyReport, StudyMetricRecord, StudySelectionRecord } from "@/lib/api/types";
+import {
+  STUDY_HORIZONS,
+  VERDICT_TEXT,
+  bucketBars,
+  formatIc,
+  formatShare,
+  formatStudyPct,
+  icInconsistent,
+  presetRecord,
+  selectionVerdict,
+  studyRows,
+  verdictTone,
+} from "./study-model";
+
+const params = {
+  step: 1,
+  lag: 1,
+  horizons: [5, 20, 60],
+  buckets: 5,
+  min_turnover: 2000,
+  top_n: 20,
+  cost_pct: 0.3,
+  early_share: 0.5,
+  first_day: "2024-01-02",
+  last_day: "2024-06-28",
+  split_day: "2024-04-01",
+  sample_dates: 120,
+};
+
+const record = (overrides: Partial<StudySelectionRecord> = {}): StudySelectionRecord => ({
+  key: "momentum",
+  horizon: 20,
+  dates: 120,
+  avg_count: 10,
+  first_day: "2024-01-02",
+  last_day: "2024-06-28",
+  excess_pct: 1,
+  median_excess_pct: 0.8,
+  win_share: 0.6,
+  hit_share: 0.5,
+  excess_early_pct: 0.5,
+  excess_late_pct: 0.5,
+  worst_excess_pct: -3,
+  raw_return_pct: 4,
+  independent_dates: 10,
+  independent_net_excess_pct: 0.4,
+  independent_win_share: 0.55,
+  ...overrides,
+});
+
+const metric = (overrides: Partial<StudyMetricRecord> = {}): StudyMetricRecord => ({
+  kind: "metric",
+  key: "momentum_20",
+  horizon: 20,
+  dates: 120,
+  names: 800,
+  first_day: "2024-01-02",
+  last_day: "2024-06-28",
+  ic_mean: 0.02,
+  ic_ir: 0.3,
+  ic_t: 2.5,
+  ic_positive_share: 0.55,
+  ic_early: 0.03,
+  ic_late: 0.01,
+  bucket_excess_pct: [0, 0.1, 0.2, 0.3, 0.4],
+  spread_pct: 0.4,
+  top_excess_early_pct: 0.5,
+  top_excess_late_pct: 0.3,
+  ...overrides,
+});
+
+const report = (overrides: Partial<ScreenerStudyReport> = {}): ScreenerStudyReport => ({
+  id: "study-2024-06-28",
+  version: "1",
+  as_of: "2024-06-28",
+  computed_at: "2024-06-29T02:00:00",
+  params,
+  universe_names: 800,
+  universe_return_pct: { "5": 1.1, "20": 3.4, "60": 8.2 },
+  metrics: [],
+  presets: [],
+  ...overrides,
+});
+
+describe("STUDY_HORIZONS", () => {
+  it("lists the three horizons the study reports", () => {
+    expect(STUDY_HORIZONS).toEqual([5, 20, 60]);
+  });
+});
+
+describe("presetRecord", () => {
+  const source = report({
+    presets: [record({ key: "momentum", horizon: 5 }), record({ key: "momentum", horizon: 20 })],
+  });
+
+  it("is null without a report or without a selected preset", () => {
+    expect(presetRecord(null, "momentum", 20)).toBeNull();
+    expect(presetRecord(source, null, 20)).toBeNull();
+  });
+
+  it("is null when the preset or the horizon has no record", () => {
+    expect(presetRecord(source, "value", 20)).toBeNull();
+    expect(presetRecord(source, "momentum", 60)).toBeNull();
+  });
+
+  it("returns the record of the selected preset at that horizon", () => {
+    expect(presetRecord(source, "momentum", 20)?.horizon).toBe(20);
+    expect(presetRecord(source, "momentum", 5)?.horizon).toBe(5);
+    expect(presetRecord(source, "momentum", 20)?.excess_pct).toBe(1);
+  });
+});
+
+describe("formatStudyPct", () => {
+  it("shows a dash for missing values", () => {
+    expect(formatStudyPct(null)).toBe("—");
+    expect(formatStudyPct(undefined)).toBe("—");
+    expect(formatStudyPct(Number.NaN)).toBe("—");
+  });
+
+  it("always signs a real percentage and leaves zero unsigned", () => {
+    expect(formatStudyPct(1.23)).toBe("+1.23%");
+    expect(formatStudyPct(-0.5)).toBe("-0.50%");
+    expect(formatStudyPct(0)).toBe("0.00%");
+  });
+
+  it("honours the digit count", () => {
+    expect(formatStudyPct(12.3456, 1)).toBe("+12.3%");
+    expect(formatStudyPct(-1.235, 3)).toBe("-1.235%");
+  });
+});
+
+describe("formatShare", () => {
+  it("shows a dash for missing values", () => {
+    expect(formatShare(null)).toBe("—");
+    expect(formatShare(undefined)).toBe("—");
+    expect(formatShare(Number.NaN)).toBe("—");
+  });
+
+  it("rounds a share to whole percent", () => {
+    expect(formatShare(0.664)).toBe("66%");
+    expect(formatShare(0.5)).toBe("50%");
+    expect(formatShare(0)).toBe("0%");
+    expect(formatShare(1)).toBe("100%");
+  });
+});
+
+describe("formatIc", () => {
+  it("shows a dash for missing values", () => {
+    expect(formatIc(null)).toBe("—");
+    expect(formatIc(undefined)).toBe("—");
+    expect(formatIc(Number.NaN)).toBe("—");
+  });
+
+  it("is always signed with three decimals", () => {
+    expect(formatIc(0.0531)).toBe("+0.053");
+    expect(formatIc(-0.0531)).toBe("-0.053");
+    expect(formatIc(0)).toBe("+0.000");
+  });
+});
+
+describe("selectionVerdict", () => {
+  it("is good when the excess is positive, the win share is high and both halves agree", () => {
+    const row = record({ excess_pct: 1.2, win_share: 0.55, excess_early_pct: 0.4, excess_late_pct: 0.8 });
+    expect(selectionVerdict(row)).toBe("good");
+  });
+
+  it("is not good when a half is missing or non-positive", () => {
+    expect(selectionVerdict(record({ excess_early_pct: null }))).toBe("weak");
+    expect(selectionVerdict(record({ excess_late_pct: 0 }))).toBe("weak");
+  });
+
+  it("is bad when the excess is negative and the win share is low", () => {
+    expect(selectionVerdict(record({ excess_pct: -1, win_share: 0.44 }))).toBe("bad");
+  });
+
+  it("checks bad before mixed", () => {
+    const row = record({
+      excess_pct: -1,
+      win_share: 0.4,
+      excess_early_pct: 0.5,
+      excess_late_pct: -0.5,
+    });
+    expect(selectionVerdict(row)).toBe("bad");
+  });
+
+  it("is mixed when the two halves disagree", () => {
+    const row = record({ excess_pct: 0.5, win_share: 0.5, excess_early_pct: 0.3, excess_late_pct: -0.2 });
+    expect(selectionVerdict(row)).toBe("mixed");
+  });
+
+  it("is weak otherwise", () => {
+    expect(selectionVerdict(record({ excess_pct: 0 }))).toBe("weak");
+    expect(selectionVerdict(record({ excess_pct: 1, win_share: 0.5 }))).toBe("weak");
+    expect(selectionVerdict(record({ excess_pct: -1, win_share: 0.6 }))).toBe("weak");
+  });
+});
+
+describe("VERDICT_TEXT", () => {
+  it("has Traditional Chinese copy for every verdict", () => {
+    expect(Object.keys(VERDICT_TEXT)).toEqual(["good", "mixed", "weak", "bad"]);
+    expect(VERDICT_TEXT.good).toBe("過去表現穩定優於平均");
+    expect(VERDICT_TEXT.mixed).toBe("前後期表現不一致");
+    expect(VERDICT_TEXT.weak).toBe("優勢不明顯");
+    expect(VERDICT_TEXT.bad).toBe("過去表現落後平均");
+  });
+});
+
+describe("verdictTone", () => {
+  it("maps each verdict to a tone class suffix", () => {
+    expect(verdictTone("good")).toBe("up");
+    expect(verdictTone("bad")).toBe("down");
+    expect(verdictTone("mixed")).toBe("warn");
+    expect(verdictTone("weak")).toBe("flat");
+  });
+});
+
+describe("icInconsistent", () => {
+  it("is true when early and late IC have opposite signs", () => {
+    expect(icInconsistent(metric({ ic_early: 0.04, ic_late: -0.01 }))).toBe(true);
+    expect(icInconsistent(metric({ ic_early: -0.04, ic_late: 0.01 }))).toBe(true);
+  });
+
+  it("is false when they agree, when either is missing, or when either is zero", () => {
+    expect(icInconsistent(metric({ ic_early: 0.04, ic_late: 0.01 }))).toBe(false);
+    expect(icInconsistent(metric({ ic_early: null, ic_late: -0.01 }))).toBe(false);
+    expect(icInconsistent(metric({ ic_early: 0.04, ic_late: null }))).toBe(false);
+    expect(icInconsistent(metric({ ic_early: 0, ic_late: -0.01 }))).toBe(false);
+    expect(icInconsistent(metric({ ic_early: 0.04, ic_late: 0 }))).toBe(false);
+  });
+});
+
+describe("studyRows", () => {
+  it("is empty when the report is missing", () => {
+    expect(studyRows(null, 20, "t")).toEqual([]);
+  });
+
+  it("keeps only the requested horizon", () => {
+    const source = report({
+      metrics: [metric({ horizon: 5 }), metric({ horizon: 20 }), metric({ horizon: 60 })],
+    });
+    const rows = studyRows(source, 20, "ic");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].horizon).toBe(20);
+  });
+
+  it("sorts by |ic_t| descending and puts null last", () => {
+    const source = report({
+      metrics: [
+        metric({ key: "a", ic_t: 1 }),
+        metric({ key: "b", ic_t: null }),
+        metric({ key: "c", ic_t: -3 }),
+        metric({ key: "d", ic_t: 2 }),
+      ],
+    });
+    expect(studyRows(source, 20, "t").map((row) => row.key)).toEqual(["c", "d", "a", "b"]);
+  });
+
+  it("sorts by ic_mean, spread_pct and ic_positive_share", () => {
+    const source = report({
+      metrics: [
+        metric({ key: "low", ic_mean: 0.01, spread_pct: 5, ic_positive_share: 0.9 }),
+        metric({ key: "high", ic_mean: 0.05, spread_pct: 1, ic_positive_share: 0.2 }),
+        metric({ key: "mid", ic_mean: 0.03, spread_pct: 9, ic_positive_share: 0.5 }),
+      ],
+    });
+    expect(studyRows(source, 20, "ic").map((row) => row.key)).toEqual(["high", "mid", "low"]);
+    expect(studyRows(source, 20, "spread").map((row) => row.key)).toEqual(["mid", "low", "high"]);
+    expect(studyRows(source, 20, "positive").map((row) => row.key)).toEqual(["low", "mid", "high"]);
+  });
+
+  it("keeps the report order on ties", () => {
+    const source = report({
+      metrics: [
+        metric({ key: "first", ic_t: 2 }),
+        metric({ key: "second", ic_t: 2 }),
+        metric({ key: "third", ic_t: 1 }),
+      ],
+    });
+    expect(studyRows(source, 20, "t").map((row) => row.key)).toEqual(["first", "second", "third"]);
+  });
+
+  it("does not mutate the report", () => {
+    const source = report({
+      metrics: [metric({ key: "a", ic_t: 1 }), metric({ key: "b", ic_t: 9 })],
+    });
+    const before = source.metrics.map((row) => row.key);
+    studyRows(source, 20, "t");
+    expect(source.metrics.map((row) => row.key)).toEqual(before);
+  });
+});
+
+describe("bucketBars", () => {
+  it("returns flat bars when every value is zero", () => {
+    expect(bucketBars([0, 0, 0, 0, 0])).toEqual([
+      { height: 0, positive: true },
+      { height: 0, positive: true },
+      { height: 0, positive: true },
+      { height: 0, positive: true },
+      { height: 0, positive: true },
+    ]);
+  });
+
+  it("scales each bar by the largest absolute value", () => {
+    expect(bucketBars([-2, 0, 1])).toEqual([
+      { height: 1, positive: false },
+      { height: 0, positive: true },
+      { height: 0.5, positive: true },
+    ]);
+  });
+
+  it("has no bars for an empty list", () => {
+    expect(bucketBars([])).toEqual([]);
+  });
+});

@@ -698,3 +698,76 @@ export type ScreenerResponse = {
   unavailable_metrics?: string[];
   entries: ScreenerEntry[];
 };
+
+/* ---- Screener factor study (因子成效): GET /api/v1/market/screener/study ---- */
+
+export type StudyParams = {
+  step: number;
+  lag: number;
+  horizons: number[];
+  buckets: number;
+  min_turnover: number;
+  top_n: number;
+  cost_pct: number;
+  early_share: number;
+  first_day: string;
+  last_day: string;
+  split_day: string;
+  sample_dates: number;
+};
+
+/** One metric or score at one horizon. Percent fields are in percent units; shares are 0..1. */
+export type StudyMetricRecord = {
+  kind: "metric" | "score";
+  key: string;
+  horizon: number;
+  dates: number;
+  names: number;
+  first_day: string;
+  last_day: string;
+  ic_mean: number;
+  ic_ir: number | null;
+  ic_t: number | null;
+  ic_positive_share: number;
+  ic_early: number | null;
+  ic_late: number | null;
+  bucket_excess_pct: number[];
+  spread_pct: number;
+  top_excess_early_pct: number | null;
+  top_excess_late_pct: number | null;
+};
+
+/** One preset's top-N list at one horizon. */
+export type StudySelectionRecord = {
+  key: string;
+  horizon: number;
+  dates: number;
+  avg_count: number;
+  first_day: string;
+  last_day: string;
+  excess_pct: number;
+  median_excess_pct: number;
+  win_share: number;
+  hit_share: number;
+  excess_early_pct: number | null;
+  excess_late_pct: number | null;
+  worst_excess_pct: number;
+  raw_return_pct: number;
+  independent_dates: number;
+  independent_net_excess_pct: number | null;
+  independent_win_share: number | null;
+};
+
+export type ScreenerStudyReport = {
+  id: string;
+  version: string;
+  as_of: string;
+  computed_at: string;
+  params: StudyParams;
+  universe_names: number;
+  universe_return_pct: Record<string, number>;
+  metrics: StudyMetricRecord[];
+  presets: StudySelectionRecord[];
+};
+
+export type ScreenerStudyResponse = { report: ScreenerStudyReport | null; notes: string[] };
