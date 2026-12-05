@@ -3,16 +3,18 @@ market calendar, suspended stocks, dividends, ETFs, idempotence and the worker's
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+import logging
+from datetime import UTC, date, datetime, time, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
+from quant_signal.application import advice_reconcile as reconcile
 from quant_signal.application.advice_reconcile import (
     BATCH_RECORDS,
     AdviceReconciler,
     _usable,
 )
-from quant_signal.domain.advice import AdviceRecord
+from quant_signal.domain.advice import ABANDON_AFTER_DAYS, AdviceRecord
 from quant_signal.domain.etf import EtfDay
 from quant_signal.domain.models import MarketObservation, MarketStockDay
 from quant_signal.domain.short_data import DividendEvent
@@ -99,14 +101,20 @@ def index_day(day: date, close: float) -> MarketObservation:
     )
 
 
+def evening(day: date) -> datetime:
+    """20:00 in Taipei on ``day``: after that session's close."""
+    return datetime.combine(day, time(12), UTC)
+
+
 def advice(as_of: date, **extra) -> AdviceRecord:
+    """Given on the evening of ``as_of`` unless ``created_at`` says otherwise."""
     values = {
         "id": uuid4(),
         "kind": "proposal",
         "symbol": "2330",
         "name": "台積電",
         "as_of": as_of,
-        "created_at": datetime(2031, 1, 1, tzinfo=UTC),
+        "created_at": evening(as_of),
         "model": "m",
         "prompt_version": "v",
         "stance": "bullish",
@@ -203,7 +211,8 @@ async def test_nothing_after_the_entry_session_is_not_measured() -> None:
     stats = await AdviceReconciler(repo).run(NOW)
     assert await repo.list_advice_outcomes([record.id]) == []
     assert stats.unmeasured == 3 and stats.outcomes == 0
-    assert (await repo.get_advice(record.id)).reference_close == 100.0 + 4  # type: ignore[union-attr]
+    # no window yet, so no reference close either: it is set with the first outcome
+    assert (await repo.get_advice(record.id)).reference_close is None  # type: ignore[union-attr]
 
 
 async def test_weekend_advice_enters_on_the_session_before() -> None:
@@ -370,29 +379,209 @@ async def test_missing_index_leaves_benchmark_empty() -> None:
     assert five.benchmark_return_pct is None and five.excess_pct is None
 
 
-async def test_reads_are_batched_and_the_run_is_capped() -> None:
+def counting(repo, *names: str) -> dict[str, list]:
+    """Record the arguments of each call to the named repository reads."""
+    calls: dict[str, list] = {name: [] for name in names}
+    for name in names:
+        original = getattr(repo, name)
+
+        def counted(*args, _name=name, _original=original, **kwargs):
+            calls[_name].append((args, kwargs))
+            return _original(*args, **kwargs)
+
+        setattr(repo, name, counted)
+    return calls
+
+
+async def test_one_run_pages_through_the_whole_queue_with_batched_reads() -> None:
     repo, days = await market(30)
     for index in range(BATCH_RECORDS + 20):
-        await repo.save_advice(
-            advice(days[2 + index % 5], created_at=NOW + timedelta(seconds=index))
-        )
-    calls = {"stock": 0, "calendar": 0}
-    stock_rows, calendar = repo.list_market_stock_rows, repo.list_market_trading_dates
+        day = days[2 + index % 5]
+        await repo.save_advice(advice(day, created_at=evening(day) + timedelta(seconds=index)))
+    calls = counting(repo, "list_market_stock_rows", "list_market_trading_dates")
 
-    async def counted_rows(*args, **kwargs):
-        calls["stock"] += 1
-        return await stock_rows(*args, **kwargs)
-
-    async def counted_calendar(*args, **kwargs):
-        calls["calendar"] += 1
-        return await calendar(*args, **kwargs)
-
-    repo.list_market_stock_rows = counted_rows  # type: ignore[method-assign]
-    repo.list_market_trading_dates = counted_calendar  # type: ignore[method-assign]
     stats = await AdviceReconciler(repo).run(NOW)
-    assert stats.records == BATCH_RECORDS
-    assert calls["calendar"] == 1 and calls["stock"] <= BATCH_RECORDS // 50
-    assert len(repo.advice_outcomes) == BATCH_RECORDS * 3
+
+    assert stats.records == BATCH_RECORDS + 20
+    assert len(calls["list_market_trading_dates"]) == 1
+    # 10 chunks of 50 for the first page, 1 for the second
+    assert len(calls["list_market_stock_rows"]) <= BATCH_RECORDS // 50 + 1
+    assert len(repo.advice_outcomes) == (BATCH_RECORDS + 20) * 3
+
+
+async def test_unmeasurable_records_at_the_head_do_not_starve_the_queue(monkeypatch) -> None:
+    monkeypatch.setattr(reconcile, "BATCH_RECORDS", 3)
+    repo, days = await market(30)
+    stuck = [advice(days[0] - timedelta(days=10 + n)) for n in range(4)]  # before the calendar
+    fresh = advice(days[2])
+    for record in [*stuck, fresh]:
+        await repo.save_advice(record)
+
+    stats = await AdviceReconciler(repo).run(NOW)
+
+    assert stats.records == 5 and stats.skipped == 4
+    assert set(await outcomes_of(repo, fresh)) == {5, 20, 60}
+    # still awaiting, skipped again next time (until they fall out of the look-back)
+    again = await AdviceReconciler(repo).run(NOW)
+    assert again.skipped == 4
+
+
+async def test_records_older_than_the_abandon_window_are_left_alone() -> None:
+    repo, days = await market(30)
+    old = advice(days[2])
+    await repo.save_advice(old)
+    later = NOW + timedelta(days=ABANDON_AFTER_DAYS)  # as_of is now more than 200 days back
+
+    stats = await AdviceReconciler(repo).run(later)
+
+    assert stats.records == 0 and await repo.list_advice_outcomes([old.id]) == []
+
+
+async def test_page_limit_logs_a_warning(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(reconcile, "BATCH_RECORDS", 1)
+    monkeypatch.setattr(reconcile, "MAX_PAGES", 2)
+    repo, days = await market(30)
+    for index in range(3):
+        await repo.save_advice(advice(days[2 + index]))
+
+    with caplog.at_level(logging.WARNING):
+        stats = await AdviceReconciler(repo).run(NOW)
+
+    assert stats.records == 2
+    assert "stopped after 2 pages" in caplog.text
+
+
+async def test_morning_proposal_enters_on_the_day_it_was_given() -> None:
+    repo, days = await market(30)
+    # 10:00 in Taipei on days[5]; the newest official data was days[4]
+    morning = datetime.combine(days[5], time(2), UTC)
+    record = advice(days[4], created_at=morning)
+    await repo.save_advice(record)
+
+    await AdviceReconciler(repo).run(NOW)
+
+    five = (await outcomes_of(repo, record))[5]
+    assert five.entry_date == days[5] and five.entry_close == 105.0
+    assert five.last_date == days[10]
+
+
+async def test_a_future_as_of_is_clamped_to_the_day_the_advice_was_given() -> None:
+    repo, days = await market(30)
+    record = advice(days[20], created_at=evening(days[2]))
+    await repo.save_advice(record)
+
+    await AdviceReconciler(repo).run(NOW)
+
+    assert (await outcomes_of(repo, record))[5].entry_date == days[2]
+
+
+async def test_a_backdated_record_enters_on_its_as_of() -> None:
+    repo, days = await market(30)
+    record = advice(days[2], created_at=evening(days[20]), backdated=True)
+    await repo.save_advice(record)
+
+    await AdviceReconciler(repo).run(NOW)
+
+    assert (await outcomes_of(repo, record))[5].entry_date == days[2]
+
+
+async def test_reference_close_comes_with_the_first_outcome() -> None:
+    repo, days = await market(5)
+    record = advice(days[-1])
+    await repo.save_advice(record)
+    await AdviceReconciler(repo).run(NOW)
+    assert (await repo.get_advice(record.id)).reference_close is None  # type: ignore[union-attr]
+
+    nxt = sessions(6)[-1]
+    await repo.upsert_market_stock_days([stock_day("9999", nxt, 50.0), stock_day("2330", nxt, 105)])
+    stats = await AdviceReconciler(repo).run(NOW)
+
+    first = (await outcomes_of(repo, record))[5]
+    assert stats.reference_closes == 1
+    stored = await repo.get_advice(record.id)
+    assert stored.reference_close == first.entry_close == 104.0  # type: ignore[union-attr]
+
+
+async def test_missing_horizon_row_waits_for_the_grace_sessions() -> None:
+    # Entry on session 2; the stock has no row on session 7, the fifth after entry.
+    record = advice(sessions(30)[2])
+    for count, final in ((8, False), (9, False), (10, False), (11, True)):
+        repo, days = await market(count, skip={7})
+        await repo.save_advice(record)
+        await AdviceReconciler(repo).run(NOW)
+        five = (await outcomes_of(repo, record))[5]
+        assert five.final is final, count
+        assert five.sessions == (5 if final else 4)
+        assert five.last_date == days[6]
+
+
+async def test_missing_index_close_on_the_last_day_waits_for_the_grace_sessions() -> None:
+    for count, final in ((9, False), (11, True)):
+        repo, days = await market(count)
+        repo.market_observations["TW"] = [
+            o for o in repo.market_observations["TW"] if o.trading_date != days[7]
+        ]
+        record = advice(days[2])
+        await repo.save_advice(record)
+        await AdviceReconciler(repo).run(NOW)
+        five = (await outcomes_of(repo, record))[5]
+        assert five.final is final and five.last_date == days[7]
+        # the running figure keeps today's fallback: the index close before the last day
+        assert five.benchmark_return_pct == round((20600 / 20200 - 1) * 100, 4)
+
+
+async def test_a_jump_beyond_the_daily_limit_flags_the_outcome() -> None:
+    repo, days = await market(30)
+    # a 1:2 split on session 9: the close halves (the 20-session window sees it)
+    await repo.upsert_market_stock_days(
+        [stock_day("2330", day, (100.0 + i) / 2) for i, day in enumerate(days) if i >= 9]
+    )
+    record = advice(days[2])
+    await repo.save_advice(record)
+
+    await AdviceReconciler(repo).run(NOW)
+
+    found = await outcomes_of(repo, record)
+    assert not found[5].corporate_action  # sessions 3..7: ordinary moves
+    assert found[20].corporate_action
+
+
+async def test_a_limit_move_is_not_a_discontinuity() -> None:
+    repo, days = await market(30)
+    await repo.upsert_market_stock_days([stock_day("2330", days[3], 102.0 * 1.1)])
+    record = advice(days[2])
+    await repo.save_advice(record)
+
+    await AdviceReconciler(repo).run(NOW)
+
+    assert not (await outcomes_of(repo, record))[5].corporate_action
+
+
+async def test_records_without_a_next_session_cost_no_price_reads() -> None:
+    repo, days = await market(30)
+    await repo.save_advice(advice(days[-1]))
+    calls = counting(repo, "list_market_stock_rows", "list_etf_rows")
+
+    stats = await AdviceReconciler(repo).run(NOW)
+
+    assert stats.unmeasured == 3
+    assert calls == {"list_market_stock_rows": [], "list_etf_rows": []}
+
+
+async def test_a_distant_record_does_not_widen_the_read_for_the_others() -> None:
+    repo, days = await market(150)
+    first, distant = advice(days[2]), advice(days[130])
+    for record in (first, distant):
+        await repo.save_advice(record)
+    calls = counting(repo, "list_market_stock_rows")
+
+    await AdviceReconciler(repo).run(evening(days[135]))
+
+    ((args, _),) = calls["list_market_stock_rows"]  # one chunk, one read
+    read = set(args[1])
+    assert days[100] not in read  # between the two records' windows
+    assert {days[2], days[62], days[120], days[149]} <= read
+    assert set(await outcomes_of(repo, first)) == {5, 20, 60}
 
 
 def test_missing_high_and_low_fall_back_to_the_close() -> None:

@@ -27,7 +27,12 @@ from quant_signal.adapters.rest.media import install_media
 from quant_signal.adapters.rest.paper import install_paper
 from quant_signal.adapters.rest.paper_proposals import install_paper_proposals
 from quant_signal.adapters.rest.quotes import install_quotes
-from quant_signal.adapters.rest.security import Principal, enforce_quota, require_principal
+from quant_signal.adapters.rest.security import (
+    Principal,
+    advice_user_id,
+    enforce_quota,
+    require_principal,
+)
 from quant_signal.adapters.rest.short_data import install_short_data
 from quant_signal.adapters.rest.social import install_social
 from quant_signal.application.advice_recorder import AdviceRecorder
@@ -216,13 +221,6 @@ def password_login_ready(settings) -> bool:
         settings.dashboard_password.get_secret_value()
         and settings.dashboard_api_key.get_secret_value()
     )
-
-
-def advice_user_id(principal: Principal) -> UUID | None:
-    """The signed-in user's id for an advice record; API keys and anonymous callers have none."""
-    if principal.kind == "user" and principal.user is not None:
-        return principal.user.id
-    return None
 
 
 def normalize_symbol(symbol: str) -> str:

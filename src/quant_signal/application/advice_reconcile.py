@@ -1,10 +1,10 @@
 """Measure stored AI advice against what the stock did afterwards (DB only, no network).
 
 For every record that still lacks a final outcome at 5 / 20 / 60 sessions, find the entry
-session (the last market session at or before ``as_of``), read the stock's rows on the
-sessions after it, and store the result through ``evaluate_outcome``. Outcomes only use
-sessions strictly after the entry session. Re-running with no new data changes nothing but
-``evaluated_at`` on rows that are not final yet.
+session (the last market session at or before the record's anchor date, see ``_anchor``),
+read the stock's rows on the sessions after it, and store the result through
+``evaluate_outcome``. Outcomes only use sessions strictly after the entry session. Re-running
+with no new data changes nothing but ``evaluated_at`` on rows that are not final yet.
 """
 
 from __future__ import annotations
@@ -13,21 +13,36 @@ import logging
 from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
+from quant_signal.application.data_sync import TAIPEI
 from quant_signal.application.paper_market import benchmark_closes
-from quant_signal.domain.advice import HORIZONS, AdviceOutcome, AdviceRecord, stance_direction
+from quant_signal.domain.advice import (
+    ABANDON_AFTER_DAYS,
+    HORIZONS,
+    AdviceOutcome,
+    AdviceRecord,
+    stance_direction,
+)
 from quant_signal.domain.etf import is_etf_symbol
 from quant_signal.domain.short_data import DividendEvent
 from quant_signal.quant.advice_outcome import DayPrice, evaluate_outcome
 
 log = logging.getLogger(__name__)
 
-BATCH_RECORDS = 500  # records per run
+BATCH_RECORDS = 500  # records per page of the awaiting queue
+MAX_PAGES = 40  # pages per run; the rest waits for the next run (a warning is logged)
 CHUNK_RECORDS = 50  # records whose prices are read together
 CALENDAR_SESSIONS = 1000  # market sessions read for the calendar
 ENTRY_LOOKBACK_SESSIONS = 10  # how far back a suspended stock's last row may be
+# A stock with no row on the horizon-th session (suspended, delisted) or an index close that
+# never arrives is finalised with what there is once this many extra sessions have passed.
+FINAL_GRACE_SESSIONS = 3
+# Taiwan's daily price limit is 10%: a bigger close-to-close move means a split, a capital
+# reduction or similar, so prices before and after it are not comparable.
+MAX_DAILY_MOVE = 0.11
 
 
 @dataclass
@@ -55,6 +70,27 @@ def _usable(row: Any) -> DayPrice | None:
     )
 
 
+def _anchor(record: AdviceRecord) -> date:
+    """The date the advice belongs to. A look back (``backdated``) is anchored on the date
+    asked about; anything else on the Taipei date it was given, so a future ``as_of`` is
+    clamped and a proposal given at 10:00 on day D (``as_of`` D-1) is not credited with D's
+    morning move."""
+    if record.backdated:
+        return record.as_of
+    return record.created_at.astimezone(TAIPEI).date()
+
+
+def _discontinuous(entry: DayPrice, rows: Sequence[DayPrice]) -> bool:
+    """True when a close-to-close move between consecutive measured sessions (the entry
+    close to the first row included) is beyond the daily limit."""
+    previous = entry.close
+    for row in rows:
+        if abs(row.close / previous - 1) > MAX_DAILY_MOVE:
+            return True
+        previous = row.close
+    return False
+
+
 @dataclass(frozen=True)
 class _Plan:
     """One record placed on the market calendar."""
@@ -68,24 +104,56 @@ class AdviceReconciler:
         self.repository = repository
 
     async def run(self, now: datetime) -> ReconcileStats:
+        """Page through every awaiting record whose ``as_of`` is within the last
+        ``ABANDON_AFTER_DAYS`` days (older ones can never resolve and are left alone)."""
         stats = ReconcileStats()
         repo = self.repository
-        records = await repo.list_advice_awaiting_outcomes(horizons=HORIZONS, limit=BATCH_RECORDS)
-        stats.records = len(records)
-        if not records:
-            return stats
-        calendar = sorted(
-            await repo.list_market_trading_dates(None, as_of=None, limit=CALENDAR_SESSIONS)
-        )
+        since = now.astimezone(TAIPEI).date() - timedelta(days=ABANDON_AFTER_DAYS)
+        calendar: list[date] | None = None
+        after: tuple[date, datetime, UUID] | None = None
+        for _ in range(MAX_PAGES):
+            page = await repo.list_advice_awaiting_outcomes(
+                horizons=HORIZONS, limit=BATCH_RECORDS, after=after, since=since
+            )
+            if not page:
+                break
+            stats.records += len(page)
+            if calendar is None:
+                calendar = sorted(
+                    await repo.list_market_trading_dates(None, as_of=None, limit=CALENDAR_SESSIONS)
+                )
+            await self._run_page(page, calendar, now, stats)
+            if len(page) < BATCH_RECORDS:
+                break
+            last = page[-1]
+            after = (last.as_of, last.created_at, last.id)
+        else:
+            log.warning(
+                "advice reconcile stopped after %d pages of %d records; the rest waits",
+                MAX_PAGES,
+                BATCH_RECORDS,
+            )
+        return stats
+
+    async def _run_page(
+        self,
+        records: list[AdviceRecord],
+        calendar: list[date],
+        now: datetime,
+        stats: ReconcileStats,
+    ) -> None:
+        repo = self.repository
         plans: list[_Plan] = []
         for record in records:
-            index = bisect_right(calendar, record.as_of) - 1
+            index = bisect_right(calendar, _anchor(record)) - 1
             if index < 0:
-                stats.skipped += 1
+                stats.skipped += 1  # before the calendar: never measurable, no reads
+            elif index == len(calendar) - 1:
+                stats.unmeasured += len(HORIZONS)  # no session after the entry yet, no reads
             else:
                 plans.append(_Plan(record, index))
         if not plans:
-            return stats
+            return
 
         stored = {
             (outcome.advice_id, outcome.horizon): outcome
@@ -96,7 +164,6 @@ class AdviceReconciler:
         for offset in range(0, len(plans), CHUNK_RECORDS):
             chunk = plans[offset : offset + CHUNK_RECORDS]
             await self._run_chunk(chunk, calendar, benchmark, stored, now, stats)
-        return stats
 
     async def _run_chunk(
         self,
@@ -108,30 +175,40 @@ class AdviceReconciler:
         stats: ReconcileStats,
     ) -> None:
         repo = self.repository
-        first = max(0, min(p.entry_index for p in chunk) - ENTRY_LOOKBACK_SESSIONS)
-        last = min(len(calendar) - 1, max(p.entry_index for p in chunk) + max(HORIZONS))
-        span = calendar[first : last + 1]
+        # Only the sessions some record of the chunk needs: a record far from the others
+        # does not widen the read for them.
+        needed = sorted(
+            {
+                index
+                for plan in chunk
+                for index in range(
+                    max(0, plan.entry_index - ENTRY_LOOKBACK_SESSIONS),
+                    min(len(calendar), plan.entry_index + max(HORIZONS) + 1),
+                )
+            }
+        )
+        first, last = needed[0], needed[-1]
         symbols = sorted({p.record.symbol.upper() for p in chunk})
-        prices = await self._load_prices(symbols, span)
+        prices = await self._load_prices(
+            symbols, [calendar[index] for index in needed], etf_sessions=last - first + 1
+        )
         events = await repo.list_dividend_events(symbols, calendar[first], calendar[last], now)
         by_symbol: dict[str, list[DividendEvent]] = {}
         for event in events:
             by_symbol.setdefault(event.symbol.upper(), []).append(event)
 
         written: list[AdviceOutcome] = []
+        references: list[tuple[UUID, float]] = []
         for plan in chunk:
             record = plan.record
             symbol = record.symbol.upper()
             rows = prices.get(symbol, {})
-            entry_session = calendar[plan.entry_index]
             entry = self._entry_price(rows, calendar, plan.entry_index)
             if entry is None:
                 stats.skipped += 1
                 continue
-            if record.reference_close is None:
-                await repo.set_advice_reference_close(record.id, entry.close)
-                stats.reference_closes += 1
             market_sessions = len(calendar) - 1 - plan.entry_index
+            measured: list[AdviceOutcome] = []
             for horizon in HORIZONS:
                 kept = stored.get((record.id, horizon))
                 if kept is not None and kept.final:
@@ -142,6 +219,9 @@ class AdviceReconciler:
                     stats.unmeasured += 1
                     continue
                 cash, action = self._dividends(by_symbol.get(symbol, []), entry.day, window[-1].day)
+                complete = self._complete(
+                    rows, calendar, plan.entry_index, horizon, window[-1].day, benchmark
+                )
                 outcome = evaluate_outcome(
                     advice_id=record.id,
                     horizon=horizon,
@@ -150,36 +230,67 @@ class AdviceReconciler:
                     take_profit=record.take_profit,
                     entry=entry,
                     window=window,
-                    market_sessions=market_sessions,
-                    benchmark_entry=benchmark.get(entry_session),
+                    # Not complete yet: one session short keeps the row open (final=False).
+                    market_sessions=(
+                        market_sessions if complete else min(market_sessions, horizon - 1)
+                    ),
+                    benchmark_entry=benchmark.get(calendar[plan.entry_index]),
                     benchmark_closes=benchmark,
                     cash_dividends=cash,
-                    corporate_action=action,
+                    corporate_action=action or _discontinuous(entry, window),
                     now=now,
                 )
                 if outcome is None:
                     stats.unmeasured += 1
                     continue
-                written.append(outcome)
+                measured.append(outcome)
+            written.extend(measured)
+            # Set with the record's first outcome, so it always equals ``entry_close``.
+            if record.reference_close is None and measured:
+                references.append((record.id, measured[0].entry_close))
         if written:
             await repo.upsert_advice_outcomes(written)
             stats.outcomes += len(written)
             stats.final += sum(1 for outcome in written if outcome.final)
+        for advice_id, close in references:
+            await repo.set_advice_reference_close(advice_id, close)
+            stats.reference_closes += 1
+
+    @staticmethod
+    def _complete(
+        rows: dict[date, DayPrice],
+        calendar: list[date],
+        entry_index: int,
+        horizon: int,
+        last_day: date,
+        benchmark: dict[date, float],
+    ) -> bool:
+        """Whether the ``horizon`` outcome may be final: the stock has a row on the
+        horizon-th market session after entry and the index has a close on the last measured
+        day, or ``FINAL_GRACE_SESSIONS`` more sessions have passed (suspended stock, missing
+        index close: finalise with what there is)."""
+        market_sessions = len(calendar) - 1 - entry_index
+        if market_sessions < horizon:
+            return False
+        if market_sessions >= horizon + FINAL_GRACE_SESSIONS:
+            return True
+        return calendar[entry_index + horizon] in rows and last_day in benchmark
 
     async def _load_prices(
-        self, symbols: list[str], span: list[date]
+        self, symbols: list[str], dates: list[date], *, etf_sessions: int
     ) -> dict[str, dict[date, DayPrice]]:
         """Rows of the given symbols on the given sessions: stocks from the whole-market
-        daily table, ETFs from their own table. One read per kind for the whole chunk."""
+        daily table, ETFs from their own table (``etf_sessions`` sessions up to the last
+        date). One read per kind for the whole chunk."""
         repo = self.repository
         stocks = [s for s in symbols if not is_etf_symbol(s)]
         etfs = [s for s in symbols if is_etf_symbol(s)]
         raw: list[Any] = []
         if stocks:
-            raw += await repo.list_market_stock_rows(stocks, span)
+            raw += await repo.list_market_stock_rows(stocks, dates)
         if etfs:
-            raw += await repo.list_etf_rows(etfs, as_of=span[-1], sessions=len(span))
-        inside = set(span)
+            raw += await repo.list_etf_rows(etfs, as_of=dates[-1], sessions=etf_sessions)
+        inside = set(dates)
         prices: dict[str, dict[date, DayPrice]] = {}
         for row in sorted(raw, key=lambda r: (r.trading_date, r.source)):
             price = _usable(row)

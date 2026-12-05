@@ -5,11 +5,12 @@ Behaves like ``memory_advice.MemoryAdviceMixin``. Helpers are prefixed ``_advice
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import exists, func, literal, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -43,10 +44,30 @@ class AdviceRepositoryMixin:
     session: AsyncSession
 
     async def save_advice(self, record: AdviceRecord) -> None:
-        if await self.session.get(AdviceRow, record.id) is not None:
-            raise ValueError(f"advice {record.id} already exists")
-        self.session.add(AdviceRow(**record.model_dump(mode="python")))
-        await self.session.commit()
+        """Runs on the request's own session after the advice was given, so it must neither
+        trip over an earlier failed statement nor leave a failure behind: it first clears a
+        failed transaction, and it rolls back on any error of its own before re-raising."""
+        await self._advice_clear_failed_transaction()
+        try:
+            if await self.session.get(AdviceRow, record.id) is not None:
+                raise ValueError(f"advice {record.id} already exists")
+            self.session.add(AdviceRow(**record.model_dump(mode="python")))
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+
+    async def _advice_clear_failed_transaction(self) -> None:
+        """Roll back when the open transaction has failed (Postgres then refuses every
+        statement until a rollback). SQLAlchemy does not track a failed ``execute`` (the
+        session stays ``is_active``), so a cheap ``SELECT 1`` tells. A healthy transaction is
+        left alone: its reads are not lost."""
+        if not self.session.in_transaction():
+            return
+        try:
+            await self.session.execute(select(literal(1)))
+        except SQLAlchemyError:
+            await self.session.rollback()
 
     async def get_advice(self, advice_id: UUID) -> AdviceRecord | None:
         row = await self.session.get(AdviceRow, advice_id)
@@ -60,8 +81,15 @@ class AdviceRepositoryMixin:
         since: date | None = None,
         limit: int,
         offset: int = 0,
+        owner_only_kinds: tuple[str, ...] = (),
+        viewer_id: UUID | None = None,
     ) -> tuple[list[AdviceRecord], int]:
         conditions = []
+        if owner_only_kinds:
+            visible = AdviceRow.kind.not_in(owner_only_kinds)
+            if viewer_id is not None:
+                visible = or_(visible, AdviceRow.user_id == viewer_id)
+            conditions.append(visible)
         if kind is not None:
             conditions.append(AdviceRow.kind == kind)
         if symbol is not None:
@@ -85,10 +113,22 @@ class AdviceRepositoryMixin:
         return [_advice_record(row, with_evidence=False) for row in rows], total
 
     async def list_advice_awaiting_outcomes(
-        self, *, horizons: tuple[int, ...], limit: int
+        self,
+        *,
+        horizons: tuple[int, ...],
+        limit: int,
+        after: tuple[date, datetime, UUID] | None = None,
+        since: date | None = None,
     ) -> list[AdviceRecord]:
         if not horizons:
             return []
+        conditions = []
+        if since is not None:
+            conditions.append(AdviceRow.as_of >= since)
+        if after is not None:
+            conditions.append(
+                tuple_(AdviceRow.as_of, AdviceRow.created_at, AdviceRow.id) > tuple(after)
+            )
         missing = [
             ~exists().where(
                 AdviceOutcomeRow.advice_id == AdviceRow.id,
@@ -100,7 +140,7 @@ class AdviceRepositoryMixin:
         statement = (
             select(AdviceRow)
             .options(defer(AdviceRow.evidence))
-            .where(or_(*missing))
+            .where(or_(*missing), *conditions)
             .order_by(AdviceRow.as_of, AdviceRow.created_at, AdviceRow.id)
             .limit(limit)
         )

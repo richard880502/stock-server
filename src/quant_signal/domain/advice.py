@@ -21,6 +21,9 @@ FirstHit = Literal["stop", "target", "both"]
 ADVICE_KINDS: tuple[str, ...] = ("guide", "debate", "proposal")
 # Sessions after the advice date at which an outcome is measured.
 HORIZONS: tuple[int, ...] = (5, 20, 60)
+# 60 sessions is about 90 calendar days: a record still open this many days after its
+# ``as_of`` can never resolve, so the job stops measuring it and the scorecard excludes it.
+ABANDON_AFTER_DAYS = 200
 
 HEADLINE_LIMIT = 300
 TEXT_LIMIT = 8000

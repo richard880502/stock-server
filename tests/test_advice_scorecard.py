@@ -294,3 +294,19 @@ def test_latest_per_sample_key_orders_the_result():
         created_at=datetime(2024, 1, 3, 7, 0, tzinfo=UTC),
     )
     assert latest_per_sample_key([next_day, late, early]) == [early, late, next_day]
+
+
+def test_latest_per_sample_key_uses_the_entry_session_when_given():
+    friday = make_record(
+        as_of=date(2024, 1, 5), created_at=datetime(2024, 1, 5, 12, 0, tzinfo=UTC)
+    )
+    saturday = make_record(
+        as_of=date(2024, 1, 6), created_at=datetime(2024, 1, 6, 2, 0, tzinfo=UTC)
+    )
+    unmeasured = make_record(as_of=date(2024, 1, 6))
+    entry = {friday.id: date(2024, 1, 5), saturday.id: date(2024, 1, 5)}
+
+    assert latest_per_sample_key([friday, saturday], entry) == [saturday]
+    # without an entry session the as_of is the day: two samples
+    assert len(latest_per_sample_key([friday, saturday])) == 2
+    assert latest_per_sample_key([friday, unmeasured], entry) == [friday, unmeasured]

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date
-from uuid import uuid4
+from datetime import UTC, date, datetime
+from uuid import UUID, uuid4
 
 import pytest
 from paper_proposal_support import SYMBOL, answer, harness, real_context
@@ -53,10 +53,61 @@ def test_stance_line_is_split_off(last_line: str, stance: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("ending", "stance"),
+    [
+        ("**立場：偏多**", "bullish"),
+        ("立場：偏多（短線）", "bullish"),
+        ("【立場：偏多】", "bullish"),
+        ("整體立場：偏多", "bullish"),
+        ("「立場：偏空」", "bearish"),
+        ("[立場：中性]", "neutral"),
+        ("`立場：謹慎`", "cautious"),
+        ("__整體立場：偏空（中線）__。", "bearish"),
+        ("**立場**：偏多", "bullish"),
+    ],
+)
+def test_decorated_stance_lines_parse(ending: str, stance: str) -> None:
+    body, found = parse_stance_line(f"先觀察量能。\n{ending}")
+
+    assert found == stance
+    assert body == "先觀察量能。"
+
+
+def test_a_disclaimer_after_the_stance_line_is_kept() -> None:
+    text = "先觀察量能。\n\n立場：謹慎\n\n以上僅供研究參考，非投資建議。\n"
+
+    body, found = parse_stance_line(text)
+
+    assert found == "cautious"
+    assert body == "先觀察量能。\n\n以上僅供研究參考，非投資建議。"
+
+
+def test_only_the_last_three_non_empty_lines_are_scanned() -> None:
+    near = "立場：偏多\n一\n\n二\n"
+    far = "立場：偏多\n一\n二\n三"
+    assert parse_stance_line(near)[1] == "bullish"
+    assert parse_stance_line(far) == (far, None)
+
+
+@pytest.mark.parametrize(
     "text",
-    ["", "沒有立場行", "立場：很樂觀", "立場：偏多\n後面還有一行", "我的立場：偏多"],
+    [
+        "",
+        "沒有立場行",
+        "立場：很樂觀",
+        "我的立場：偏多",
+        "綜合來看整體偏多",
+        "立場：中性偏多",  # two stances: not readable
+        "立場相關的風險很多，建議謹慎",  # a sentence, not a stance line
+        "結論。\n我認為目前立場：偏多，但仍須等待量能確認。\n請留意風險。",
+    ],
 )
 def test_text_without_a_stance_line_is_returned_unchanged(text: str) -> None:
+    assert parse_stance_line(text) == (text, None)
+
+
+def test_a_stance_sentence_in_the_middle_is_not_the_stance() -> None:
+    text = "立場：偏多\n第一段\n第二段\n第三段\n第四段"
     assert parse_stance_line(text) == (text, None)
 
 
@@ -97,6 +148,27 @@ def test_trim_drops_series_and_keeps_the_rest() -> None:
         "short_list": [1, 2, 3],
     }
     assert "equity_curve" in payload["backtest"]  # the input is not modified
+
+
+def test_trim_returns_plain_json_without_non_finite_numbers() -> None:
+    payload = {
+        "a": float("nan"),
+        "b": [1.0, float("inf"), {"c": float("-inf")}],
+        "day": date(2026, 11, 26),
+        "id": UUID("11111111-1111-1111-1111-111111111111"),
+        "ok": 1.5,
+    }
+
+    trimmed = trim_evidence(payload)
+
+    assert trimmed == {
+        "a": None,
+        "b": [1.0, None, {"c": None}],
+        "day": "2026-11-26",
+        "id": "11111111-1111-1111-1111-111111111111",
+        "ok": 1.5,
+    }
+    json.dumps(trimmed, allow_nan=False)  # strict JSON: what JSONB accepts
 
 
 def test_trim_falls_back_to_the_key_list_when_still_too_big() -> None:
@@ -142,10 +214,17 @@ async def _only_record(repo):
     return await repo.get_advice(records[0].id)
 
 
+def _payload(report) -> dict:
+    return {
+        "symbol_signal": report.context.symbol_signal.model_dump(mode="json"),
+        "market_environment": report.context.market_environment.model_dump(mode="json"),
+    }
+
+
 async def test_record_report_stores_the_guide_with_the_signal_baseline() -> None:
     repo = await market_repo()
     report = await _report(repo)
-    payload = {"symbol_signal": report.context.symbol_signal.model_dump(mode="json")}
+    payload = _payload(report)
     user = uuid4()
 
     advice_id = await AdviceRecorder(repo).record_report(report, payload=payload, user_id=user)
@@ -159,10 +238,106 @@ async def test_record_report_stores_the_guide_with_the_signal_baseline() -> None
     assert record.as_of == THU
     assert record.signal_action == report.context.symbol_signal.action.value
     assert record.signal_score == pytest.approx(report.context.symbol_signal.score)
-    assert record.regime == report.context.symbol_signal.regime.value
+    # the market's regime, not the stock signal's own relabelled action
+    assert record.regime == report.context.market_environment.regime.value
     assert record.backdated is False and record.data_sufficient is True
+    assert record.name == "台泥"  # looked up from the daily table
     assert record.evidence == payload
     assert record.evidence_bytes == len(json.dumps(payload, ensure_ascii=False).encode())
+
+
+async def test_regime_comes_from_the_market_environment_only() -> None:
+    repo = await market_repo()
+    payload = {
+        "symbol_signal": {"action": "increase", "score": 71.5, "regime": "risk_on"},
+        "market_environment": {"regime": "risk_off"},
+    }
+
+    await AdviceRecorder(repo).record_guide_text(
+        symbol=SYMBOL, as_of=THU, model="m", text="x", payload=payload
+    )
+
+    record = await _only_record(repo)
+    assert record.regime == "risk_off"
+    assert (record.signal_action, record.signal_score) == ("increase", 71.5)
+
+
+@pytest.mark.parametrize(("source", "sufficient"), [("synthetic_demo", False), ("twse", True)])
+async def test_guide_data_sufficiency_follows_the_market_data_source(source, sufficient) -> None:
+    repo = await market_repo()
+    report = await _report(repo)
+    payload = {"market_environment": {"latest": {"source": source}}}
+    recorder = AdviceRecorder(repo)
+
+    await recorder.record_report(report, payload=payload)
+    await recorder.record_guide_text(
+        symbol=SYMBOL, as_of=THU, model="m", text="x", payload=payload
+    )
+
+    records, _ = await repo.list_advice(limit=10)
+    assert [r.data_sufficient for r in records] == [sufficient, sufficient]
+
+
+async def test_a_payload_flag_wins_over_the_source() -> None:
+    repo = await market_repo()
+    payload = {"data_sufficient": False, "market_environment": {"latest": {"source": "twse"}}}
+
+    await AdviceRecorder(repo).record_guide_text(
+        symbol=SYMBOL, as_of=THU, model="m", text="x", payload=payload
+    )
+
+    assert (await _only_record(repo)).data_sufficient is False
+
+
+async def test_a_future_as_of_is_clamped_to_today_in_taipei() -> None:
+    repo = await market_repo()
+    # 2026-11-26 17:00 UTC is already 11/27 01:00 in Taipei
+    clock = lambda: datetime(2026, 11, 26, 17, 0, tzinfo=UTC)  # noqa: E731
+
+    await AdviceRecorder(repo, clock=clock).record_guide_text(
+        symbol=SYMBOL, as_of=date(2026, 12, 31), model="m", text="x", payload={}
+    )
+
+    record = await _only_record(repo)
+    assert record.as_of == date(2026, 11, 27)
+    assert record.created_at == clock()
+
+
+async def test_etf_names_come_from_the_etf_table() -> None:
+    repo = await market_repo()
+
+    await AdviceRecorder(repo).record_guide_text(
+        symbol="0050.TW", as_of=THU, model="m", text="x", payload={}
+    )
+
+    assert (await _only_record(repo)).name == "元大台灣50"
+
+
+async def test_an_unknown_symbol_keeps_an_empty_name() -> None:
+    repo = await market_repo()
+
+    await AdviceRecorder(repo).record_guide_text(
+        symbol="9999.TW", as_of=THU, model="m", text="x", payload={}
+    )
+
+    assert (await _only_record(repo)).name == ""
+
+
+async def test_a_failing_name_lookup_still_records_the_advice(caplog) -> None:
+    repo = await market_repo()
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("table gone")
+
+    repo.list_market_stock_rows = broken  # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING):
+        advice_id = await AdviceRecorder(repo).record_guide_text(
+            symbol=SYMBOL, as_of=THU, model="m", text="x", payload={}
+        )
+
+    assert advice_id is not None
+    assert (await _only_record(repo)).name == ""
+    assert "could not look up the name" in caplog.text
 
 
 async def test_overlong_text_and_headline_are_cut_not_rejected() -> None:
@@ -301,6 +476,40 @@ async def test_creating_a_proposal_records_it_without_account_data() -> None:
     stored = record.model_dump_json()
     for forbidden in ("cash_available", "equity", str(h.account_id), "lots", "sizing"):
         assert forbidden not in stored
+
+
+async def test_a_proposal_with_a_name_makes_no_name_lookup() -> None:
+    h = await harness(answer())
+    calls: list[object] = []
+    stock_rows = h.repo.list_market_stock_rows
+
+    async def counted(symbols, dates):
+        calls.append((symbols, dates))
+        return await stock_rows(symbols, dates)
+
+    await h.create()  # warm-up proposal: market reads happen inside the service
+    calls.clear()
+    h.repo.list_market_stock_rows = counted  # type: ignore[method-assign]
+    await AdviceRecorder(h.repo).record_proposal(
+        proposal_id=uuid4(),
+        symbol=SYMBOL,
+        name="台泥",
+        as_of=THU,
+        model="m",
+        prompt_version="p",
+        action="buy",
+        headline="h",
+        rationale="r",
+        entry_price=None,
+        stop_loss=None,
+        take_profit=None,
+        horizon_days=None,
+        confidence=None,
+        data_sufficient=True,
+        payload={},
+    )
+
+    assert calls == []
 
 
 async def test_a_hold_proposal_is_neutral() -> None:

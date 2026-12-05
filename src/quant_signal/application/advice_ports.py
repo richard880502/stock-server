@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Protocol
 from uuid import UUID
 
@@ -26,17 +26,28 @@ class AdviceRepository(Protocol):
         since: date | None = None,
         limit: int,
         offset: int = 0,
+        owner_only_kinds: tuple[str, ...] = (),
+        viewer_id: UUID | None = None,
     ) -> tuple[list[AdviceRecord], int]:
         """Newest first (``created_at`` then ``id``, both descending), with the total before
-        paging. ``since`` filters on ``as_of >= since``. ``evidence`` is ``None`` on every
-        record returned here (``evidence_bytes`` is kept)."""
+        paging. ``since`` filters on ``as_of >= since``. A record whose kind is in
+        ``owner_only_kinds`` is returned only when its ``user_id`` equals ``viewer_id`` (never
+        when either is ``None``); ``total`` counts the same rows. ``evidence`` is ``None`` on
+        every record returned here (``evidence_bytes`` is kept)."""
         ...
 
     async def list_advice_awaiting_outcomes(
-        self, *, horizons: tuple[int, ...], limit: int
+        self,
+        *,
+        horizons: tuple[int, ...],
+        limit: int,
+        after: tuple[date, datetime, UUID] | None = None,
+        since: date | None = None,
     ) -> list[AdviceRecord]:
-        """Records that lack a ``final`` outcome for at least one of ``horizons``, oldest
-        ``as_of`` first, without evidence."""
+        """Records that lack a ``final`` outcome for at least one of ``horizons``, ordered by
+        ``(as_of, created_at, id)`` ascending, without evidence. ``after`` is a keyset cursor:
+        only rows strictly after that ``(as_of, created_at, id)``. ``since`` filters on
+        ``as_of >= since``."""
         ...
 
     async def set_advice_reference_close(self, advice_id: UUID, close: float) -> None: ...

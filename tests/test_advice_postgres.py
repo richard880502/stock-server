@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from quant_signal.application.advice_recorder import AdviceRecorder
 from quant_signal.domain.advice import AdviceOutcome, AdviceRecord
 from quant_signal.infrastructure.db import PostgresQuantRepository
 from quant_signal.infrastructure.memory import MemoryQuantRepository
@@ -147,9 +148,27 @@ async def scenario(repo) -> dict:
     assert first.id not in [r.id for r in waiting]
     assert len(await repo.list_advice_awaiting_outcomes(horizons=(5,), limit=10)) == 2
 
-    # column limits as the database enforces them
+    # column limits as the database enforces them: a symbol may be as long as the API allows
+    await repo.save_advice(advice(5, symbol="X" * 32, as_of=date(2031, 1, 1)))
     with pytest.raises((ValueError, DBAPIError)):  # memory twin raises ValueError
-        await repo.save_advice(advice(5, symbol="X" * 30))
+        await repo.save_advice(advice(6, symbol="X" * 33))
+
+    # the awaiting queue: ``since`` and the keyset cursor, ties broken by id
+    later = date(2031, 4, 1)
+    ties = sorted(
+        (advice(7, as_of=later), advice(7, as_of=later), advice(8, as_of=later)),
+        key=lambda r: (r.created_at, str(r.id)),
+    )
+    for record in ties:
+        await repo.save_advice(record)
+    waiting = await repo.list_advice_awaiting_outcomes(horizons=(5,), limit=10, since=later)
+    seen["since"] = [r.id for r in waiting]
+    assert [r.id for r in waiting] == [r.id for r in ties]
+    cursor = (ties[0].as_of, ties[0].created_at, ties[0].id)
+    waiting = await repo.list_advice_awaiting_outcomes(horizons=(5,), limit=10, after=cursor)
+    assert [r.id for r in waiting] == [r.id for r in ties[1:]]
+    waiting = await repo.list_advice_awaiting_outcomes(horizons=(5,), limit=1, after=cursor)
+    assert [r.id for r in waiting] == [ties[1].id]
     return seen
 
 
@@ -161,6 +180,108 @@ async def test_postgres_matches_memory(sessions) -> None:
     assert memory["get"]["evidence"] == postgres["get"]["evidence"] == {"a": [1, 2, 3]}
     assert memory["page"][1:] == postgres["page"][1:]
     assert sorted(memory["outcomes"]) == sorted(postgres["outcomes"])
+    assert len(memory["since"]) == len(postgres["since"]) == 3
+
+
+async def owner_scenario(repo, me, other) -> list:
+    """Owner-only kinds in ``list_advice`` on any repository; returns what was observed."""
+    guide = advice(1, user_id=other)
+    mine = advice(2, kind="proposal", user_id=me)
+    theirs = advice(3, kind="proposal", user_id=other)
+    orphan = advice(4, kind="proposal", user_id=None)
+    for record in (guide, mine, theirs, orphan):
+        await repo.save_advice(record)
+    names = {guide.id: "guide", mine.id: "mine", theirs.id: "theirs", orphan.id: "orphan"}
+    seen = []
+    for viewer in (me, other, None):
+        page, total = await repo.list_advice(
+            limit=10, owner_only_kinds=("proposal",), viewer_id=viewer
+        )
+        seen.append((sorted(names[r.id] for r in page), total))
+    page, total = await repo.list_advice(
+        kind="proposal", limit=1, owner_only_kinds=("proposal",), viewer_id=me
+    )
+    seen.append(([names[r.id] for r in page], total))
+    return seen
+
+
+async def _add_user(session, user_id) -> None:
+    await session.execute(
+        text(
+            "INSERT INTO users (id, google_sub, email, is_active) "
+            "VALUES (:id, :sub, :email, true)"
+        ),
+        {"id": user_id, "sub": f"zz-{user_id}"[:64], "email": f"{user_id}@example.test"},
+    )
+    await session.commit()
+
+
+async def _drop_users(session, *user_ids) -> None:
+    for user_id in user_ids:
+        await session.execute(text("DELETE FROM users WHERE id = :id"), {"id": user_id})
+    await session.commit()
+
+
+async def test_owner_only_kinds_match_memory(sessions) -> None:
+    me, other = uuid4(), uuid4()
+    memory = await owner_scenario(MemoryQuantRepository(), me, other)
+    async with sessions() as session:
+        await _add_user(session, me)
+        await _add_user(session, other)
+        try:
+            postgres = await owner_scenario(PostgresQuantRepository(session), me, other)
+        finally:
+            await session.execute(text("DELETE FROM ai_advice WHERE model = :m"), {"m": MODEL})
+            await _drop_users(session, me, other)
+    assert memory == postgres == [
+        (["guide", "mine"], 2),
+        (["guide", "theirs"], 2),
+        (["guide"], 1),  # no viewer: no proposals, not even the one without a user
+        (["mine"], 1),
+    ]
+
+
+async def test_a_save_after_a_failed_statement_works(sessions) -> None:
+    async with sessions() as session:
+        with pytest.raises(DBAPIError):
+            await session.execute(text("SELECT 1 / 0"))  # the transaction is now aborted
+        repo = PostgresQuantRepository(session)
+        record = advice(1)
+
+        await repo.save_advice(record)
+
+        assert await repo.get_advice(record.id) is not None
+    async with sessions() as fresh:  # committed, not just visible in the same session
+        assert await PostgresQuantRepository(fresh).get_advice(record.id) is not None
+
+
+async def test_a_failed_save_leaves_the_session_usable(sessions) -> None:
+    async with sessions() as session:
+        repo = PostgresQuantRepository(session)
+        with pytest.raises(DBAPIError):
+            await repo.save_advice(advice(1, symbol="X" * 33))  # too long for the column
+
+        record = advice(2)
+        await repo.save_advice(record)
+        assert (await session.execute(text("SELECT 1"))).scalar_one() == 1
+        assert await repo.get_advice(record.id) is not None
+
+
+async def test_a_failed_recorder_read_does_not_cost_the_record(sessions) -> None:
+    async with sessions() as session:
+        repo = PostgresQuantRepository(session)
+
+        async def failing_read(*args, **kwargs):
+            await session.execute(text("SELECT 1 / 0"))  # aborts the request's transaction
+
+        repo.list_market_stock_rows = failing_read  # type: ignore[method-assign]
+        advice_id = await AdviceRecorder(repo).record_guide_text(
+            symbol="2330", as_of=date(2031, 3, 3), model=MODEL, text="x", payload={}
+        )
+
+        assert advice_id is not None
+        stored = await repo.get_advice(advice_id)
+        assert stored is not None and stored.name == ""
 
 
 async def test_deleting_the_user_keeps_the_advice(sessions) -> None:

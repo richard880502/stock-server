@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import Cookie, Depends, Header, HTTPException
 
@@ -62,6 +63,13 @@ class Principal:
     kind: Literal["anonymous", "api_key", "user"]
     user: User | None = None
     api_key: ApiKey | None = None
+
+
+def advice_user_id(principal: Principal) -> UUID | None:
+    """The signed-in user's id for an advice record; API keys and anonymous callers have none."""
+    if principal.kind == "user" and principal.user is not None:
+        return principal.user.id
+    return None
 
 
 async def require_principal(

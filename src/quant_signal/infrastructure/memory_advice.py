@@ -6,12 +6,18 @@ matching the row locks the Postgres version takes.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from uuid import UUID
 
 from quant_signal.domain.advice import AdviceOutcome, AdviceRecord
 from quant_signal.infrastructure.column_limits import enforce_column_limits
 from quant_signal.infrastructure.db.advice_models import AdviceOutcomeRow, AdviceRow
+
+
+def _awaiting_key(record: AdviceRecord) -> tuple[date, datetime, str]:
+    """The keyset order of the awaiting queue. A UUID's lowercase hex string sorts like its
+    bytes, which is how Postgres orders the ``uuid`` type."""
+    return (record.as_of, record.created_at, str(record.id))
 
 
 class MemoryAdviceMixin:
@@ -49,6 +55,8 @@ class MemoryAdviceMixin:
         since: date | None = None,
         limit: int,
         offset: int = 0,
+        owner_only_kinds: tuple[str, ...] = (),
+        viewer_id: UUID | None = None,
     ) -> tuple[list[AdviceRecord], int]:
         wanted_symbol = symbol.upper() if symbol is not None else None
         found = [
@@ -57,22 +65,38 @@ class MemoryAdviceMixin:
             if (kind is None or record.kind == kind)
             and (wanted_symbol is None or record.symbol.upper() == wanted_symbol)
             and (since is None or record.as_of >= since)
+            # NULL never equals anything, as in SQL: an owner-only record with no user (or a
+            # caller with no user) is visible to nobody.
+            and (
+                record.kind not in owner_only_kinds
+                or (viewer_id is not None and record.user_id == viewer_id)
+            )
         ]
         found.sort(key=lambda record: (record.created_at, str(record.id)), reverse=True)
         page = [self._list_copy(record) for record in found[offset : offset + limit]]
         return page, len(found)
 
     async def list_advice_awaiting_outcomes(
-        self, *, horizons: tuple[int, ...], limit: int
+        self,
+        *,
+        horizons: tuple[int, ...],
+        limit: int,
+        after: tuple[date, datetime, UUID] | None = None,
+        since: date | None = None,
     ) -> list[AdviceRecord]:
+        cursor = None if after is None else (after[0], after[1], str(after[2]))
         found = []
         for record in self.advice_records.values():
+            if since is not None and record.as_of < since:
+                continue
+            if cursor is not None and _awaiting_key(record) <= cursor:
+                continue
             for horizon in horizons:
                 outcome = self.advice_outcomes.get((record.id, horizon))
                 if outcome is None or not outcome.final:
                     found.append(record)
                     break
-        found.sort(key=lambda record: (record.as_of, record.created_at, str(record.id)))
+        found.sort(key=_awaiting_key)
         return [self._list_copy(record) for record in found[:limit]]
 
     async def set_advice_reference_close(self, advice_id: UUID, close: float) -> None:

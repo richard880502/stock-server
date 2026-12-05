@@ -28,7 +28,7 @@ def upgrade() -> None:
         sa.Column("user_id", UUID, nullable=True),
         sa.Column("kind", sa.String(16), nullable=False),
         sa.Column("channel", sa.String(8), nullable=False),
-        sa.Column("symbol", sa.String(24), nullable=False),
+        sa.Column("symbol", sa.String(32), nullable=False),
         sa.Column("name", sa.String(128), nullable=False),
         sa.Column("as_of", sa.Date, nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),

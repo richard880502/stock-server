@@ -39,7 +39,7 @@ class AdviceRow(Base):
     )
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     channel: Mapped[str] = mapped_column(String(8), nullable=False)
-    symbol: Mapped[str] = mapped_column(String(24), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     as_of: Mapped[date] = mapped_column(Date, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

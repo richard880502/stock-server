@@ -335,3 +335,62 @@ async def test_list_advice_outcomes_orders_by_advice_then_horizon() -> None:
         (second.id, 60),
     ]
     assert await repo.list_advice_outcomes([uuid4()]) == []
+
+
+async def test_list_advice_awaiting_outcomes_pages_with_a_keyset_cursor() -> None:
+    repo = Repo()
+    moment = datetime(2024, 5, 1, 8, 0, tzinfo=UTC)
+    records = [
+        make_record(id=UUID(f"{n}0000000-0000-0000-0000-000000000000"), created_at=moment)
+        for n in range(1, 5)
+    ] + [make_record(as_of=date(2024, 5, 2), created_at=moment)]
+    for record in records:
+        await repo.save_advice(record)
+
+    first = await repo.list_advice_awaiting_outcomes(horizons=(5,), limit=2)
+    last = first[-1]
+    second = await repo.list_advice_awaiting_outcomes(
+        horizons=(5,), limit=2, after=(last.as_of, last.created_at, last.id)
+    )
+    last = second[-1]
+    third = await repo.list_advice_awaiting_outcomes(
+        horizons=(5,), limit=2, after=(last.as_of, last.created_at, last.id)
+    )
+
+    assert [r.id for r in first + second + third] == [r.id for r in records]
+    assert len(third) == 1
+
+
+async def test_list_advice_awaiting_outcomes_filters_on_since() -> None:
+    repo = Repo()
+    old = make_record(as_of=date(2024, 1, 1))
+    new = make_record(as_of=date(2024, 5, 1))
+    for record in (old, new):
+        await repo.save_advice(record)
+
+    page = await repo.list_advice_awaiting_outcomes(
+        horizons=(5,), limit=10, since=date(2024, 5, 1)
+    )
+
+    assert [r.id for r in page] == [new.id]
+
+
+async def test_list_advice_hides_owner_only_kinds_from_everyone_else() -> None:
+    repo = Repo()
+    me, other = uuid4(), uuid4()
+    guide = make_record(kind="guide", user_id=other)
+    mine = make_record(kind="proposal", user_id=me)
+    theirs = make_record(kind="proposal", user_id=other)
+    orphan = make_record(kind="proposal", user_id=None)
+    for record in (guide, mine, theirs, orphan):
+        await repo.save_advice(record)
+
+    def ids(page):
+        return {r.id for r in page}
+
+    page, total = await repo.list_advice(limit=10, owner_only_kinds=("proposal",), viewer_id=me)
+    assert ids(page) == {guide.id, mine.id} and total == 2
+    page, total = await repo.list_advice(limit=10, owner_only_kinds=("proposal",))
+    assert ids(page) == {guide.id} and total == 1  # no viewer: no proposals, not even orphans
+    page, total = await repo.list_advice(limit=10)
+    assert total == 4  # no owner-only kinds: everything

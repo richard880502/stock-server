@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -15,6 +16,7 @@ from paper_support import THU, market_repo
 from quant_signal.adapters.rest import main as rest_main
 from quant_signal.adapters.rest.main import app, get_repository
 from quant_signal.adapters.rest.security import Principal, _get_repository, require_principal
+from quant_signal.application import advice_review
 from quant_signal.application.data_sync import TAIPEI
 from quant_signal.application.llm_analysis import (
     DEBATE_PROMPT_VERSION,
@@ -22,7 +24,7 @@ from quant_signal.application.llm_analysis import (
     STREAM_GUIDANCE_PROMPT_VERSION,
     AnalysisContextService,
 )
-from quant_signal.domain.advice import AdviceOutcome, AdviceRecord
+from quant_signal.domain.advice import ABANDON_AFTER_DAYS, AdviceOutcome, AdviceRecord
 from quant_signal.domain.models import User
 from quant_signal.settings import get_settings
 
@@ -370,6 +372,126 @@ async def test_record_detail_has_the_evidence_but_not_the_user(client) -> None:
     assert body["text"] == "理由" and body["signal_score"] == 70.0
     assert len(body["outcomes"]) == 2
     assert "user_id" not in body and str(ME) not in response.text
+
+
+async def test_a_later_backdated_rerun_keeps_the_earlier_sample(client) -> None:
+    valid = _advice(symbol="2330")
+    rerun = _advice(
+        symbol="2330", as_of=valid.as_of, created_at=valid.created_at + timedelta(hours=1),
+        backdated=True,
+    )  # fmt: skip
+    for record in (valid, rerun):
+        await client.repo.save_advice(record)
+    await client.repo.upsert_advice_outcomes([_outcome(valid), _outcome(rerun)])
+
+    body = client.get("/api/v1/ai-review/summary").json()
+
+    assert (body["scored"], body["pending"], body["excluded"]) == (1, 0, 1)
+
+
+async def test_requests_with_the_same_entry_session_are_one_sample(client) -> None:
+    friday = _advice(days_ago=12)
+    saturday = _advice(days_ago=11, created_at=friday.created_at + timedelta(hours=14))
+    for record in (friday, saturday):
+        await client.repo.save_advice(record)
+    await client.repo.upsert_advice_outcomes(
+        [
+            _outcome(friday, entry_date=friday.as_of, return_pct=-2.0),
+            _outcome(saturday, entry_date=friday.as_of, return_pct=4.0),
+        ]
+    )
+
+    body = client.get("/api/v1/ai-review/summary").json()
+
+    # the newer request is the sample; the duplicate is counted nowhere
+    assert (body["scored"], body["pending"], body["excluded"]) == (1, 0, 0)
+    assert body["total_records"] == 2
+    assert body["overall"]["avg_return_pct"] == 4.0
+
+
+async def test_an_abandoned_sample_is_excluded_not_pending(client) -> None:
+    abandoned = _advice(days_ago=ABANDON_AFTER_DAYS + 10, symbol="2330")
+    waiting = _advice(days_ago=30, symbol="2317")
+    for record in (abandoned, waiting):
+        await client.repo.save_advice(record)
+
+    body = client.get("/api/v1/ai-review/summary", params={"days": 365}).json()
+
+    assert (body["scored"], body["pending"], body["excluded"]) == (0, 1, 1)
+
+
+async def test_an_oversized_look_back_is_capped_with_a_warning(client, monkeypatch, caplog):
+    monkeypatch.setattr(advice_review, "MAX_SUMMARY_RECORDS", 2)
+    for days_ago in (5, 6, 7):
+        await client.repo.save_advice(_advice(days_ago=days_ago))
+
+    with caplog.at_level(logging.WARNING):
+        body = client.get("/api/v1/ai-review/summary").json()
+
+    assert body["total_records"] == 3 and body["pending"] == 2
+    assert "only the newest 2 are summarised" in caplog.text
+
+
+def test_the_summary_cap_is_twenty_thousand() -> None:
+    assert advice_review.MAX_SUMMARY_RECORDS == 20_000
+
+
+async def _seed_proposals(repo) -> dict[str, AdviceRecord]:
+    other = uuid4()
+    records = {
+        "guide": _advice(user_id=other),
+        "mine": _advice(kind="proposal", symbol="2412"),
+        "theirs": _advice(kind="proposal", symbol="2603", user_id=other),
+        "orphan": _advice(kind="proposal", symbol="1101", user_id=None),
+    }
+    for record in records.values():
+        await repo.save_advice(record)
+    await repo.upsert_advice_outcomes(
+        [_outcome(records[name]) for name in ("mine", "theirs", "orphan")]
+    )
+    return records
+
+
+def _listed(client) -> set[str]:
+    body = client.get("/api/v1/ai-review/records", params={"limit": 200}).json()
+    assert body["total"] == len(body["items"])
+    return {item["id"] for item in body["items"]}
+
+
+async def test_proposals_are_listed_only_for_their_owner(client) -> None:
+    records = await _seed_proposals(client.repo)
+    ids = {name: str(record.id) for name, record in records.items()}
+
+    assert _listed(client) == {ids["guide"], ids["mine"]}
+    Who.principal = Principal("api_key")
+    assert _listed(client) == {ids["guide"]}
+    Who.principal = Principal("user", user=_user(uuid4()))
+    assert _listed(client) == {ids["guide"]}
+
+
+async def test_someone_elses_proposal_answers_404(client) -> None:
+    records = await _seed_proposals(client.repo)
+    missing = client.get(f"/api/v1/ai-review/records/{uuid4()}")
+
+    def status(name: str) -> int:
+        response = client.get(f"/api/v1/ai-review/records/{records[name].id}")
+        if response.status_code == 404:
+            assert response.json() == missing.json()
+        return response.status_code
+
+    assert (status("guide"), status("mine"), status("theirs"), status("orphan")) == (
+        200, 200, 404, 404,
+    )  # fmt: skip
+    Who.principal = Principal("api_key")
+    assert (status("guide"), status("mine")) == (200, 404)
+
+
+async def test_the_summary_still_counts_every_proposal(client) -> None:
+    await _seed_proposals(client.repo)
+
+    body = client.get("/api/v1/ai-review/summary", params={"kind": "proposal"}).json()
+
+    assert body["total_records"] == 3 and body["scored"] == 3
 
 
 def test_unknown_record_is_404(client) -> None:

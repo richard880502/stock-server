@@ -6,10 +6,11 @@ outcomes and hands the flat ``ScoredSample`` rows in here; everything below is a
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
+from uuid import UUID
 
 from quant_signal.domain.advice import (
     AdviceRecord,
@@ -142,15 +143,21 @@ def _order(record: AdviceRecord) -> tuple[date, datetime, str]:
     return (record.as_of, record.created_at, str(record.id))
 
 
-def latest_per_sample_key(records: Sequence[AdviceRecord]) -> list[AdviceRecord]:
-    """Keep one record per ``(kind, symbol, as_of, prompt_version, model)``.
+def latest_per_sample_key(
+    records: Sequence[AdviceRecord], entry_dates: Mapping[UUID, date] | None = None
+) -> list[AdviceRecord]:
+    """Keep one record per ``(kind, symbol, day, prompt_version, model)``.
 
     Users often regenerate advice for the same stock and day; only the newest of those is
-    scored. The result is sorted by ``(as_of, created_at, str(id))`` ascending.
+    scored. ``day`` is the record's entry session from ``entry_dates`` when given there (a
+    Friday-evening and a Saturday request are the same moment), else its ``as_of``. The
+    result is sorted by ``(as_of, created_at, str(id))`` ascending.
     """
+    days = entry_dates or {}
     newest: dict[tuple[str, str, date, str, str], AdviceRecord] = {}
     for record in records:
-        key = (record.kind, record.symbol, record.as_of, record.prompt_version, record.model)
+        day = days.get(record.id, record.as_of)
+        key = (record.kind, record.symbol, day, record.prompt_version, record.model)
         current = newest.get(key)
         if current is None or _recency(record) > _recency(current):
             newest[key] = record
