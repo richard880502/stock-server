@@ -11,6 +11,8 @@ import {
   finishedWhilePolling,
   goalCounter,
   HISTORY_PAGE,
+  historyGroups,
+  historyLabel,
   historyLine,
   labErrorMessage,
   labGate,
@@ -65,6 +67,7 @@ export function StrategyLabView({
 }: StrategyLabViewProps) {
   const maxGoal = meta?.max_goal ?? 200;
   const line = meta ? historyLine(meta) : null;
+  const groups = meta ? historyGroups(meta) : null;
   const notice = GATE_NOTICE[gate];
   const formOff = gate !== "ready";
   const submittable = canSubmit(gate, goal, maxGoal, submitting);
@@ -78,6 +81,27 @@ export function StrategyLabView({
           通過檢查不代表未來一定獲利，這裡也不會下任何單。
         </p>
         {line && <p className="lab-history-line">{line}</p>}
+        {groups && (groups.unusable.length > 0 || groups.short.length > 0) && (
+          <details className="lab-history-details">
+            <summary>哪些指標的歷史比較短？</summary>
+            <p className="note">
+              策略只能從它用到的指標全部都有資料的那天開始回測。大部分指標涵蓋全部歷史；下面這些比較短，
+              資料會隨時間累積。
+            </p>
+            {groups.unusable.length > 0 && (
+              <p className="lab-history-group">
+                <strong>歷史還不夠、暫時不能回測：</strong>
+                {groups.unusable.map((metric) => metric.label).join("、")}
+              </p>
+            )}
+            {groups.short.length > 0 && (
+              <p className="lab-history-group">
+                <strong>可以回測，但期間較短：</strong>
+                {groups.short.map(historyLabel).join("、")}
+              </p>
+            )}
+          </details>
+        )}
       </section>
 
       {notice && (

@@ -11,6 +11,7 @@ const META: LabMeta = {
   llm_enabled: true,
   panel: { available: true, version: "v1", as_of: "2026-12-04", first_day: "2020-01-02", sample_dates: 312 },
   metrics: [],
+  min_history_dates: {},
   hold_choices: [20],
   top_min: 5,
   top_max: 50,
@@ -128,6 +129,71 @@ describe("StrategyLabView", () => {
     const html = render({ gate: labGate(true, meta), meta, goal: "x" });
     expect(html).toContain("尚未設定 AI 模型");
     expect(html).toMatch(/<textarea[^>]*disabled=""/);
+  });
+
+  it("no metric history: the short-history details stay hidden", () => {
+    expect(render()).not.toContain("哪些指標的歷史比較短");
+    const meta: LabMeta = {
+      ...META,
+      metrics: [
+        {
+          key: "pe",
+          label: "本益比",
+          group: "value",
+          unit: "倍",
+          kind: "number",
+          description: "股價相對每股盈餘",
+          history_from: null,
+          history_dates: null,
+        },
+      ],
+    };
+    expect(render({ meta })).not.toContain("哪些指標的歷史比較短");
+  });
+
+  it("metrics with a short history are listed in the details", () => {
+    const meta: LabMeta = {
+      ...META,
+      panel: { ...META.panel, sample_dates: 67 },
+      min_history_dates: { "5": 7, "20": 22, "60": 62 },
+      metrics: [
+        {
+          key: "market_cap",
+          label: "市值",
+          group: "size",
+          unit: "億元",
+          kind: "number",
+          description: "股票市場價值",
+          history_from: "2026-11-27",
+          history_dates: 2,
+        },
+        {
+          key: "pe",
+          label: "本益比",
+          group: "value",
+          unit: "倍",
+          kind: "number",
+          description: "股價相對每股盈餘",
+          history_from: "2025-11-21",
+          history_dates: 51,
+        },
+        {
+          key: "ret_20",
+          label: "近 20 日報酬",
+          group: "momentum",
+          unit: "%",
+          kind: "number",
+          description: "近 20 個交易日的報酬",
+          history_from: "2025-07-28",
+          history_dates: 67,
+        },
+      ],
+    };
+    const html = render({ meta });
+    expect(html).toContain("哪些指標的歷史比較短");
+    expect(html).toContain("歷史還不夠、暫時不能回測：</strong>市值");
+    expect(html).toContain("本益比（51 個取樣日，2025-11-21 起）");
+    expect(html).not.toContain("近 20 日報酬（");
   });
 
   it("API-key session: sign-in note", () => {

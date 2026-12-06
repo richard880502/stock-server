@@ -434,3 +434,25 @@
     top: var(--space-4);
   }
 }
+
+/* ---- Which metrics have a short history --------------------------------- */
+
+.lab-history-details {
+  margin-top: 8px;
+}
+
+.lab-history-details summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  color: var(--text-3);
+}
+
+.lab-history-group {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.lab-limited {
+  margin-top: 4px;
+}

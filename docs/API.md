@@ -326,22 +326,28 @@ can be tested.
 
 `LabMeta`: `llm_enabled`, `panel` (`available`, `version`, `as_of`, `first_day`, `sample_dates`),
 the `metrics` a strategy may use (`key`, `label`, `group`, `unit`, `kind` number / bool / score,
-`description`), the limits (`hold_choices` 5 / 20 / 60, `top_min` 5, `top_max` 50, `max_filters`
-8, `max_goal` 300) and fixed `notes`.
+`description`, `history_from` (date or null), `history_dates` (number; 0 = no usable history yet,
+null = not recorded)), the limits (`hold_choices` 5 / 20 / 60, `top_min` 5, `top_max` 50,
+`max_filters` 8, `max_goal` 300, `min_history_dates` (`{"5": 7, "20": 22, "60": 62}`)) and fixed
+`notes`.
 
 ### `POST /api/v1/strategy-lab/proposals`
 
 Body `{"goal": "..."}` (1-300 characters). The model is called with the goal and the metric
 catalogue; an invalid answer is fed back once with the reasons. Returns a `StrategyRun`:
 `queued` when a valid strategy was accepted, `rejected` (with `errors` and the raw `proposal`,
-`attempts` = 2) when it was still invalid. Counts against the per-user daily LLM quota (the same
+`attempts` = 2) when it was still invalid. Rules the stored history cannot test are refused the same
+way: a metric with no history, or fewer sample dates than the holding period needs
+(`limits.min_history_dates`); the reasons go back to the model in the same single correction round.
+Counts against the per-user daily LLM quota (the same
 one as the other AI routes). Refusals happen before the model is called and use no quota.
 
 ### `POST /api/v1/strategy-lab/runs`
 
 Body `{"spec": {...}}`: a strategy written by hand (`name`, `filters`, `sort`, `order`, `top_n`,
 `hold_sessions`, `rationale`). No model call. Returns a `queued` `StrategyRun` (`source` =
-`manual`).
+`manual`). A strategy using a metric with no history, or fewer sample dates than the holding period
+needs (`limits.min_history_dates`), is refused with **422** and the reasons.
 
 If the user already has a `done` run with the same rules (the fingerprint ignores name and
 rationale) computed on the current stored history, that run is returned instead of a new one.
@@ -354,7 +360,11 @@ status, goal, name, verdict level and headline and the curve's total / excess re
 ### `GET /api/v1/strategy-lab/runs/{id}`
 
 One `StrategyRun`: `spec` (labels resolved), `result` (horizons, equity curve, latest picks,
-notes), `verdict` (level, headline, checks, caveats), `tried_before` (distinct strategies the
+`sample_dates` / `first_day` / `last_day` of the period really tested, `history_dates` (sample dates
+in the whole stored history), `limited_by` (`{key, label, first_day}` of the metrics that made the
+test start later, empty when it covers the whole history), notes), `verdict` (level, headline,
+checks, caveats; the check `enough_history` is present only when the test starts late, is not ok
+when fewer than 26 sample dates were tested, and then caps the level at `weak`), `tried_before` (distinct strategies the
 user had already tried: the more are tried on the same history, the likelier one looks good by
 chance), `error` when failed.
 
@@ -373,7 +383,7 @@ chance), `error` when failed.
 | 403 | API key or anonymous caller |
 | 404 | unknown run, or another user's run |
 | 409 | the stored history is not ready yet (the factor study has not finished a run for the current screener version) |
-| 422 | empty goal, or a manual strategy that fails validation (`detail` is the list of messages) |
+| 422 | empty goal, or a manual strategy that fails validation, or rules the stored history cannot test (`detail` is the list of messages) |
 | 429 | the daily LLM quota is used up (proposals), more than 3 runs queued or running, or more than 60 new runs in the Taipei day |
 | 502 | the model call failed (nothing is stored) |
 | 503 | the model is not configured |

@@ -170,3 +170,43 @@ def test_system_prompt_content_and_length() -> None:
     assert "JSON" in SYSTEM_PROMPT
     assert "metrics" in SYSTEM_PROMPT
     assert len(SYSTEM_PROMPT) <= 2500
+
+
+def test_build_payload_without_history_leaves_the_new_fields_out() -> None:
+    payload = build_payload("目標", build_catalogue(METRICS, SCORES))
+    assert all("history_dates" not in item for item in payload["metrics"])
+    assert "min_history_dates" not in payload["limits"]
+    assert "sample_dates" not in payload
+
+
+def test_build_payload_reports_history_dates_and_min_history_dates() -> None:
+    catalogue = build_catalogue(METRICS, SCORES)
+    payload = build_payload(
+        "目標",
+        catalogue,
+        history_dates={catalogue[0].key: 51},
+        sample_dates=67,
+        min_history_dates={5: 7, 20: 22, 60: 62},
+    )
+    metrics = payload["metrics"]
+    assert [item["history_dates"] for item in metrics] == [51, 0, 0, 0, 0]
+    assert payload["sample_dates"] == 67
+    assert payload["limits"]["min_history_dates"] == {"5": 7, "20": 22, "60": 62}
+
+
+def test_build_payload_with_history_is_json_able() -> None:
+    payload = build_payload(
+        "目標",
+        build_catalogue(METRICS, SCORES),
+        history_dates={"pe_ratio": 51},
+        sample_dates=67,
+        min_history_dates={5: 7},
+    )
+    text = json.dumps(payload, ensure_ascii=False)
+    assert json.loads(text)["sample_dates"] == 67
+    assert json.loads(text)["limits"]["min_history_dates"] == {"5": 7}
+
+
+def test_system_prompt_mentions_the_history_fields() -> None:
+    assert "history_dates" in SYSTEM_PROMPT
+    assert "min_history_dates" in SYSTEM_PROMPT

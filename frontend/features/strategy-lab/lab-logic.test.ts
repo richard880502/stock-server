@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import { ApiError, RateLimitError } from "@/lib/api/errors";
-import type { LabMeta } from "@/lib/api/strategy-lab-types";
+import type { LabMeta, LabMetric } from "@/lib/api/strategy-lab-types";
 import {
   canSubmit,
   finishedWhilePolling,
   goalCounter,
+  historyGroups,
+  historyLabel,
   historyLine,
   labErrorMessage,
   labGate,
@@ -21,12 +23,42 @@ const META: LabMeta = {
   panel: { available: true, version: "v1", as_of: "2026-12-04", first_day: "2020-01-02", sample_dates: 312 },
   metrics: [],
   hold_choices: [20, 60],
+  min_history_dates: {},
   top_min: 5,
   top_max: 50,
   max_filters: 8,
   max_goal: 200,
   notes: [],
 };
+
+/** A small meta with the history fields filled in, so the grouping rules can be tested. */
+function metaWith(metrics: LabMetric[], sampleDates = 67): LabMeta {
+  return {
+    llm_enabled: true,
+    panel: { available: true, version: "v", as_of: "2026-12-04", first_day: "2025-07-28", sample_dates: sampleDates },
+    metrics,
+    hold_choices: [5, 20, 60],
+    min_history_dates: { "5": 7, "20": 22, "60": 62 },
+    top_min: 5,
+    top_max: 50,
+    max_filters: 8,
+    max_goal: 200,
+    notes: [],
+  };
+}
+
+function metric(key: string, historyDates: number | null, historyFrom: string | null = null): LabMetric {
+  return {
+    key,
+    label: key,
+    group: "估值",
+    unit: "倍",
+    kind: "number",
+    description: "",
+    history_from: historyFrom,
+    history_dates: historyDates,
+  };
+}
 
 describe("parseView / viewHref", () => {
   it("?view=lab opens the lab, everything else the single-stock page", () => {
@@ -67,6 +99,49 @@ describe("labGate / canSubmit", () => {
   it("writes the stored-history line only when history exists", () => {
     expect(historyLine(META)).toBe("歷史到 2026-12-04，共 312 個取樣日");
     expect(historyLine({ ...META, panel: { ...META.panel, available: false } })).toBeNull();
+  });
+});
+
+describe("historyGroups", () => {
+  it("is null when the stored history is not available", () => {
+    const meta = metaWith([metric("pe", 51)]);
+    expect(historyGroups({ ...meta, panel: { ...meta.panel, available: false } })).toBeNull();
+  });
+
+  it("is null when no metric records its history", () => {
+    expect(historyGroups(metaWith([metric("pe", null), metric("pb", null)]))).toBeNull();
+  });
+
+  it("splits metrics by how far back they go", () => {
+    const groups = historyGroups(
+      metaWith([metric("a", 0), metric("b", 2), metric("c", 51, "2025-11-21"), metric("d", 67)]),
+    );
+    expect(groups?.unusable.map((item) => item.key)).toEqual(["a", "b"]);
+    expect(groups?.short.map((item) => item.key)).toEqual(["c"]);
+  });
+
+  it("sorts short metrics by history_dates ascending, ties keep the catalogue order", () => {
+    const groups = historyGroups(
+      metaWith([metric("a", 51), metric("b", 22), metric("c", 22), metric("d", 67)]),
+    );
+    expect(groups?.short.map((item) => item.key)).toEqual(["b", "c", "a"]);
+  });
+
+  it("skips metrics without a recorded history while grouping the others", () => {
+    const groups = historyGroups(metaWith([metric("a", null), metric("b", 3), metric("c", 67)]));
+    expect(groups?.unusable.map((item) => item.key)).toEqual(["b"]);
+    expect(groups?.short).toEqual([]);
+  });
+});
+
+describe("historyLabel", () => {
+  it("names the first sample date when it is known", () => {
+    expect(historyLabel(metric("pe", 51, "2025-11-21"))).toBe("pe（51 個取樣日，2025-11-21 起）");
+  });
+
+  it("falls back to the date count alone", () => {
+    expect(historyLabel(metric("pe", 51))).toBe("pe（51 個取樣日）");
+    expect(historyLabel(metric("pe", null))).toBe("pe（0 個取樣日）");
   });
 });
 

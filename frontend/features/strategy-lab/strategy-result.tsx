@@ -90,18 +90,35 @@ export function StrategyVerdictCard({ verdict }: { verdict: StrategyVerdict }) {
   );
 }
 
+/** Why the test starts later than the stored history does (empty string when it does not). */
+export function limitedText(result: StrategyResult): string {
+  if (result.limited_by.length === 0) return "";
+  const names = result.limited_by.map((item) => `「${item.label}」`).join("、");
+  const day = result.limited_by[0].first_day;
+  const tail =
+    result.history_dates === null
+      ? ""
+      : `（全部歷史有 ${result.history_dates} 個取樣日）`;
+  return `${names}從 ${day} 才有資料，所以這個策略從那天開始回測${tail}。`;
+}
+
 /** The measured result of one run: the sample, the curve, the horizons and the latest list. */
 export function StrategyNumbers({ result, name }: { result: StrategyResult; name?: string }) {
   const curve = result.curve;
   return (
     <section className="lab-numbers" aria-label="回測數字">
       <p className="note">
-        歷史範圍 <span className="num">{result.first_day}</span> 到{" "}
+        回測期間 <span className="num">{result.first_day}</span> 到{" "}
         <span className="num">{result.last_day}</span>，共{" "}
         <span className="num">{result.sample_dates}</span> 個取樣日；其中{" "}
         <span className="num">{result.dates_with_picks}</span> 個選得出足夠的股票，平均每次{" "}
         <span className="num">{result.avg_picks.toFixed(1)}</span> 檔。
       </p>
+      {result.limited_by.length > 0 && (
+        <p className="note lab-limited">
+          {limitedText(result)}
+        </p>
+      )}
       {curve && (
         <>
           <dl className="lab-stat-grid">
@@ -255,7 +272,7 @@ export function StrategyRunView({ run }: { run: StrategyRun }) {
           {run.spec && <StrategyRules spec={run.spec} />}
           {isPending(run.status) && (
             <p className="lab-status" role="status">
-              {STATUS_TEXT[run.status]}：系統正在用固定的回測程式計算，通常一分鐘內完成。
+              {STATUS_TEXT[run.status]}：系統正在用固定的回測程式計算，通常幾十秒內完成。
             </p>
           )}
           {run.status === "failed" && (
