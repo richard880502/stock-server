@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from quant_signal.application.news_matching import headline_hash
 from quant_signal.domain.media import FeedNewsItem, FeedState, MediaRawRow, NewsDaily
+from quant_signal.domain.regulator import STATE_SOURCE_PREFIX
 from quant_signal.infrastructure.db.etf_models import EtfDailyRow
 from quant_signal.infrastructure.db.models import (
     FetchCoverageRow,
@@ -365,10 +366,13 @@ class NewsMediaRepositoryMixin:
         return list((await self.session.execute(statement)).scalars().all())
 
     async def news_feed_first_ok(self, before: datetime) -> datetime | None:
-        """The first successful whole-feed poll known before ``before`` (search state excluded)."""
+        """The first successful whole-feed poll known before ``before`` (search state and the
+        regulator feeds excluded: their polls say nothing about media coverage)."""
         cls = NewsFeedStateRow
         statement = select(func.min(cls.first_ok_at)).where(
-            cls.first_ok_at < before, ~cls.url.like("search:%")
+            cls.first_ok_at < before,
+            ~cls.url.like("search:%"),
+            ~cls.source.like(f"{STATE_SOURCE_PREFIX}%"),
         )
         return (await self.session.execute(statement)).scalar_one_or_none()
 

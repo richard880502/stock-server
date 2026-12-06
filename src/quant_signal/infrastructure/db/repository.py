@@ -90,6 +90,7 @@ from quant_signal.infrastructure.db.prices import (
     read_latest,
     read_minutes,
 )
+from quant_signal.infrastructure.db.regulator_repository import RegulatorRepositoryMixin
 from quant_signal.infrastructure.db.short_data_repository import ShortDataRepositoryMixin
 from quant_signal.infrastructure.db.social_repository import SocialRepositoryMixin
 from quant_signal.infrastructure.db.timeline_repository import TimelineRepositoryMixin
@@ -119,6 +120,7 @@ class PostgresQuantRepository(
     TimelineRepositoryMixin,
     SocialRepositoryMixin,
     AdviceRepositoryMixin,
+    RegulatorRepositoryMixin,
     FactorStudyRepositoryMixin,
 ):
     def __init__(self, session: AsyncSession) -> None:

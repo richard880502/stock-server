@@ -6,6 +6,7 @@ import { usePolled } from "@/features/paper/use-paper-data";
 import { useDashboard } from "@/lib/dashboard-context";
 import { listAccounts } from "@/lib/api/paper";
 import { useWatchlist } from "@/lib/use-watchlist";
+import { RegulatorCard } from "@/features/regulator/regulator-card";
 import { HeatCard } from "@/features/sentiment/heat-card";
 import { CandidatesCard } from "./candidates-card";
 import { InternationalCard } from "./international-card";
@@ -59,6 +60,7 @@ export function TodayView() {
       </div>
       {/* Full-width row of its own: the 8/4 grids above and below keep their shape. */}
       <HeatCard />
+      <RegulatorCard />
       <div className={`today-lower${hasSide ? "" : " solo"}`}>
         <SectorsCard />
         {hasSide && (
