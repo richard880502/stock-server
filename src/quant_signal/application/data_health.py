@@ -82,6 +82,10 @@ FEEDS = {
     "google_news_rss": ("news:google", "Google 新聞搜尋 RSS"),
 }
 OTHER_FEED = ("news:other", "其他新聞來源")
+# The regulator's own feeds keep their state in the same table under ``fsc:<kind>``; they
+# have a request budget of their own and are not news.
+REGULATOR_FEED_PREFIX = "fsc:"
+REGULATOR_FEED = ("regulator:fsc", "金管會公告 RSS")
 OTHER_COVERAGE = ("coverage:other", "其他來源")
 _NO_RUNS = PttDay()
 # Coverage sources that are internal bookkeeping, not an outside party.
@@ -98,6 +102,7 @@ class SourceCaps:
 
     ptt_daily: int = 120
     news_feeds_daily: int = 240
+    regulator_daily: int = 24
     llm_per_user_daily: int = 20
     shioaji_kbars_session: int = 150
     shioaji_ticks_session: int = 8
@@ -446,7 +451,10 @@ class DataHealthService:
         # News feeds: only today's counter is kept (reset every day).
         feeds_by_source: dict[str, tuple[str, list]] = {}
         for feed in facts.feeds:
-            key, name = FEEDS.get(feed.source, OTHER_FEED)
+            if feed.source.startswith(REGULATOR_FEED_PREFIX):
+                key, name = REGULATOR_FEED
+            else:
+                key, name = FEEDS.get(feed.source, OTHER_FEED)
             feeds_by_source.setdefault(key, (name, []))[1].append(feed)
         for source in sorted(feeds_by_source):
             feed_name, feeds = feeds_by_source[source]
@@ -458,8 +466,12 @@ class DataHealthService:
                     key=source,
                     name=feed_name,
                     mode="requests",
-                    cap=None,
-                    cap_note=f"所有新聞來源合計每天上限 {self.caps.news_feeds_daily} 次",
+                    cap=self.caps.regulator_daily if source == REGULATOR_FEED[0] else None,
+                    cap_note=(
+                        "每天請求上限（與新聞來源分開計算）"
+                        if source == REGULATOR_FEED[0]
+                        else f"所有新聞來源合計每天上限 {self.caps.news_feeds_daily} 次"
+                    ),
                     blocked_now=bool(blocked),
                     blocked_until=until,
                     note="只保留當天的請求數，前幾天沒有紀錄",

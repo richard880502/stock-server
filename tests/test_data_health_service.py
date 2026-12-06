@@ -450,6 +450,22 @@ def test_a_thin_night_series_is_not_missing_on_a_night_the_file_had_no_row_for_i
     assert dataset(gap, "intl_spx_night").missing_run == 1
 
 
+def test_the_regulator_feeds_are_one_named_source_with_their_own_cap_not_news():
+    now = at(MON, time(12))
+    facts = SourceFacts(
+        feeds=[
+            FeedFact("fsc:press", "https://regulator.example/a", "ok", 200, MON, 3, None, 0, now),
+            FeedFact("fsc:penalty", "https://regulator.example/b", "ok", 200, MON, 3, None, 0, now),
+        ],
+    )
+    report = run(FakeRepository(facts=facts), now)
+    assert [s for s in report.sources if s.key == "news:other"] == []
+    (fsc,) = [s for s in report.sources if s.key == "regulator:fsc"]
+    assert fsc.name == "金管會公告 RSS" and fsc.cap == 24
+    assert fsc.days[-1].requests == 6
+    assert "fsc:" not in report.model_dump_json()
+
+
 def test_unnamed_feeds_and_unknown_sources_get_generic_opaque_entries():
     now = at(MON, time(12))
     secret_host = "rss:feeds.corp.internal.example"

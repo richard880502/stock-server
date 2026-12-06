@@ -210,6 +210,11 @@ ALLOWED = {
     "infrastructure/providers/news.py",
     "settings.py",
     "workers/news.py",
+    # The data-health page reports whether the feeds were reached (requests, blocks): the
+    # collector's status, never a notice's content.
+    "adapters/rest/data_health.py",
+    "application/data_health.py",
+    "application/data_health_catalogue.py",
 }
 # Modules that decide what an AI sees, what a score counts or what a screen ranks by.
 SEALED = [

@@ -82,6 +82,8 @@ EXCLUDED_TABLES: dict[str, str] = {
     "social_state": "封鎖狀態",
     "social_runs": "由「PTT 股票板」監看",
     "news_feed_state": "新聞源的連線狀態（顯示在外部來源表）",
+    "regulator_notices": "主管機關公告：沒有新公告的日子是正常的，連線狀態顯示在外部來源表",
+    "factor_study_reports": "運算結果，不是收錄的資料",
     "fetch_coverage": "收錄紀錄本身",
     "sync_jobs": "同步工作紀錄（顯示在外部來源表）",
     "usage_counters": "使用者的用量（顯示在外部來源表）",

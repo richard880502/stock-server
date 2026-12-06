@@ -47,6 +47,7 @@ def caps_from_settings(settings: Settings) -> SourceCaps:
     return SourceCaps(
         ptt_daily=settings.social_ptt_daily_budget,
         news_feeds_daily=settings.news_feed_requests_per_day,
+        regulator_daily=settings.regulator_feed_requests_per_day,
         llm_per_user_daily=settings.quota_llm_per_day,
         shioaji_kbars_session=settings.quotes_backfill_intraday_max,
         shioaji_ticks_session=TICKS_SESSION_CAP,
