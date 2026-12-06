@@ -427,8 +427,8 @@ class _Accumulator:
                     self.pick_days.setdefault((key, horizon), []).append(result)
 
     def history(self, days: list[date]) -> dict[str, date]:
-        """Per key, the first of ``days`` (the dates added, in order) from which it has values
-        on every later one; a key with too few values on the newest date is left out."""
+        """Per key, the first of ``days`` (the dates added, in order) on which enough stocks
+        have a value; a key that never has is left out."""
         found: dict[str, date] = {}
         for key, counts in self.value_counts.items():
             start = history_start(days, counts)

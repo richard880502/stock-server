@@ -368,6 +368,45 @@ async def test_a_busy_strategy_queue_does_not_hold_up_single_backtests(monkeypat
         await task
 
 
+async def test_an_error_in_one_queue_is_logged_and_neither_loop_stops(monkeypatch, caplog) -> None:
+    from quant_signal.workers import backtests as worker
+
+    calls: list[str] = []
+
+    async def single() -> bool:
+        calls.append("single")
+        if calls.count("single") == 1:
+            raise RuntimeError("database went away")
+        return False
+
+    async def strategy() -> bool:
+        calls.append("strategy")
+        if calls.count("strategy") == 2:
+            raise RuntimeError("database went away")
+        return False
+
+    async def warm() -> None:
+        return None
+
+    monkeypatch.setattr(worker, "process_once", single)
+    monkeypatch.setattr(worker, "process_strategy_once", strategy)
+    monkeypatch.setattr(worker, "warm_strategy_market", warm)
+    monkeypatch.setattr(
+        worker, "get_settings", lambda: SimpleNamespace(backtest_poll_seconds=0.005)
+    )
+    with caplog.at_level("ERROR"):
+        task = asyncio.create_task(worker.run_backtests_forever())
+        await asyncio.sleep(0.08)
+        assert not task.done()  # neither failure ended the worker
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert calls.count("single") >= 3 and calls.count("strategy") >= 4
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("single-symbol backtest queue" in text for text in messages)
+    assert any("strategy lab queue" in text for text in messages)
+
+
 # ------------------------------------------------------------------ the stored snapshot
 
 

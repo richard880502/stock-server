@@ -40,18 +40,20 @@ def count_values(
 def history_start(
     days: Sequence[date], counts: Sequence[int], *, minimum: int = MIN_VALUES
 ) -> date | None:
-    """The first date from which every later date has at least ``minimum`` values.
+    """The first date on which at least ``minimum`` stocks have a value, or None when no date
+    has (the metric cannot be used at all).
 
-    ``days`` ascend and ``counts`` align with them. None when the newest date has too few
-    (the metric cannot be used at all). A gap in the middle moves the start after the gap, so
-    the answer is always one unbroken stretch that ends on the newest date.
+    ``days`` ascend and ``counts`` align with them. Before this date no rule that reads the
+    metric can list ``minimum`` stocks, so leaving those dates out of a test changes nothing
+    it measures. A later date with too few values (a week the source was missing) stays inside
+    the test: the rules simply list nothing that day, exactly as when every date is measured.
     """
-    start: date | None = None
-    for day, count in zip(reversed(days), reversed(counts), strict=True):
-        if count < minimum:
-            break
-        start = day
-    return start
+    if len(days) != len(counts):
+        raise ValueError("days and counts must have the same length")
+    for day, count in zip(days, counts, strict=True):
+        if count >= minimum:
+            return day
+    return None
 
 
 def window_start(keys: Iterable[str], history: Mapping[str, date]) -> tuple[date | None, list[str]]:

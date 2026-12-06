@@ -158,7 +158,14 @@ async def process_all_once() -> bool:
 
 async def _single_forever(poll_seconds: float) -> None:
     while True:
-        if not await process_once():
+        try:
+            processed = await process_once()
+        except Exception:
+            # Must not end the other queue's loop: that would cancel a job it is in the
+            # middle of and leave it "running" for good.
+            logger.exception("single-symbol backtest queue: pass failed, trying again")
+            processed = False
+        if not processed:
             await asyncio.sleep(poll_seconds)
 
 
@@ -166,7 +173,12 @@ async def _strategy_forever(poll_seconds: float) -> None:
     loop = asyncio.get_running_loop()
     warmed_at: float | None = None
     while True:
-        if await process_strategy_once():
+        try:
+            processed = await process_strategy_once()
+        except Exception:
+            logger.exception("strategy lab queue: pass failed, trying again")
+            processed = False
+        if processed:
             continue
         if warmed_at is None or loop.time() - warmed_at >= WARM_EVERY_SECONDS:
             await warm_strategy_market()
