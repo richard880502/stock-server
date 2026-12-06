@@ -128,3 +128,7 @@ class FactorStudyReport(BaseModel):
     metrics: list[MetricRecord]
     presets: list[SelectionRecord]
     curves: list[StudyCurve] = []
+    # Per metric and score key, the first sample date on which enough stocks have a value
+    # (``quant/panel_history``); a key that is absent has no usable history. None for a report
+    # computed before this was recorded.
+    history: dict[str, date] | None = None

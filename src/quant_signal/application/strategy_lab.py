@@ -14,8 +14,8 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock_time
 from functools import cache
@@ -30,6 +30,7 @@ from quant_signal.application.factor_study import (
     build_hold_curves,
     complete_sessions,
     forward_returns,
+    hold_benchmarks,
 )
 from quant_signal.application.llm_analysis import LLMClient
 from quant_signal.application.screener import SnapshotRow, select_rows, snapshot_value
@@ -41,6 +42,7 @@ from quant_signal.domain.strategy_lab import (
     LabPanel,
     StrategyFilterOut,
     StrategyHorizon,
+    StrategyLimit,
     StrategyPick,
     StrategyResult,
     StrategyRun,
@@ -51,6 +53,7 @@ from quant_signal.domain.strategy_lab import (
     VerdictCheck,
 )
 from quant_signal.quant import factor_study as maths
+from quant_signal.quant.panel_history import min_history_dates, window_start
 from quant_signal.quant.screener import FACTOR_LABELS, METRICS, SCORE_KEYS, VERSION
 from quant_signal.quant.strategy_panel import PanelRow, decode_day
 from quant_signal.quant.strategy_prompt import (
@@ -70,7 +73,7 @@ from quant_signal.quant.strategy_spec import (
     StrategySpec,
     parse_strategy,
 )
-from quant_signal.quant.strategy_verdict import Verdict, VerdictInput, judge
+from quant_signal.quant.strategy_verdict import MIN_PERIODS, Verdict, VerdictInput, judge
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +177,27 @@ def parse_spec(raw: object) -> tuple[StrategySpec | None, list[str]]:
     return spec, errors[:MAX_ERRORS]
 
 
+def _checked(raw: object, history: PanelHistory | None) -> tuple[StrategySpec | None, list[str]]:
+    """``parse_spec``, then whether the stored history can test the rules at all."""
+    spec, errors = parse_spec(raw)
+    if spec is not None:
+        problems = history_problems(spec, history)
+        if problems:
+            return None, problems[:MAX_ERRORS]
+    return spec, errors
+
+
+def _prompt_history(history: PanelHistory | None) -> dict[str, Any]:
+    """What the model is told about the history (nothing when it is not recorded)."""
+    if history is None:
+        return {}
+    return {
+        "history_dates": {entry.key: history.dates(entry.key) for entry in lab_catalogue()},
+        "sample_dates": len(history.days),
+        "min_history_dates": {hold: hold_minimum(hold) for hold in HOLD_CHOICES},
+    }
+
+
 def spec_out(spec: StrategySpec) -> StrategySpecOut:
     """A validated strategy in display form (labels and units from the catalogue)."""
     by_key = {entry.key: entry for entry in lab_catalogue()}
@@ -215,6 +239,71 @@ class PanelState:
     @property
     def batch(self) -> UUID | None:
         return None if self.report is None else self.report.id
+
+
+@dataclass(frozen=True)
+class PanelHistory:
+    """How far back each metric goes in the stored history."""
+
+    days: tuple[date, ...]  # every stored sample date, oldest first
+    start: Mapping[str, date]  # per metric key, the first date it has data on
+
+    def dates_from(self, day: date) -> int:
+        return sum(1 for item in self.days if item >= day)
+
+    def dates(self, key: str) -> int:
+        """Sample dates the metric has data on (0: no usable history)."""
+        return self.dates_from(self.start[key]) if key in self.start else 0
+
+
+async def panel_history(repository: Any, state: PanelState) -> PanelHistory | None:
+    """None while nothing can be tested, and for a history stored before this was recorded
+    (every metric is then taken to go all the way back, as it was before)."""
+    if not state.available or state.report is None or state.report.history is None:
+        return None
+    days = await repository.panel_days(state.report.id)
+    return PanelHistory(days=tuple(days), start=dict(state.report.history))
+
+
+def spec_keys(spec: StrategySpec) -> list[str]:
+    """Every metric the rules read: the filters and the sort."""
+    return sorted({item.key for item in spec.filters} | {spec.sort})
+
+
+def hold_minimum(hold_sessions: int) -> int:
+    """The fewest sample dates a strategy held this long needs before it can be judged."""
+    return min_history_dates(hold_sessions, step=maths.STEP, min_periods=MIN_PERIODS)
+
+
+def history_problems(spec: StrategySpec, history: PanelHistory | None) -> list[str]:
+    """Why the stored history cannot test these rules (empty: it can, or it is unknown)."""
+    if history is None:
+        return []
+    by_key = {entry.key: entry for entry in lab_catalogue()}
+
+    def name(key: str) -> str:
+        return f"「{by_key[key].label}」（{key}）" if key in by_key else key
+
+    keys = spec_keys(spec)
+    start, missing = window_start(keys, history.start)
+    problems = [
+        f"{name(key)}目前還沒有累積足夠的歷史資料，不能用來回測，請改用其他指標" for key in missing
+    ]
+    if start is None:
+        return problems
+    have, need = history.dates_from(start), hold_minimum(spec.hold_sessions)
+    if have < need:
+        late = "、".join(name(key) for key in keys if history.start[key] == start)
+        opening = f"{late}從 {start.isoformat()} 才有資料，只有 {have} 個取樣日"
+        shorter = [str(hold) for hold in HOLD_CHOICES if hold_minimum(hold) <= have]
+        if shorter:
+            problems.append(
+                f"{opening}；持有 {spec.hold_sessions} 個交易日至少需要 {need} 個取樣日才能判斷，"
+                f"請把持有天數改成 {' 或 '.join(shorter)}，或改用歷史較長的指標"
+            )
+        else:
+            problems.append(f"{opening}，還不夠回測，請改用其他指標")
+    return problems
 
 
 async def panel_state(repository: Any) -> PanelState:
@@ -307,11 +396,79 @@ def measure_day(
     )
 
 
+def _empty_measure(day: date, universe: tuple[str, ...]) -> _DayMeasure:
+    """A date before the strategy's metrics exist: no list, only the universe of the day."""
+    return _DayMeasure(
+        day=day, universe=universe, picks=(), pick_days=dict.fromkeys(maths.HORIZONS)
+    )
+
+
+def _universe_of(payload: bytes) -> tuple[str, ...]:
+    return tuple(row.symbol for row in decode_day(payload) if _in_universe(row))
+
+
 @dataclass(frozen=True)
 class BacktestOutcome:
     result: StrategyResult
     verdict: Verdict
     batch: UUID
+
+
+@dataclass(frozen=True)
+class Market:
+    """The price side of one stored history: the same for every strategy tested on it."""
+
+    batch: UUID
+    days: tuple[date, ...]  # the stored sample dates
+    sessions: list[date]  # every complete session up to the newest sample date
+    forwards: dict[str, np.ndarray]  # per symbol [sample date, horizon]
+    daily: dict[str, np.ndarray]  # per symbol, aligned to ``sessions``
+    # Per sample date read so far, the liquid universe of that date (symbols only).
+    universe: dict[date, tuple[str, ...]] = field(default_factory=dict)
+    # Per holding length used so far, the universe held that way (``hold_benchmarks``).
+    benchmarks: dict[int, dict[int, np.ndarray]] = field(default_factory=dict)
+
+
+class MarketCache:
+    """Keeps the newest history's ``Market`` in memory (about 10 MB) so that only the first
+    backtest after a new study, or after a restart, reads every price again. A history never
+    changes once it is published, so the batch id is the whole key."""
+
+    def __init__(self) -> None:
+        self._held: Market | None = None
+
+    def get(self, batch: UUID) -> Market | None:
+        held = self._held
+        return held if held is not None and held.batch == batch else None
+
+    def put(self, market: Market) -> None:
+        self._held = market
+
+
+async def load_market(repository: Any, report: Any, days: Sequence[date]) -> Market:
+    # Only the sessions the study itself had: prices published after the newest sample date
+    # would hold the last list for however long the study has not rerun, and the same rules
+    # would give different numbers from one day to the next.
+    sessions = [day for day in await complete_sessions(repository) if day <= report.as_of]
+    position = {day: index for index, day in enumerate(sessions)}
+    if not days or any(day not in position for day in days):
+        raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
+    entries = [position[day] + maths.LAG for day in days]
+    forwards, daily = await forward_returns(repository, sessions, entries)
+    return Market(
+        batch=report.id, days=tuple(days), sessions=sessions, forwards=forwards, daily=daily
+    )
+
+
+async def warm_market(repository: Any, cache: MarketCache) -> bool:
+    """Load the current history's prices ahead of the first backtest; True when it loaded."""
+    state = await panel_state(repository)
+    if not state.available or state.report is None or cache.get(state.report.id) is not None:
+        return False
+    cache.put(
+        await load_market(repository, state.report, await repository.panel_days(state.report.id))
+    )
+    return True
 
 
 class StrategyBacktest:
@@ -322,10 +479,13 @@ class StrategyBacktest:
         repository: Any,
         *,
         release: Callable[[], Awaitable[None]] | None = None,
+        cache: MarketCache | None = None,
     ) -> None:
-        """``release`` is awaited between dates so a long run holds no transaction open."""
+        """``release`` is awaited between dates so a long run holds no transaction open;
+        ``cache`` lets consecutive runs on the same history share the prices."""
         self.repository = repository
         self._release = release
+        self._cache = cache
 
     async def _pause(self) -> None:
         if self._release is not None:
@@ -338,30 +498,76 @@ class StrategyBacktest:
             raise PanelUnavailable("歷史資料正在重新整理，暫時無法回測，請稍後再試")
         report, batch = state.report, state.report.id
         days = await self.repository.panel_days(batch)
-        # Only the sessions the study itself had: prices published after the newest sample
-        # date would hold the last list for however long the study has not rerun, and the
-        # same rules would give different numbers from one day to the next.
-        sessions = [day for day in await complete_sessions(self.repository) if day <= report.as_of]
-        position = {day: index for index, day in enumerate(sessions)}
-        if not days or any(day not in position for day in days):
-            raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
-        entries = [position[day] + maths.LAG for day in days]
-        forwards, daily = await forward_returns(self.repository, sessions, entries)
+        market = None if self._cache is None else self._cache.get(batch)
+        if market is None or list(market.days) != days:
+            market = await load_market(self.repository, report, days)
+            if self._cache is not None:
+                self._cache.put(market)
         await self._pause()
+
+        # The test starts on the first sample date every metric of the rules has data on.
+        # Before it no rule that reads those metrics can list MIN_PICKS stocks, so those
+        # dates are not read at all: only who was in the universe then is needed, for the
+        # benchmark the curve is compared with.
+        first, limits = 0, []
+        if report.history is not None:
+            start, missing = window_start(spec_keys(spec), report.history)
+            if start is None:
+                names = "、".join(f"「{_label(key)}」" for key in missing)
+                raise PanelUnavailable(f"這個策略用到的{names}目前沒有歷史資料，無法回測")
+            first = next((i for i, day in enumerate(days) if day >= start), len(days))
+            if first >= len(days):
+                raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
+            if first > 0:
+                limits = [
+                    StrategyLimit(key=key, label=_label(key), first_day=report.history[key])
+                    for key in spec_keys(spec)
+                    if report.history[key] == start
+                ]
 
         measures: list[_DayMeasure] = []
         for sample, day in enumerate(days):
+            known = market.universe.get(day)
+            if sample < first and known is not None:
+                measures.append(_empty_measure(day, known))
+                continue
             payload = await self.repository.load_panel_day(batch, day)
             if payload is None:
                 raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
-            measures.append(
-                await asyncio.to_thread(self._measure, day, payload, sample, forwards, spec)
-            )
+            if sample < first:
+                measure = _empty_measure(day, await asyncio.to_thread(_universe_of, payload))
+            else:
+                measure = await asyncio.to_thread(
+                    self._measure, day, payload, sample, market.forwards, spec
+                )
+            market.universe[day] = measure.universe
+            measures.append(measure)
             del payload
             await self._pause()
 
+        benchmarks = market.benchmarks.get(spec.hold_sessions)
+        if benchmarks is None:
+            # The same for every strategy held this long: worked out once per history.
+            benchmarks = await asyncio.to_thread(
+                hold_benchmarks,
+                market.sessions,
+                market.daily,
+                [(m.day, m.universe) for m in measures],
+                hold_sessions=spec.hold_sessions,
+            )
+            market.benchmarks[spec.hold_sessions] = benchmarks
         outcome = await asyncio.to_thread(
-            self._summarize, spec, report, days, sessions, daily, measures, tried_before
+            self._summarize,
+            spec,
+            report,
+            days,
+            market.sessions,
+            market.daily,
+            measures,
+            tried_before,
+            first,
+            limits,
+            benchmarks,
         )
         return BacktestOutcome(result=outcome[0], verdict=outcome[1], batch=batch)
 
@@ -380,8 +586,15 @@ class StrategyBacktest:
         daily: dict[str, np.ndarray],
         measures: list[_DayMeasure],
         tried_before: int,
+        first: int = 0,
+        limits: Sequence[StrategyLimit] = (),
+        benchmarks: dict[int, np.ndarray] | None = None,
     ) -> tuple[StrategyResult, Verdict]:
-        split_day = report.params.split_day
+        """``days`` is the whole stored history and ``measures`` aligns with it; the strategy
+        is tested from ``days[first]`` on (the dates before it hold no list)."""
+        tested = days[first:]
+        # A test that starts later than the history is split into its own two halves.
+        split_day = tested[maths.split_index(len(tested))] if first else report.params.split_day
         horizons: list[StrategyHorizon] = []
         for horizon in maths.HORIZONS:
             summary = maths.summarize_selection(
@@ -415,16 +628,19 @@ class StrategyBacktest:
             {STRATEGY_KEY: [(m.day, tuple(symbol for symbol, _ in m.picks)) for m in measures]},
             hold_sessions=spec.hold_sessions,
             top_n=spec.top_n,
+            benchmarks=benchmarks,
         )
         curve: StudyCurve | None = curves[0] if curves else None
-        with_picks = sum(1 for m in measures if len(m.picks) >= maths.MIN_PICKS)
-        avg_picks = round(float(np.mean([len(m.picks) for m in measures])), 4)
+        with_picks = sum(1 for m in measures[first:] if len(m.picks) >= maths.MIN_PICKS)
+        avg_picks = round(float(np.mean([len(m.picks) for m in measures[first:]])), 4)
         result = StrategyResult(
             panel_version=report.version,
             as_of=days[-1],
-            first_day=days[0],
+            first_day=tested[0],
             last_day=days[-1],
-            sample_dates=len(days),
+            sample_dates=len(tested),
+            history_dates=len(days),
+            limited_by=list(limits),
             dates_with_picks=with_picks,
             avg_picks=avg_picks,
             horizons=horizons,
@@ -435,7 +651,7 @@ class StrategyBacktest:
         held = next((h for h in horizons if h.horizon == spec.hold_sessions), None)
         verdict = judge(
             VerdictInput(
-                sample_dates=len(days),
+                sample_dates=len(tested),
                 dates_with_picks=with_picks,
                 avg_picks=avg_picks,
                 periods=None if curve is None else curve.periods,
@@ -452,9 +668,17 @@ class StrategyBacktest:
                 excess_late_pct=None if held is None else held.excess_late_pct,
                 cost_paid_pct=None if curve is None else curve.cost_paid_pct,
                 tried_before=tried_before,
+                history_dates=len(days),
+                history_from=limits[0].first_day.isoformat() if limits else None,
+                history_metrics=tuple(item.label for item in limits),
             )
         )
         return result, verdict
+
+
+def _label(key: str) -> str:
+    """The metric's display name (the key itself when it is not in the catalogue)."""
+    return next((entry.label for entry in lab_catalogue() if entry.key == key), key)
 
 
 def verdict_out(verdict: Verdict) -> StrategyVerdict:
@@ -495,6 +719,7 @@ class StrategyLab:
     async def meta(self) -> LabMeta:
         state = await panel_state(self.repository)
         report = state.report
+        history = await panel_history(self.repository, state)
         return LabMeta(
             llm_enabled=self.llm_enabled,
             panel=LabPanel(
@@ -512,10 +737,13 @@ class StrategyLab:
                     unit=e.unit,
                     kind=e.kind,  # type: ignore[arg-type]
                     description=e.description,
+                    history_from=None if history is None else history.start.get(e.key),
+                    history_dates=None if history is None else history.dates(e.key),
                 )
                 for e in lab_catalogue()
             ],
             hold_choices=list(HOLD_CHOICES),
+            min_history_dates={str(hold): hold_minimum(hold) for hold in HOLD_CHOICES},
             top_min=MIN_TOP,
             top_max=MAX_TOP,
             max_filters=MAX_FILTERS,
@@ -557,20 +785,25 @@ class StrategyLab:
         await self.check_can_propose(user_id)
         if self.client is None:
             raise LabNotConfigured("AI 策略功能尚未設定，目前無法使用")
+        history = await panel_history(self.repository, await panel_state(self.repository))
         catalogue = lab_catalogue()
+        context = _prompt_history(history)
         raw = storable(
-            await self.client.complete_json(SYSTEM_PROMPT, build_payload(goal, catalogue))
+            await self.client.complete_json(
+                SYSTEM_PROMPT, build_payload(goal, catalogue, **context)
+            )
         )
         attempts = 1
-        spec, errors = parse_spec(raw)
+        spec, errors = _checked(raw, history)
         if spec is None:
             raw = storable(
                 await self.client.complete_json(
-                    SYSTEM_PROMPT, build_payload(goal, catalogue, previous=raw, errors=errors)
+                    SYSTEM_PROMPT,
+                    build_payload(goal, catalogue, previous=raw, errors=errors, **context),
                 )
             )
             attempts = 2
-            spec, errors = parse_spec(raw)
+            spec, errors = _checked(raw, history)
         proposal = raw if isinstance(raw, dict) else None
         model = self.client.model_name
         if spec is None:
@@ -593,7 +826,8 @@ class StrategyLab:
         )
 
     async def submit(self, user_id: UUID, raw_spec: object) -> StrategyRun:
-        spec, errors = parse_spec(storable(raw_spec))
+        history = await panel_history(self.repository, await panel_state(self.repository))
+        spec, errors = _checked(storable(raw_spec), history)
         if spec is None:
             raise LabInvalid(errors)
         return await self._queue(
@@ -703,6 +937,7 @@ async def run_next_strategy(
     *,
     clock: Callable[[], datetime] | None = None,
     release: Callable[[], Awaitable[None]] | None = None,
+    cache: MarketCache | None = None,
 ) -> bool:
     """Put stuck runs back, claim the oldest queued run and finish it; False when none."""
     now = clock or (lambda: datetime.now(UTC))
@@ -721,7 +956,7 @@ async def run_next_strategy(
         if spec is None:
             await repository.fail_strategy_run(run.id, now=now(), error=FAILED_SPEC)
         else:
-            outcome = await StrategyBacktest(repository, release=release).run(
+            outcome = await StrategyBacktest(repository, release=release, cache=cache).run(
                 spec, tried_before=run.tried_before
             )
             await repository.finish_strategy_run(

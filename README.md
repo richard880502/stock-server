@@ -1222,7 +1222,8 @@ backtest result is never fed back to the model, and nothing places an order.
    reasons.
 3. An accepted strategy is stored as a run with status `queued`.
 4. The backtest worker (`quant-signal-worker`) picks it up, runs the backtest, and stores the
-   result and the verdict (`done`), or the reason it could not run (`failed`).
+   result and the verdict (`done`), or the reason it could not run (`failed`). The worker runs its
+   two queues side by side, so a single-symbol backtest does not wait for a strategy run to finish.
 5. The page polls `GET /api/v1/strategy-lab/runs/{id}` and shows the rules, the verdict with every
    check, the numbers, the equity curve and the list on the newest sample date.
 
@@ -1231,12 +1232,45 @@ backtest result is never fed back to the model, and nothing places an order.
 Rebuilding a whole-market snapshot for every sample date takes minutes, so the factor study (see
 the previous section) now stores each sample date's snapshot in the table `screener_panel_days`
 (zlib-compressed JSON, about 0.5 MB per date, 67 dates at the time of writing). A strategy backtest
-only reads these; one run takes about 13 seconds on the developer machine.
+only reads these. The worker keeps the prices of the current stored history in memory (sessions,
+daily and forward returns, each date's universe, the benchmark per holding length: about 10 MB), so
+only the first backtest after a new study or a restart reads every price, and it loads them ahead of
+time when idle. One backtest then takes about 2 seconds on the developer machine (about 13 seconds
+before, and less for a strategy that starts late).
+
+The factor study also records, per metric and score key, the first sample date on which at least 5
+stocks have a value (`FactorStudyReport.history`, a `{key: date}` map; a key that is absent has no
+usable history, and it is `null` for a report computed before this existed, which makes the study
+rerun once). Many metrics do not exist on every sample date: some need
+more price history (120-day returns), some only began to be collected later (P/E, P/B and dividend
+yield, valuation percentiles, the value score, distance from the 52-week high, futures, securities
+lending, day trading, market value, holder distribution).
 
 The stored history belongs to one factor study report: when the study reruns, the old dates are
 removed, and the lab reports "not ready" (`409`) until a complete set exists. After a new
 deployment the lab is therefore unavailable until the study has run once (it runs outside
 08:00-15:00 Taipei time on weekdays).
+
+### How far back each metric goes
+
+A strategy is tested from the first sample date all of its metrics exist on, not from the start of
+the stored history: dates without data would otherwise count against it and end the run as
+`insufficient`. `result.sample_dates`, `first_day` and `last_day` describe the period really tested,
+`result.history_dates` is the number of sample dates in the whole stored history, and
+`result.limited_by` names the metrics that made the test start later (`{key, label, first_day}`;
+empty when it covers the whole history). Leaving the earlier dates out changes no measured number:
+no rule that reads a metric can list 5 stocks on a date the metric has under 5 values, so horizons,
+equity curve and the list are identical, and only the early/late split is taken inside the tested
+period. A later date on which the metric is missing stays inside the test and simply lists nothing,
+as it would when every date is measured.
+
+Rules the history cannot test are refused before anything runs: a metric with no history, or fewer
+sample dates than the holding period needs (`min_history_dates`: 7 for 5 sessions, 22 for 20, 62 for
+60, i.e. enough for 6 holding periods). For an AI proposal the reasons are fed back to the model once
+(the same single correction round as other validation errors); for a manual strategy it is a 422 with
+the reasons. The model is told each metric's `history_dates`, the total `sample_dates` and
+`limits.min_history_dates` in its payload, and the prompt tells it to prefer metrics with a long
+history and to say in the rationale when it replaced or dropped a condition for that reason.
 
 ### What is measured
 
@@ -1246,8 +1280,10 @@ average turnover of at least NT$20 million) of the same date over 5, 20 and 60 s
 that, an equity curve that really holds the list at equal weight, rebalances every holding period
 and pays fees and transaction tax. Stocks under disposition (處置股) are always left out.
 
-A built-in preset run through the lab reproduces the factor study's own numbers exactly (checked for
-all 13 presets on real data).
+A built-in preset run through the lab reproduces the factor study's own numbers exactly, including
+presets whose metrics start late (checked on real data for the 12 of the 13 presets that can be
+tested; one uses a metric with no history yet). The one difference: for a test that starts late the
+early/late split is taken inside the tested period.
 
 ### The verdict
 
@@ -1263,10 +1299,17 @@ The stability checks: beat the universe in at least half of the holding periods;
 both the earlier and the later part of the sample; still ahead when the start is shifted by one to
 three weeks; maximum drawdown no more than 10 percentage points deeper than the universe's.
 
+When the test starts late there is one more check, `enough_history`: it is not ok when fewer than 26
+sample dates (about half a year) were tested, and a failed check means the level can be at most
+`weak`.
+
 ### Limits
 
 - The history is about a year and a half and mostly a rising market. A `pass` describes that period
   only.
+- At the time of writing 33 of the 90 metrics have less history than the stored history itself and
+  15 more cannot be tested at all yet (market value, holder distribution, foreign holding and
+  others whose collection began recently); this grows as data accumulates.
 - Every strategy a user tests is tried on the same history; the more are tried, the more likely one
   looks good by chance. Each result states how many different strategies the user had already
   tested.

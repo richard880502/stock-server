@@ -45,12 +45,18 @@ export type StrategyHorizon = {
 
 export type StrategyPick = { symbol: string; name: string };
 
+/** A metric of the strategy that only has data from `first_day` on, so the test starts there. */
+export type StrategyLimit = { key: string; label: string; first_day: string };
+
 export type StrategyResult = {
   panel_version: string;
   as_of: string;
   first_day: string;
   last_day: string;
   sample_dates: number;
+  /** Sample dates in the whole stored history (more than sample_dates when limited_by is not empty). */
+  history_dates: number | null;
+  limited_by: StrategyLimit[];
   dates_with_picks: number;
   avg_picks: number;
   horizons: StrategyHorizon[];
@@ -110,6 +116,10 @@ export type LabMetric = {
   unit: string;
   kind: "number" | "bool" | "score";
   description: string;
+  /** First sample date the metric has data on; null when it has none or it is not recorded. */
+  history_from: string | null;
+  /** Sample dates the metric has data on; 0 = no usable history yet; null = not recorded. */
+  history_dates: number | null;
 };
 
 export type LabPanel = {
@@ -125,6 +135,8 @@ export type LabMeta = {
   panel: LabPanel;
   metrics: LabMetric[];
   hold_choices: number[];
+  /** Per holding length (as text, e.g. "20"), the fewest sample dates a strategy's metrics must cover. */
+  min_history_dates: Record<string, number>;
   top_min: number;
   top_max: number;
   max_filters: number;

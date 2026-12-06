@@ -44,8 +44,16 @@ async def test_the_same_rules_as_a_preset_give_the_same_numbers_as_the_study() -
     print(f"one strategy backtest on the synthetic market: {seconds:.2f}s")  # noqa: T201
     result = outcome.result
     assert outcome.batch == report.id
-    assert result.sample_dates == report.params.sample_dates
-    assert (result.first_day, result.last_day) == (report.params.first_day, report.params.last_day)
+    # The composite score starts three sample dates into this market, so the test does too.
+    assert result.history_dates == report.params.sample_dates == 26
+    assert result.sample_dates == 23
+    assert [(item.key, item.first_day) for item in result.limited_by] == [
+        ("composite", report.history["composite"])
+    ]
+    assert (result.first_day, result.last_day) == (
+        report.history["composite"],
+        report.params.last_day,
+    )
 
     preset = {p.horizon: p for p in report.presets if p.key == "balanced"}
     assert preset  # the study measured the preset
@@ -59,14 +67,14 @@ async def test_the_same_rules_as_a_preset_give_the_same_numbers_as_the_study() -
             "excess_pct",
             "median_excess_pct",
             "win_share",
-            "excess_early_pct",
-            "excess_late_pct",
             "worst_excess_pct",
             "down_market_dates",
             "excess_down_market_pct",
             "raw_down_market_pct",
         ):
             assert getattr(horizon, field) == getattr(record, field), field
+        # A test that starts late is split into its own two halves, not the study's.
+        assert horizon.excess_early_pct is not None
 
     curve = next(c for c in report.curves if c.key == "balanced")
     assert result.curve is not None

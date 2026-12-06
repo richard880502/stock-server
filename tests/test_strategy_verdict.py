@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from quant_signal.quant.strategy_verdict import Check, Verdict, VerdictInput, judge
+from quant_signal.quant.strategy_verdict import (
+    MIN_HISTORY_DATES,
+    Check,
+    Verdict,
+    VerdictInput,
+    judge,
+)
 
 
 def _base(**overrides: object) -> VerdictInput:
@@ -263,3 +269,87 @@ def test_caveats_for_cost_and_previous_tries() -> None:
 def test_no_cost_caveat_when_cost_missing() -> None:
     verdict = judge(_base(cost_paid_pct=None, tried_before=0))
     assert len(verdict.caveats) == 2
+
+
+def test_enough_history_skipped_when_the_history_fields_are_defaults() -> None:
+    verdict = judge(_base())
+    assert "enough_history" not in _codes(verdict)
+
+
+def test_enough_history_ok_when_the_sample_covers_half_a_year() -> None:
+    verdict = judge(
+        _base(
+            history_metrics=("本益比",),
+            history_from="2025-11-21",
+            history_dates=67,
+            sample_dates=51,
+            dates_with_picks=51,
+        )
+    )
+    item = _check(verdict, "enough_history")
+    assert item.ok is True
+    assert item.text == (
+        "「本益比」從 2025-11-21 才有資料，所以只回測了之後的 51 個取樣日"
+        "（全部歷史有 67 個）。"
+    )
+    assert verdict.level == "pass"
+
+
+def test_enough_history_too_short_makes_the_verdict_weak() -> None:
+    verdict = judge(
+        _base(
+            history_metrics=("借券餘額變化", "當沖比"),
+            history_from="2026-09-04",
+            history_dates=67,
+            sample_dates=13,
+            dates_with_picks=13,
+        )
+    )
+    item = _check(verdict, "enough_history")
+    assert item.ok is False
+    assert item.text.startswith(
+        "「借券餘額變化」、「當沖比」從 2026-09-04 才有資料，所以只回測了之後的 13 個取樣日"
+        "（全部歷史有 67 個），不到半年"
+    )
+    assert verdict.level == "weak"
+
+
+def test_enough_history_appears_after_enough_periods_when_insufficient() -> None:
+    verdict = judge(
+        _base(
+            periods=3,
+            history_metrics=("本益比",),
+            history_from="2025-11-21",
+            history_dates=67,
+        )
+    )
+    assert _codes(verdict) == ["enough_picks", "enough_periods", "enough_history"]
+    assert verdict.level == "insufficient"
+
+
+def test_min_history_dates_is_half_a_year_of_weekly_samples() -> None:
+    assert MIN_HISTORY_DATES == 26
+
+
+def test_enough_history_at_the_boundary() -> None:
+    ok_verdict = judge(
+        _base(
+            history_metrics=("本益比",),
+            history_from="2025-11-21",
+            history_dates=67,
+            sample_dates=MIN_HISTORY_DATES,
+            dates_with_picks=MIN_HISTORY_DATES,
+        )
+    )
+    assert _check(ok_verdict, "enough_history").ok is True
+
+    short_verdict = judge(
+        _base(
+            history_metrics=("本益比",),
+            history_from="2025-11-21",
+            history_dates=67,
+            sample_dates=MIN_HISTORY_DATES - 1,
+            dates_with_picks=MIN_HISTORY_DATES - 1,
+        )
+    )
+    assert _check(short_verdict, "enough_history").ok is False

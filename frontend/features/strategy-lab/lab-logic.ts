@@ -1,7 +1,7 @@
 // Pure decisions for the strategy lab section: what to show, when to poll, which message to use.
 // No React, no DOM, no fetching, so each rule can be tested on its own.
 import { ApiError } from "@/lib/api/errors";
-import type { LabMeta, StrategyStatus } from "@/lib/api/strategy-lab-types";
+import type { LabMeta, LabMetric, StrategyStatus } from "@/lib/api/strategy-lab-types";
 import { isPending } from "./describe";
 
 export const POLL_INTERVAL_MS = 3000;
@@ -69,6 +69,40 @@ export function goalCounter(goal: string, maxGoal: number): string {
 export function historyLine(meta: LabMeta): string | null {
   if (!meta.panel.available || !meta.panel.as_of) return null;
   return `歷史到 ${meta.panel.as_of}，共 ${meta.panel.sample_dates} 個取樣日`;
+}
+
+export type HistoryGroups = {
+  /** Metrics that cannot be tested at all yet: fewer sample dates than the shortest holding needs. */
+  unusable: LabMetric[];
+  /** Metrics that can be tested, but on fewer sample dates than the whole history. */
+  short: LabMetric[];
+};
+
+/** Which metrics have less history than the stored history itself; null when it is not recorded. */
+export function historyGroups(meta: LabMeta): HistoryGroups | null {
+  if (!meta.panel.available) return null;
+  const recorded = meta.metrics.filter((metric) => metric.history_dates !== null);
+  if (recorded.length === 0) return null;
+  const values = Object.values(meta.min_history_dates);
+  const least = values.length > 0 ? Math.min(...values) : 1;
+  const unusable: LabMetric[] = [];
+  const short: LabMetric[] = [];
+  for (const metric of recorded) {
+    const dates = metric.history_dates ?? 0;
+    if (dates < least) unusable.push(metric);
+    else if (dates < meta.panel.sample_dates) short.push(metric);
+  }
+  // Array#sort is stable, so metrics with the same count keep the catalogue order.
+  short.sort((a, b) => (a.history_dates ?? 0) - (b.history_dates ?? 0));
+  return { unusable, short };
+}
+
+/** "本益比（51 個取樣日，2025-11-21 起）" for a metric with a shorter history. */
+export function historyLabel(metric: LabMetric): string {
+  if (metric.history_from !== null) {
+    return `${metric.label}（${metric.history_dates} 個取樣日，${metric.history_from} 起）`;
+  }
+  return `${metric.label}（${metric.history_dates ?? 0} 個取樣日）`;
 }
 
 // ---- Polling ------------------------------------------------------------------------------------

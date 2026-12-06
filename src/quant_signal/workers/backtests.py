@@ -5,7 +5,7 @@ import asyncio
 import logging
 from datetime import datetime, time
 
-from quant_signal.application.strategy_lab import run_next_strategy
+from quant_signal.application.strategy_lab import MarketCache, run_next_strategy, warm_market
 from quant_signal.backtest import BacktestEngine
 from quant_signal.domain.models import Bar
 from quant_signal.infrastructure.db import PostgresQuantRepository, session_factory
@@ -125,12 +125,28 @@ async def process_once() -> bool:
         return True
 
 
+# The strategy lab's prices of the current history, kept between runs of this process.
+_market_cache = MarketCache()
+WARM_EVERY_SECONDS = 300.0
+
+
 async def process_strategy_once() -> bool:
     """Put stuck strategy-lab runs back, then run the oldest queued one (see
     ``application/strategy_lab``); True when a run was processed."""
     async with session_factory() as session:
         repository = PostgresQuantRepository(session)
-        return await run_next_strategy(repository, release=session.rollback)
+        return await run_next_strategy(repository, release=session.rollback, cache=_market_cache)
+
+
+async def warm_strategy_market() -> None:
+    """Read the current history's prices before anyone waits for them (after a restart or a
+    new factor study the first backtest would otherwise spend most of its time on this)."""
+    try:
+        async with session_factory() as session:
+            if await warm_market(PostgresQuantRepository(session), _market_cache):
+                logger.info("strategy lab: prices of the current history loaded")
+    except Exception:
+        logger.warning("strategy lab: could not load the prices ahead of time", exc_info=True)
 
 
 async def process_all_once() -> bool:
@@ -140,12 +156,41 @@ async def process_all_once() -> bool:
     return single or strategy
 
 
-async def run_backtests_forever() -> None:
-    settings = get_settings()
+async def _single_forever(poll_seconds: float) -> None:
     while True:
-        processed = await process_all_once()
+        try:
+            processed = await process_once()
+        except Exception:
+            # Must not end the other queue's loop: that would cancel a job it is in the
+            # middle of and leave it "running" for good.
+            logger.exception("single-symbol backtest queue: pass failed, trying again")
+            processed = False
         if not processed:
-            await asyncio.sleep(settings.backtest_poll_seconds)
+            await asyncio.sleep(poll_seconds)
+
+
+async def _strategy_forever(poll_seconds: float) -> None:
+    loop = asyncio.get_running_loop()
+    warmed_at: float | None = None
+    while True:
+        try:
+            processed = await process_strategy_once()
+        except Exception:
+            logger.exception("strategy lab queue: pass failed, trying again")
+            processed = False
+        if processed:
+            continue
+        if warmed_at is None or loop.time() - warmed_at >= WARM_EVERY_SECONDS:
+            await warm_strategy_market()
+            warmed_at = loop.time()
+        await asyncio.sleep(poll_seconds)
+
+
+async def run_backtests_forever() -> None:
+    """The two queues side by side, so a single-symbol backtest never waits for a strategy
+    run (which reads the whole market's history) to finish."""
+    poll = get_settings().backtest_poll_seconds
+    await asyncio.gather(_single_forever(poll), _strategy_forever(poll))
 
 
 async def run_forever() -> None:

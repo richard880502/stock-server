@@ -399,6 +399,7 @@ async def test_the_study_route_serves_the_current_report_and_the_notes(ranked_ma
         "metrics",
         "presets",
         "curves",
+        "history",
     }
     assert body["notes"][0].startswith("過去表現是用歷史資料回算的結果")
 

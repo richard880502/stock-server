@@ -11,6 +11,7 @@ import type {
   StrategyVerdict,
 } from "@/lib/api/strategy-lab-types";
 import {
+  limitedText,
   StrategyNumbers,
   StrategyRejected,
   StrategyRules,
@@ -79,6 +80,8 @@ const RESULT: StrategyResult = {
   first_day: "2025-01-02",
   last_day: "2026-01-02",
   sample_dates: 240,
+  history_dates: 240,
+  limited_by: [],
   dates_with_picks: 198,
   avg_picks: 19.4,
   horizons: HORIZONS,
@@ -201,7 +204,7 @@ describe("StrategyRunView", () => {
       createElement(StrategyRunView, { run: run({ status: "running", result: null, verdict: null }) }),
     );
     expect(html).toContain("你的需求：幫我找法人一直在買的股票");
-    expect(html).toContain("回測中：系統正在用固定的回測程式計算，通常一分鐘內完成。");
+    expect(html).toContain("回測中：系統正在用固定的回測程式計算，通常幾十秒內完成。");
     expect(html).not.toContain("lab-numbers");
     expect(html).not.toContain("期間報酬");
   });
@@ -210,7 +213,7 @@ describe("StrategyRunView", () => {
     const html = renderToStaticMarkup(
       createElement(StrategyRunView, { run: run({ status: "queued", result: null, verdict: null }) }),
     );
-    expect(html).toContain("排隊中：系統正在用固定的回測程式計算，通常一分鐘內完成。");
+    expect(html).toContain("排隊中：系統正在用固定的回測程式計算，通常幾十秒內完成。");
   });
 
   it("shows the failure reason", () => {
@@ -234,6 +237,61 @@ describe("StrategyRunView", () => {
 
   it("renders the whole done run without throwing", () => {
     expect(() => renderToStaticMarkup(createElement(StrategyRunView, { run: BASE_RUN }))).not.toThrow();
+  });
+
+  it("shows the limited sentence only when a metric starts late", () => {
+    const limited = run({
+      result: {
+        ...RESULT,
+        history_dates: 67,
+        limited_by: [{ key: "pe_ratio", label: "本益比", first_day: "2025-03-03" }],
+      },
+    });
+    expect(renderToStaticMarkup(createElement(StrategyRunView, { run: limited }))).toContain(
+      "「本益比」從 2025-03-03 才有資料，所以這個策略從那天開始回測（全部歷史有 67 個取樣日）。",
+    );
+    expect(renderToStaticMarkup(createElement(StrategyRunView, { run: BASE_RUN }))).not.toContain(
+      "才有資料",
+    );
+  });
+});
+
+describe("limitedText", () => {
+  it("is empty when nothing is limited", () => {
+    expect(limitedText(RESULT)).toBe("");
+  });
+
+  it("names one metric and the whole history", () => {
+    expect(
+      limitedText({
+        ...RESULT,
+        history_dates: 67,
+        limited_by: [{ key: "pe_ratio", label: "本益比", first_day: "2025-03-03" }],
+      }),
+    ).toBe("「本益比」從 2025-03-03 才有資料，所以這個策略從那天開始回測（全部歷史有 67 個取樣日）。");
+  });
+
+  it("joins two metrics", () => {
+    expect(
+      limitedText({
+        ...RESULT,
+        history_dates: 67,
+        limited_by: [
+          { key: "pe_ratio", label: "本益比", first_day: "2025-03-03" },
+          { key: "dividend_yield", label: "殖利率", first_day: "2025-03-03" },
+        ],
+      }),
+    ).toBe("「本益比」、「殖利率」從 2025-03-03 才有資料，所以這個策略從那天開始回測（全部歷史有 67 個取樣日）。");
+  });
+
+  it("drops the history count when it is unknown", () => {
+    expect(
+      limitedText({
+        ...RESULT,
+        history_dates: null,
+        limited_by: [{ key: "pe_ratio", label: "本益比", first_day: "2025-03-03" }],
+      }),
+    ).toBe("「本益比」從 2025-03-03 才有資料，所以這個策略從那天開始回測。");
   });
 });
 
@@ -281,12 +339,14 @@ describe("StrategyNumbers", () => {
 
   it("describes the sample in words", () => {
     const html = renderToStaticMarkup(createElement(StrategyNumbers, { result: RESULT }));
+    expect(html).toContain("回測期間");
     expect(html).toContain("2025-01-02");
     expect(html).toContain("2026-01-02");
     expect(html).toContain("個取樣日");
     expect(html).toContain("198");
     expect(html).toContain("19.4");
     expect(html).toContain("回測以收盤價成交，未考慮滑價。");
+    expect(html).not.toContain("才有資料");
   });
 
   it("draws the curve without throwing", () => {

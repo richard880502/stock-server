@@ -70,6 +70,14 @@ class StrategyPick(BaseModel):
     name: str
 
 
+class StrategyLimit(BaseModel):
+    """A metric of the strategy that only exists from ``first_day`` on, so the test starts there."""
+
+    key: str
+    label: str
+    first_day: date
+
+
 class StrategyResult(BaseModel):
     """What the deterministic backtest measured. Percent values are percent, not fractions."""
 
@@ -77,7 +85,11 @@ class StrategyResult(BaseModel):
     as_of: date  # the newest sample date
     first_day: date
     last_day: date
-    sample_dates: int  # sample dates in the stored history
+    sample_dates: int  # sample dates the strategy was tested on (``first_day`` to ``last_day``)
+    # Sample dates in the whole stored history. More than ``sample_dates`` when a metric of the
+    # strategy starts later than the history does; ``limited_by`` then names those metrics.
+    history_dates: int | None = None
+    limited_by: list[StrategyLimit] = Field(default_factory=list)
     dates_with_picks: int  # of those, dates on which the rules listed at least MIN_PICKS stocks
     avg_picks: float  # mean list size over all sample dates (0 counts)
     horizons: list[StrategyHorizon]
@@ -150,6 +162,10 @@ class LabMetric(BaseModel):
     unit: str
     kind: Literal["number", "bool", "score"]
     description: str
+    # The first sample date the metric has data on and how many sample dates that leaves.
+    # ``history_dates`` 0: no usable history yet. Both None: not recorded for this history.
+    history_from: date | None = None
+    history_dates: int | None = None
 
 
 class LabPanel(BaseModel):
@@ -168,6 +184,8 @@ class LabMeta(BaseModel):
     panel: LabPanel
     metrics: list[LabMetric]
     hold_choices: list[int]
+    # Per holding length (as text), the fewest sample dates a strategy's metrics must cover.
+    min_history_dates: dict[str, int] = Field(default_factory=dict)
     top_min: int
     top_max: int
     max_filters: int
