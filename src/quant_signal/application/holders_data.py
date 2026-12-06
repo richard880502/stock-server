@@ -265,7 +265,7 @@ async def refresh_holders_data(
                 await _record(repository, TDCC_SHAREHOLDING, slot, parsed, moment)
                 logger.info("tdcc shareholding: %s rows, %s new (%s)", parsed, new, slot)
 
-    live_failed = False
+    live_failed = live_worked = False
     if foreign_enabled and not throttled(FOREIGN_HOLDING):
         local = moment.astimezone(TAIPEI)
         today = local.date()
@@ -327,12 +327,16 @@ async def refresh_holders_data(
                 last_failure[FOREIGN_HOLDING] = moment
                 live_failed = True
                 break  # retry later; do not keep hitting an exchange that is failing
+        live_worked = worked
         if worked:
             written[FOREIGN_HOLDING] = total
+    # Like the valuation backfill, history waits for a pass in which the live window had
+    # nothing to fetch: the two never ask an exchange back to back.
     if (
         foreign_enabled
         and foreign_backfill_sessions > 0
         and not live_failed
+        and not live_worked
         and not trading_session_open(moment)
         and not throttled(FOREIGN_HOLDING)  # the live window is waiting out a failure
         and not throttled(FOREIGN_BACKFILL)
@@ -400,6 +404,11 @@ async def _backfill_foreign(
             todo.append((day, due))
         if len(todo) >= per_tick:
             break
+    if not todo:
+        # Nothing to fetch (done, or the missing days were already asked today): look again
+        # after ``retry_after`` instead of listing every session on each pass.
+        last_failure[FOREIGN_BACKFILL] = moment
+        return None
     total = 0
     for index, (day, due) in enumerate(todo):
         key = day.isoformat()
@@ -432,9 +441,10 @@ async def _backfill_foreign(
                 day_has_rows=day_has_rows,
                 past=True,
                 final=True,
+                expect_data=True,  # the day has prices, so it was a trading day
             )
         logger.info("foreign holding backfill %s: rows %s, %s new", day, counts, new)
         if failed:
             last_failure[FOREIGN_BACKFILL] = moment
             break
-    return total if todo else None
+    return total

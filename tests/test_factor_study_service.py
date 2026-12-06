@@ -486,8 +486,15 @@ async def test_the_study_runs_again_after_a_backfill_added_history_to_a_feed(
     assert await study_due(ranked_market, fetched + timedelta(minutes=5)) is False  # at work
     assert await study_due(ranked_market, quiet) is True
 
-    again = await _service(ranked_market).run()
+    later = FactorStudyService(  # a later clock: the newest report is the second one
+        ranked_market,
+        ScreenerSnapshotService(ranked_market),
+        clock=lambda: datetime(2027, 1, 2, tzinfo=UTC),
+    )
+    again = await later.run()
     assert again is not None and again.inputs is not None and again.inputs[dataset] == 13
+    newest = await ranked_market.latest_factor_study(VERSION)
+    assert newest is not None and newest.id == again.id
     assert await study_due(ranked_market, quiet) is False
 
 

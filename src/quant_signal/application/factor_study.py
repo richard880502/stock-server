@@ -60,15 +60,23 @@ MIN_CURVE_PERIODS = 6  # holding periods a curve needs before it is shown
 PRESET_DESIGNED_ON = {"potential": date(2026, 12, 5)}
 ALL_SESSIONS = 1_000_000  # "every stored session" for the calendar and history reads
 
+_EXCHANGES = ("twse", "tpex")
 # Input feeds whose past days are filled in gradually after they are switched on (their
-# fetch-coverage source and dataset, one record per day; the TWSE half stands for the feed).
+# fetch-coverage source and dataset per exchange, one record per day).
 # A report computed while such a feed was short has little history for the metrics that
 # need it, so the study runs again once the feed has grown and its backfill has gone quiet.
 INPUT_FEEDS: tuple[tuple[str, str], ...] = (
-    (holders_data.SOURCE, holders_data.foreign_dataset("twse")),
-    (short_data.SOURCE, short_data.coverage_dataset("backfill", (short_data.SBL, "twse"))),
+    *((holders_data.SOURCE, holders_data.foreign_dataset(exchange)) for exchange in _EXCHANGES),
+    *(
+        (short_data.SOURCE, short_data.coverage_dataset("backfill", (short_data.SBL, exchange)))
+        for exchange in _EXCHANGES
+    ),
+    # day trades are backfilled from TWSE only
     (short_data.SOURCE, short_data.coverage_dataset("backfill", (short_data.DAYTRADE, "twse"))),
-    (fundamentals_data.SOURCE, fundamentals_data.valuation_dataset("twse")),
+    *(
+        (fundamentals_data.SOURCE, fundamentals_data.valuation_dataset(exchange))
+        for exchange in _EXCHANGES
+    ),
 )
 INPUT_GROWTH = 10  # days a feed must have gained since the report (a week adds about five)
 INPUT_QUIET = timedelta(minutes=20)  # with no day fetched for this long, the backfill rests
