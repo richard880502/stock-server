@@ -70,14 +70,19 @@ def test_history_start_moves_to_the_date_the_metric_begins() -> None:
     assert history_start(days, [0, 0, 8]) == date(2025, 1, 20)
 
 
-def test_history_start_moves_past_a_gap_in_the_middle() -> None:
+def test_history_start_ignores_a_gap_in_the_middle() -> None:
     days = [date(2025, 1, 6), date(2025, 1, 13), date(2025, 1, 20), date(2025, 1, 27)]
-    assert history_start(days, [9, 9, 2, 9]) == date(2025, 1, 27)
+    assert history_start(days, [9, 9, 2, 9]) == date(2025, 1, 6)
 
 
-def test_history_start_is_none_when_the_newest_date_is_too_thin() -> None:
-    days = [date(2025, 1, 6), date(2025, 1, 13)]
-    assert history_start(days, [9, 4]) is None
+def test_history_start_ignores_a_thin_newest_date() -> None:
+    days = [date(2025, 1, 6), date(2025, 1, 13), date(2025, 1, 20)]
+    assert history_start(days, [9, 9, 2]) == date(2025, 1, 6)
+
+
+def test_history_start_is_none_when_no_date_has_enough() -> None:
+    days = [date(2025, 1, 6), date(2025, 1, 13), date(2025, 1, 20)]
+    assert history_start(days, [1, 0, 4]) is None
 
 
 def test_history_start_is_none_for_empty_inputs() -> None:

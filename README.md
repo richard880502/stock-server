@@ -1238,10 +1238,10 @@ only the first backtest after a new study or a restart reads every price, and it
 time when idle. One backtest then takes about 2 seconds on the developer machine (about 13 seconds
 before, and less for a strategy that starts late).
 
-The factor study also records, per metric and score key, the first sample date from which it has
-values for at least 5 stocks on every later sample date (`FactorStudyReport.history`, a `{key: date}`
-map; a key that is absent has no usable history, and it is `null` for a report computed before this
-existed, which makes the study rerun once). Many metrics do not exist on every sample date: some need
+The factor study also records, per metric and score key, the first sample date on which at least 5
+stocks have a value (`FactorStudyReport.history`, a `{key: date}` map; a key that is absent has no
+usable history, and it is `null` for a report computed before this existed, which makes the study
+rerun once). Many metrics do not exist on every sample date: some need
 more price history (120-day returns), some only began to be collected later (P/E, P/B and dividend
 yield, valuation percentiles, the value score, distance from the 52-week high, futures, securities
 lending, day trading, market value, holder distribution).
@@ -1261,7 +1261,8 @@ the stored history: dates without data would otherwise count against it and end 
 empty when it covers the whole history). Leaving the earlier dates out changes no measured number:
 no rule that reads a metric can list 5 stocks on a date the metric has under 5 values, so horizons,
 equity curve and the list are identical, and only the early/late split is taken inside the tested
-period.
+period. A later date on which the metric is missing stays inside the test and simply lists nothing,
+as it would when every date is measured.
 
 Rules the history cannot test are refused before anything runs: a metric with no history, or fewer
 sample dates than the holding period needs (`min_history_dates`: 7 for 5 sessions, 22 for 20, 62 for
