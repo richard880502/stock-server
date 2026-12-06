@@ -48,7 +48,7 @@ def install_sector_flow(app, get_repository: Callable) -> None:
         """One group's weekly series plus its top stocks by cumulative net buying."""
         result = await SectorFlowService(repository).detail(code, weeks=weeks, as_of=as_of)
         if result.group is None and result.weeks:
-            raise HTTPException(status_code=404, detail="Unknown industry group")
+            raise HTTPException(status_code=404, detail="找不到這個類股")
         return result
 
     app.include_router(router)

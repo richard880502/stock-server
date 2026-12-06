@@ -9,8 +9,10 @@ import math
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from quant_signal.application.sector_flow_ports import (
+    ConcentrationRow,
     GroupWeekRow,
     HolderChangeRow,
     HolderChanges,
@@ -18,6 +20,8 @@ from quant_signal.application.sector_flow_ports import (
     StockFlowRow,
 )
 from quant_signal.domain.models import MarketIndustry, MarketStockDay
+
+TAIPEI = ZoneInfo("Asia/Taipei")
 
 
 def _monday(day: date) -> date:
@@ -59,14 +63,23 @@ class MemorySectorFlowMixin:
     ) -> list[MarketWeekRow]:
         totals: dict[date, list[float]] = defaultdict(lambda: [0.0, 0.0])
         sessions: dict[date, set[date]] = defaultdict(set)
+        by_market: dict[tuple[date, str], set[date]] = defaultdict(set)
         for row in self._flow_rows(start, end, known_by):
             week = _monday(row.trading_date)
+            by_market[(week, row.market)].add(row.trading_date)
             totals[week][0] += row.turnover_value
             if row.symbol not in self.market_industries:
                 totals[week][1] += row.turnover_value
             sessions[week].add(row.trading_date)
         return [
-            MarketWeekRow(week, totals[week][0], totals[week][1], sorted(sessions[week]))
+            MarketWeekRow(
+                week,
+                totals[week][0],
+                totals[week][1],
+                sorted(sessions[week]),
+                sorted(by_market[(week, "TW")]),
+                sorted(by_market[(week, "TWO")]),
+            )
             for week in sorted(totals)
         ]
 
@@ -82,8 +95,10 @@ class MemorySectorFlowMixin:
             grouped[(week, self.market_industries[symbol].industry_code)].append((symbol, rows))
         out: list[GroupWeekRow] = []
         for (week, code), stocks in sorted(grouped.items()):
-            returns = [(_chained(rows), sum(r.turnover_value for r in rows) / len(rows))
-                       for _, rows in stocks]
+            returns = [
+                (_chained(rows), sum(r.turnover_value for r in rows) / len(rows))
+                for _, rows in stocks
+            ]
             known = [(value * 100, weight) for value, weight in returns if value is not None]
             weight_sum = sum(weight for _, weight in known)
             every = [row for _, rows in stocks for row in rows]
@@ -111,6 +126,33 @@ class MemorySectorFlowMixin:
             )
         return out
 
+    async def sector_flow_classification_date(self) -> date | None:
+        stamps = [item.available_at for item in self.market_industries.values()]
+        return max(stamps).astimezone(TAIPEI).date() if stamps else None
+
+    async def sector_flow_concentration(
+        self, *, start: date, end: date | None, known_by: datetime
+    ) -> list[ConcentrationRow]:
+        nets: dict[tuple[str, str], list[Any]] = {}
+        for row in self._flow_rows(start, end, known_by):
+            industry = self.market_industries.get(row.symbol)
+            if industry is None or row.total_net is None:
+                continue
+            entry = nets.setdefault((industry.industry_code, row.symbol), [0.0, row.name])
+            entry[0] += row.total_net * row.close
+            entry[1] = max(entry[1], row.name)
+        by_code: dict[str, list[tuple[float, str, str]]] = defaultdict(list)
+        for (code, symbol), (net, name) in nets.items():
+            by_code[code].append((abs(net), symbol, name))
+        out: list[ConcentrationRow] = []
+        for code, items in sorted(by_code.items()):
+            gross = sum(size for size, _, _ in items)
+            if gross <= 0:
+                continue
+            size, symbol, name = min(items, key=lambda item: (-item[0], item[1]))
+            out.append(ConcentrationRow(code, symbol, name, size / gross))
+        return out
+
     async def sector_flow_holders(
         self, *, start: date, end: date | None, known_by: datetime
     ) -> HolderChanges:
@@ -129,6 +171,8 @@ class MemorySectorFlowMixin:
         for row in sorted(self._flow_rows(start, end, known_by), key=lambda r: r.trading_date):
             newest_close[row.symbol] = row.close
         sums: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+        parts: dict[str, list[tuple[float, str, str]]] = defaultdict(list)
+        names = {row.symbol: row.name for row in self._flow_rows(start, end, known_by)}
         for symbol, rows in by_symbol.items():
             rows.sort(key=lambda r: r.data_date)
             first, last = rows[0], rows[-1]
@@ -138,15 +182,17 @@ class MemorySectorFlowMixin:
                 continue
             weight = last.total_shares * close
             bucket = sums[industry.industry_code]
-            bucket[0] += (last.pct_ge400 - first.pct_ge400) * weight
+            part = (last.pct_ge400 - first.pct_ge400) * weight
+            bucket[0] += part
             bucket[1] += weight
             bucket[2] += 1
+            parts[industry.industry_code].append((part, symbol, names.get(symbol, "")))
         return HolderChanges(
             weeks_available=len(dates),
             first_date=dates[0] if dates else None,
             last_date=dates[-1] if dates else None,
             groups=[
-                HolderChangeRow(code, total / weight, int(count))
+                _holder_row(code, total, weight, int(count), parts[code])
                 for code, (total, weight, count) in sorted(sums.items())
                 if weight > 0
             ],
@@ -180,6 +226,15 @@ class MemorySectorFlowMixin:
                 )
             )
         return out
+
+
+def _holder_row(
+    code: str, total: float, weight: float, count: int, parts: list[tuple[float, str, str]]
+) -> HolderChangeRow:
+    gross = sum(abs(part) for part, _, _ in parts)
+    top = min(parts, key=lambda item: (-abs(item[0]), item[1]))
+    share = abs(top[0]) / gross if gross > 0 else None
+    return HolderChangeRow(code, total / weight, count, top[1], top[2], share)
 
 
 def _sum_or_none(stocks: list[tuple[str, list[MarketStockDay]]], field: str) -> float | None:

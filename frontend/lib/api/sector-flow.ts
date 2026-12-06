@@ -12,14 +12,25 @@ export type SectorFlowRules = {
   streak_ratio: number;
   run_up_limit_pct: number;
   list_size: number;
+  /** Share of a cell's turnover that must have an institutional report to count. */
+  min_coverage: number;
+  /** Weeks with fewer sessions neither extend nor break a streak. */
+  short_week_sessions: number;
+  /** A top stock above this share of a group's net flow (or fewer than min_stocks) keeps it out of the lists. */
+  concentration_share: number;
+  min_stocks: number;
 };
 
 export type SectorFlowWeekInfo = {
   week_start: string;
   last_session: string;
+  /** Sessions with rows, and sessions the trading calendar expects. */
   sessions: number;
-  /** The week is still running: shown, but left out of every count and ranking. */
+  expected_sessions: number;
+  /** The week is not over or a session lacks TWSE / TPEx rows: shown, left out of every count. */
   partial: boolean;
+  /** Fewer sessions than the rules' short_week_sessions (a holiday week). */
+  short: boolean;
   market_turnover_value: number;
   unclassified_share: number;
 };
@@ -34,6 +45,8 @@ export type SectorFlowCell = {
   trust_net_value: number | null;
   dealer_net_value: number | null;
   total_net_value: number | null;
+  /** Share of the turnover that has an institutional report; below the minimum the net values are null. */
+  flow_coverage: number | null;
   net_share_of_turnover: number | null;
   return_equal_pct: number | null;
   return_weighted_pct: number | null;
@@ -59,6 +72,15 @@ export type SectorFlowGroup = {
   /** Percentage points; null while fewer than two weekly observations exist. */
   large_holder_change_pts: number | null;
   large_holder_stocks: number;
+  large_holder_top_symbol: string | null;
+  large_holder_top_name: string | null;
+  large_holder_top_share: number | null;
+  /** The stock with the largest absolute net flow over the window and its share of the group's gross flow. */
+  top_stock_symbol: string | null;
+  top_stock_name: string | null;
+  top_stock_share: number | null;
+  /** Too few stocks or one dominates: no signal, not in the lists. */
+  concentrated: boolean;
 };
 
 export type SectorFlowHolderCoverage = {
@@ -73,6 +95,8 @@ export type SectorFlowOverview = {
   as_of: string | null;
   weeks_requested: number;
   data_through: string | null;
+  /** Groups use the industry classification as of this date, also for past weeks. */
+  classification_date: string | null;
   classification_ready: boolean;
   backfill_pending: boolean;
   weeks: SectorFlowWeekInfo[];
@@ -98,6 +122,7 @@ export type SectorFlowDetail = {
   as_of: string | null;
   weeks_requested: number;
   data_through: string | null;
+  classification_date: string | null;
   backfill_pending: boolean;
   weeks: SectorFlowWeekInfo[];
   group: SectorFlowGroup | null;

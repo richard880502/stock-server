@@ -32,11 +32,16 @@ function Skeleton({ rows }: { rows: number }) {
 export function SectorFlowSection({ asOf }: { asOf: string }) {
   const [weeks, setWeeks] = useState<number>(12);
   const [metric, setMetric] = useState<FlowMetric>("net_share");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [picked, setSelected] = useState<string | null>(null);
 
   const overview = useMarketResource(`sector-flow|${weeks}|${asOf}`, (signal) =>
     getSectorFlows({ weeks, asOf }, { signal }),
   );
+  // The group a reader had open can disappear (other week count or date): fall back to the overview.
+  const selected =
+    picked !== null && overview.data && !overview.data.groups.some((g) => g.code === picked)
+      ? null
+      : picked;
   const detail = useMarketResource(
     selected ? `sector-flow-detail|${selected}|${weeks}|${asOf}` : null,
     (signal) => getSectorFlowDetail({ code: selected ?? "", weeks, asOf }, { signal }),
@@ -63,7 +68,9 @@ export function SectorFlowSection({ asOf }: { asOf: string }) {
     <section className="sector-section flow-section" aria-label="跨週族群資金流向">
       <div className="view-heading sector-heading">
         <h2>跨週資金流向</h2>
-        <p>大戶與資金慢慢往哪裡去：每個族群每週的法人買賣超、成交比重與漲跌，看出一天或一週的表格看不到的緩慢輪動。</p>
+        <p>
+          資金慢慢往哪裡去：每個族群每週的法人（三大法人）買賣超、成交比重與漲跌，看出一天或一週的表格看不到的緩慢輪動；大戶持股變化則來自集保每週公布的持股分布。
+        </p>
       </div>
 
       <Card
@@ -121,7 +128,7 @@ export function SectorFlowSection({ asOf }: { asOf: string }) {
         >
           {detail.error && !detail.data && (
             <EmptyState icon={<InfoIcon size={22} />} title="暫時無法載入明細">
-              {detail.error}
+              請稍後再試，或收合後改選其他族群。
             </EmptyState>
           )}
           {!detail.data && !detail.error && <Skeleton rows={5} />}

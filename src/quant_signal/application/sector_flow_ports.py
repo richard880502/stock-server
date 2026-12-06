@@ -25,7 +25,11 @@ class MarketWeekRow(NamedTuple):
     turnover_value: float
     # Turnover of stocks that have no industry (the share the groups cannot account for).
     unclassified_turnover: float
+    # Sessions with rows from any market; the per-market lists let the service tell a finished
+    # week from one whose TWSE or TPEx rows have not arrived (``None``: same as ``sessions``).
     sessions: list[date]
+    tw_sessions: list[date] | None = None
+    two_sessions: list[date] | None = None
 
 
 class GroupWeekRow(NamedTuple):
@@ -52,6 +56,21 @@ class HolderChangeRow(NamedTuple):
     code: str
     change_pts: float
     stock_count: int
+    # The stock that contributes most to the change (by absolute weighted contribution) and
+    # its share of the sum of absolute contributions.
+    top_symbol: str | None = None
+    top_name: str | None = None
+    top_share: float | None = None
+
+
+class ConcentrationRow(NamedTuple):
+    """The stock with the largest absolute institutional net value in a group."""
+
+    code: str
+    symbol: str
+    name: str
+    # Its share of the sum of the group's stocks' absolute net values (0 to 1).
+    share: float
 
 
 class HolderChanges(NamedTuple):
@@ -96,6 +115,16 @@ class SectorFlowRepository(Protocol):
         self, *, start: date, end: date | None, known_by: datetime
     ) -> list[GroupWeekRow]:
         """Per industry group and week, over stocks that have an industry."""
+        ...
+
+    async def sector_flow_classification_date(self) -> date | None:
+        """The date of the industry classification in use (newest ``available_at``)."""
+        ...
+
+    async def sector_flow_concentration(
+        self, *, start: date, end: date | None, known_by: datetime
+    ) -> list[ConcentrationRow]:
+        """Per group: the stock with the largest absolute net institutional value."""
         ...
 
     async def sector_flow_holders(

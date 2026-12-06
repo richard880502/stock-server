@@ -271,3 +271,11 @@
     width: 6rem;
   }
 }
+
+.flow-week.is-short small {
+  color: var(--text-3);
+}
+
+.flow-week.is-short {
+  border-left: 1px dotted var(--border-strong);
+}

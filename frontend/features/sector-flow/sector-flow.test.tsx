@@ -10,6 +10,9 @@ import type {
 } from "@/lib/api/sector-flow";
 import {
   cellBackground,
+  concentrationText,
+  excludedText,
+  holderDominanceText,
   cellLabel,
   cellText,
   cellTone,
@@ -25,11 +28,19 @@ import { FlowDetailBody, FlowGrid, FlowLists } from "./sector-flow-parts";
 
 const html = (node: React.ReactElement) => renderToStaticMarkup(node);
 
-const week = (start: string, last: string, partial = false, sessions = 5): SectorFlowWeekInfo => ({
+const week = (
+  start: string,
+  last: string,
+  partial = false,
+  sessions = 5,
+  short = false,
+): SectorFlowWeekInfo => ({
   week_start: start,
   last_session: last,
   sessions,
+  expected_sessions: partial ? 5 : sessions,
   partial,
+  short,
   market_turnover_value: 1e11,
   unclassified_share: 0.02,
 });
@@ -45,6 +56,7 @@ const cell = (start: string, over: Partial<SectorFlowCell> = {}): SectorFlowCell
   trust_net_value: 1e8,
   dealer_net_value: 0,
   total_net_value: 3e8,
+  flow_coverage: 1,
   net_share_of_turnover: 0.03,
   return_equal_pct: 1.5,
   return_weighted_pct: 1.2,
@@ -69,6 +81,13 @@ const group = (code: string, name: string, over: Partial<SectorFlowGroup> = {}):
   signal: "accumulating",
   large_holder_change_pts: 0.5,
   large_holder_stocks: 8,
+  large_holder_top_symbol: null,
+  large_holder_top_name: null,
+  large_holder_top_share: null,
+  top_stock_symbol: "2330.TW",
+  top_stock_name: "台積電",
+  top_stock_share: 0.3,
+  concentrated: false,
   ...over,
 });
 
@@ -80,12 +99,22 @@ const READY: SectorFlowHolderCoverage = {
   ready: true,
 };
 const WAITING: SectorFlowHolderCoverage = { ...READY, weeks_available: 1, first_date: "2026-11-27", ready: false };
-const RULES = { min_weeks: 4, streak_ratio: 0.6, run_up_limit_pct: 10, list_size: 5 };
+const RULES = {
+  min_weeks: 4,
+  streak_ratio: 0.6,
+  run_up_limit_pct: 10,
+  list_size: 5,
+  min_coverage: 0.95,
+  short_week_sessions: 3,
+  concentration_share: 0.5,
+  min_stocks: 3,
+};
 
 const overview = (holders = READY): SectorFlowOverview => ({
   as_of: null,
   weeks_requested: 3,
   data_through: "2026-12-02",
+  classification_date: "2026-12-01",
   classification_ready: true,
   backfill_pending: false,
   weeks: WEEKS,
@@ -149,7 +178,7 @@ describe("cell colours and text", () => {
   it("the text alternative carries every number and the week state", () => {
     const label = cellLabel(group("24", "半導體業"), cell("2026-11-30"), WEEKS[2]);
     expect(label).toContain("半導體業");
-    expect(label).toContain("本週進行中");
+    expect(label).toContain("尚未結束或資料未齊");
     expect(label).toContain("法人買賣超 +3.0 億");
     expect(label).toContain("占成交 +3.0%");
     expect(label).toContain("成交比重 10.0%");
@@ -157,10 +186,73 @@ describe("cell colours and text", () => {
   });
 });
 
+describe("coverage, short weeks and concentration", () => {
+  it("a cell whose institutional report is incomplete reads as no data, with the reason", () => {
+    const unknown = cell("2026-11-23", {
+      total_net_value: null,
+      foreign_net_value: null,
+      net_share_of_turnover: null,
+      flow_coverage: 0.5,
+    });
+    expect(cellText(unknown, "net_share")).toBe("—");
+    expect(cellBackground(cellTone(colourValue(unknown, "net_share"), 4))).toBeUndefined();
+    const label = cellLabel(group("14", "建材營造"), unknown, WEEKS[1]);
+    expect(label).toContain("資料不完整");
+    expect(label).toContain("50%");
+    expect(label).not.toContain("法人買賣超 +");
+  });
+
+  it("a short week and an unfinished week are marked in the header", () => {
+    const data = overview();
+    data.weeks = [
+      week("2026-11-16", "2026-11-18", false, 2, true),
+      WEEKS[1],
+      WEEKS[2],
+    ];
+    const out = html(<FlowGrid data={data} metric="net_share" selected={null} onSelect={() => {}} />);
+    expect(out).toContain("短週");
+    expect(out).toContain("未完整");
+    expect(weekTitle(data.weeks[0])).toContain("交易日較少");
+  });
+
+  it("names a dominating stock from 50% up, and says why a group is not ranked in a list", () => {
+    const big = group("24", "半導體業", { top_stock_share: 0.62, concentrated: true, signal: null });
+    expect(concentrationText(big)).toBe("其中 台積電 占 62%");
+    expect(excludedText(big, RULES)).toBe("買賣超集中在單一個股，不列入排行");
+    expect(concentrationText(group("24", "半導體業", { top_stock_share: 0.49 }))).toBeNull();
+    expect(excludedText(group("37", "小族群", { concentrated: true, stock_count: 2 }), RULES)).toBe(
+      "僅 2 檔，不列入排行",
+    );
+    expect(excludedText(group("24", "半導體業"), RULES)).toBeNull();
+    const out = html(
+      <FlowGrid data={{ ...overview(), groups: [big] }} metric="net_share" selected={null} onSelect={() => {}} />,
+    );
+    expect(out).toContain("其中 台積電 占 62%");
+    expect(out).not.toContain("悄悄布局");
+  });
+
+  it("says which stock dominates the large-holder change", () => {
+    const g = group("24", "半導體業", {
+      large_holder_top_name: "台積電",
+      large_holder_top_share: 0.9,
+    });
+    expect(holderDominanceText(g)).toBe("主要來自 台積電（90%）");
+    expect(holderDominanceText(group("24", "半導體業"))).toBeNull();
+  });
+
+  it("the rules mention coverage, short weeks and concentration", () => {
+    const rules = ruleLines(RULES).join("\n");
+    expect(rules).toContain("95%");
+    expect(rules).toContain("交易日少於 3 天");
+    expect(rules).toContain("50%");
+  });
+});
+
 describe("wording", () => {
   it("streaks and rules are stated in plain words with the thresholds", () => {
     expect(streakLabel(3)).toBe("連續買超 3 週");
     expect(streakLabel(-2)).toBe("連續賣超 2 週");
+    expect(streakLabel(0)).toBe("最近完整週持平或無資料");
     const rules = ruleLines(RULES).join("\n");
     expect(rules).toContain("至少有 4 週");
     expect(rules).toContain("60%");
@@ -181,7 +273,8 @@ describe("heat-map grid", () => {
     expect(out.indexOf("半導體業")).toBeLessThan(out.indexOf("建材營造"));
     expect(out.indexOf("建材營造")).toBeLessThan(out.indexOf("水泥工業"));
     expect(out.match(/class="flow-cell/g)?.length).toBe(9);
-    expect(out).toContain("進行中");
+    expect(out).toContain("未完整");
+    expect(out).toContain("族群依 2026-12-01 的產業分類，過去的週也用同一份分類");
     expect(out).toContain("var(--up)");
     expect(out).toContain("var(--down)");
     expect(out).toContain('role="region"');
@@ -230,6 +323,7 @@ describe("drill-down", () => {
     as_of: null,
     weeks_requested: 3,
     data_through: "2026-12-02",
+    classification_date: "2026-12-01",
     backfill_pending: false,
     weeks: WEEKS,
     group: group("24", "半導體業"),
@@ -254,7 +348,7 @@ describe("drill-down", () => {
     const out = html(<FlowDetailBody detail={detail()} />);
     expect(out).toContain('href="/stock/2330.TW"');
     expect(out).toContain("台積電");
-    expect(out).toContain("進行中");
+    expect(out).toContain("未完整");
     expect(out).toContain("外資（億）");
     expect(out).toContain("+3.0");
     expect(out).toContain("這段期間沒有");

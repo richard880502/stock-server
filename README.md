@@ -758,14 +758,25 @@ and only the small result (about 35 groups x 26 weeks) reaches Python. Per group
   (the groups plus the unclassified remainder sum to 100%);
 - equal-weighted and turnover-weighted return, and the number of stocks.
 
-A week is the sessions of one ISO week, so a holiday week simply has fewer; the week still
-running is marked and left out of every count and ranking. Over the complete weeks it counts
-buying and selling weeks, the current streak, the cumulative net buying and the change of
-turnover share from the first to the last complete week, then ranks by
-`(buying weeks - selling weeks) / known weeks` (at least 4 known weeks; ties by cumulative net
-buying over turnover). "悄悄布局" (quietly accumulating) means buying in 60% or more of the weeks,
-a rising turnover share and a price run-up under 10%; "出貨跡象" (distribution) means selling in
-60% or more of the weeks while the run-up is 10% or more. The page states these rules.
+A week is the sessions of one ISO week. What a week should contain comes from the trading
+calendar, not from the rows that exist: it is complete only when its last expected session has
+passed and every expected session has rows from both TWSE and TPEx, so a holiday week is
+complete once its last session is in, while an unfinished week or one with missing rows is
+marked and left out of every count and ranking. A cell whose institutional report covers under
+95% of its turnover (for example one exchange's report is missing) is unknown: neither a buying
+nor a selling week, and it does not break a streak; the same goes for weeks with fewer than 3
+sessions. Groups with fewer than 3 stocks, or whose top stock makes up more than half of the
+group's absolute net flow, get no signal and stay out of the lists (the page names the stock).
+The industry mapping is today's classification, applied to past weeks too; the response carries
+its date. Returns are measured against the exchange's reference price (already adjusted on
+ex-dividend days, dividends excluded). Over the complete weeks it counts buying and selling
+weeks, the current streak, the cumulative net buying and the change of turnover share from the
+first to the last complete week, then ranks by `(buying weeks - selling weeks) / known weeks`
+(at least 4 known weeks; ties by cumulative net buying over turnover). A list also needs the
+current streak and at least 60% of the known weeks to point the same way. "悄悄布局" (quietly
+accumulating) means buying in 60% or more of the weeks, a rising turnover share and a price
+run-up under 10%; "出貨跡象" (distribution) means selling in 60% or more of the weeks while the
+run-up is 10% or more. The page states these rules.
 
 The weighted change of the share held by holders of more than 400 lots comes from the weekly
 TDCC distribution, but only where a stock has at least two observations in the window; the

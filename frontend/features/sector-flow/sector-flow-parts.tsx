@@ -16,8 +16,12 @@ import {
   cellLabel,
   cellText,
   cellTone,
+  classificationNote,
   colourScale,
   colourValue,
+  concentrationText,
+  excludedText,
+  holderDominanceText,
   holderNote,
   holderText,
   ruleLines,
@@ -32,7 +36,7 @@ const toneClass = (value: number) =>
   directionOf(value) === "up" ? "text-up" : directionOf(value) === "down" ? "text-down" : "";
 
 function SignalChip({ group }: { group: SectorFlowGroup }) {
-  if (!group.signal) return null;
+  if (!group.signal || group.concentrated) return null;
   const signal = SIGNALS[group.signal];
   return (
     <span className={`flow-chip flow-${group.signal}`} title={signal.hint}>
@@ -99,11 +103,11 @@ export function FlowGrid({
                 <th
                   key={week.week_start}
                   scope="col"
-                  className={`flow-week${week.partial ? " is-partial" : ""}`}
+                  className={`flow-week${week.partial ? " is-partial" : ""}${week.short ? " is-short" : ""}`}
                   title={weekTitle(week)}
                 >
                   <span className="num">{weekLabel(week)}</span>
-                  {week.partial && <small>進行中</small>}
+                  {week.partial ? <small>未完整</small> : week.short && <small>短週</small>}
                 </th>
               ))}
               <th scope="col" className="flow-total-col">
@@ -130,6 +134,8 @@ export function FlowGrid({
                       {group.stock_count} 檔
                       {group.score !== null ? ` · ${streakLabel(group.streak)}` : " · 資料週數不足"}
                     </small>
+                    {concentrationText(group) && <small>{concentrationText(group)}</small>}
+                    {excludedText(group, data.rules) && <small>{excludedText(group, data.rules)}</small>}
                   </button>
                   <SignalChip group={group} />
                 </th>
@@ -168,6 +174,7 @@ export function FlowGrid({
                   ) : (
                     <span className="muted">{holderText(group, data.holders)}</span>
                   )}
+                  {holderDominanceText(group) && <small>{holderDominanceText(group)}</small>}
                 </td>
               </tr>
             ))}
@@ -178,6 +185,7 @@ export function FlowGrid({
         <InfoIcon size={14} />
         <span>
           法人買賣超以「買賣股數 × 當日收盤價」估算金額，三大法人合計；漲跌為族群內個股的等權平均。每週以交易日為準（連假週天數較少）。
+          {classificationNote(data.classification_date)}
           {holderNote(data.holders)}
         </span>
       </p>
@@ -377,7 +385,7 @@ export function FlowDetailBody({ detail }: { detail: SectorFlowDetail }) {
                 <tr key={cell.week_start} className={week.partial ? "is-partial" : undefined}>
                   <th scope="row" className="name-col" title={weekTitle(week)}>
                     <span className="num">{weekLabel(week)}</span>
-                    {week.partial && <small> 進行中</small>}
+                    {week.partial ? <small> 未完整</small> : week.short && <small> 短週</small>}
                   </th>
                   <td className="num-col num">{net(cell.foreign_net_value)}</td>
                   <td className="num-col num">{net(cell.trust_net_value)}</td>
@@ -390,11 +398,13 @@ export function FlowDetailBody({ detail }: { detail: SectorFlowDetail }) {
                   </td>
                   <td className="num-col num">
                     {(cell.turnover_share * 100).toFixed(2)}%
-                    {cell.turnover_share_change !== null && (
+                    {cell.turnover_share_change !== null ? (
                       <small className={toneClass(cell.turnover_share_change)}>
                         {" "}
                         {formatSigned(cell.turnover_share_change * 100, 2)}
                       </small>
+                    ) : (
+                      <small className="muted"> —</small>
                     )}
                   </td>
                   <td className="num-col num">
@@ -418,12 +428,14 @@ export function FlowDetailBody({ detail }: { detail: SectorFlowDetail }) {
         {streakLabel(group.streak)}；買超 {group.buy_weeks} 週、賣超 {group.sell_weeks} 週
         {group.share_change !== null &&
           `；成交比重從第一個完整週到最近一個完整週 ${formatSigned(group.share_change * 100, 2)} 個百分點`}
-        {group.run_up_pct !== null && `；期間股價 ${formatSigned(group.run_up_pct, 1)}%`}。{" "}
-        大戶持股變化：{holderText(group, detail.holders)}
+        {group.run_up_pct !== null && `；期間股價 ${formatSigned(group.run_up_pct, 1)}%`}。
+        {concentrationText(group) && `${concentrationText(group)}。`}
+        {excludedText(group, detail.rules) && `${excludedText(group, detail.rules)}。`} 大戶持股變化：
+        {holderText(group, detail.holders)}
         {detail.holders.ready && group.large_holder_change_pts !== null
-          ? `（${group.large_holder_stocks} 檔）`
+          ? `（${group.large_holder_stocks} 檔${holderDominanceText(group) ? `，${holderDominanceText(group)}` : ""}）`
           : ""}
-        。
+        。{classificationNote(detail.classification_date)}
       </p>
       <div className="flow-lists">
         <StockList title="期間法人買超最多" stocks={detail.top_buyers} />
