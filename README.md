@@ -1086,6 +1086,56 @@ curl "http://127.0.0.1:18100/api/v1/market/data-status"
   backfills and keeps `/market-environments/TW` current on its own;
   `quant-signal-sync-data market` remains only as a manual full rebuild.
 
+### Sector money flow by week (跨週族群資金流向)
+
+The market page's "跨週資金流向" block shows where money has been going over the last 8 to 26
+weeks, so slow rotation that a one-day table hides becomes visible. It is computed per request
+from `market_stock_daily` (no new table): rows are grouped **in SQL** by ISO week and industry,
+and only the small result (about 35 groups x 26 weeks) reaches Python. Per group and week:
+
+- net institutional buying (foreign, investment trust, dealer, total) as **net shares x that
+  day's close**, the same convention as the sector view, and that buying as a share of the
+  group's turnover;
+- the group's share of whole-market turnover (成交比重) and its change from the week before
+  (the groups plus the unclassified remainder sum to 100%);
+- equal-weighted and turnover-weighted return, and the number of stocks.
+
+A week is the sessions of one ISO week. What a week should contain comes from the trading
+calendar, not from the rows that exist: it is complete only when its last expected session has
+passed and every expected session has rows from both TWSE and TPEx, so a holiday week is
+complete once its last session is in, while an unfinished week or one with missing rows is
+marked and left out of every count and ranking. A cell whose institutional report covers under
+95% of its turnover (for example one exchange's report is missing) is unknown: neither a buying
+nor a selling week, and it does not break a streak; the same goes for weeks with fewer than 3
+sessions. Groups with fewer than 3 stocks, or whose top stock makes up more than half of the
+group's absolute net flow, get no signal and stay out of the lists (the page names the stock).
+The industry mapping is today's classification, applied to past weeks too; the response carries
+its date. Returns are measured against the exchange's reference price (already adjusted on
+ex-dividend days, dividends excluded). Over the complete weeks it counts buying and selling
+weeks, the current streak, the cumulative net buying and the change of turnover share from the
+first to the last complete week, then ranks by `(buying weeks - selling weeks) / known weeks`
+(at least 4 known weeks; ties by cumulative net buying over turnover). A list also needs the
+current streak and at least 60% of the known weeks to point the same way. "悄悄布局" (quietly
+accumulating) means buying in 60% or more of the weeks, a rising turnover share and a price
+run-up under 10%; "出貨跡象" (distribution) means selling in 60% or more of the weeks while the
+run-up is 10% or more. The page states these rules.
+
+The weighted change of the share held by holders of more than 400 lots comes from the weekly
+TDCC distribution, but only where a stock has at least two observations in the window; the
+response says how many weeks of it exist (`holders.weeks_available`) and the page shows
+"累積中" instead of zeros until there are two. `as_of` limits everything to data published by
+then. Results are cached per data version, like the sector rotation view.
+
+```bash
+curl "http://127.0.0.1:18100/api/v1/market/sector-flows?weeks=12"
+curl "http://127.0.0.1:18100/api/v1/market/sector-flows/24?weeks=12&as_of=2026-11-20"
+```
+
+Routes are described in `docs/API.md`. Tests: `tests/test_sector_flow.py` (bucketing incl. a
+holiday week and the partial week, streaks, shares, ranking, REST) and
+`tests/test_sector_flow_postgres.py` (the SQL against the in-memory reference; needs
+`QUANT_TEST_DATABASE_URL`).
+
 ## Screener and its track record (因子成效)
 
 `GET /api/v1/market/screener` ranks every listed and OTC stock on a daily snapshot of about

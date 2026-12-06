@@ -57,6 +57,7 @@ from quant_signal.infrastructure.memory_paper_actions import MemoryPaperActionsM
 from quant_signal.infrastructure.memory_paper_proposals import MemoryPaperProposalMixin
 from quant_signal.infrastructure.memory_paper_transfers import MemoryPaperTransferMixin
 from quant_signal.infrastructure.memory_regulator import MemoryRegulatorMixin
+from quant_signal.infrastructure.memory_sector_flow import MemorySectorFlowMixin
 from quant_signal.infrastructure.memory_short_data import MemoryShortDataMixin
 from quant_signal.infrastructure.memory_social import MemorySocialMixin
 from quant_signal.infrastructure.memory_timeline import MemoryTimelineMixin
@@ -82,6 +83,7 @@ class MemoryQuantRepository(
     MemoryAdviceMixin,
     MemoryRegulatorMixin,
     MemoryFactorStudyMixin,
+    MemorySectorFlowMixin,
 ):
     """Test and demo repository with the same contract as PostgreSQL."""
 

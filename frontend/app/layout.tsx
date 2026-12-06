@@ -10,6 +10,7 @@ import "./styles/charts.css";
 import "./styles/views.css";
 import "./styles/market.css";
 import "./styles/sectors.css";
+import "./styles/sector-flow.css";
 import "./styles/stock.css";
 import "./styles/screener.css";
 import "./styles/paper.css";
