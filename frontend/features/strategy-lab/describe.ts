@@ -26,6 +26,7 @@ export function formatAmount(value: number, unit: string): string {
 export function describeFilter(filter: StrategyFilter): string {
   const { label, unit, min, max, equals } = filter;
   if (equals === true) return `${label}：是`;
+  if (equals === false) return `${label}：否`;
   if (min !== null && max !== null) {
     return `${label} 介於 ${formatAmount(min, unit)} 到 ${formatAmount(max, unit)}`;
   }

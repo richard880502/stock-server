@@ -73,6 +73,10 @@ describe("describeFilter", () => {
     expect(describeFilter(filter({ equals: true }))).toBe("法人 60 日買超：是");
   });
 
+  it("reads a boolean condition that must be off as 否", () => {
+    expect(describeFilter(filter({ equals: false }))).toBe("法人 60 日買超：否");
+  });
+
   it("reads a range as 介於 … 到", () => {
     expect(describeFilter(filter({ min: 10, max: 60 }))).toBe("法人 60 日買超 介於 10 分 到 60 分");
   });
