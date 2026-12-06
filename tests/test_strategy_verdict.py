@@ -52,8 +52,8 @@ def test_enough_picks_too_strict_stops_early() -> None:
     item = _check(verdict, "enough_picks")
     assert item.ok is False
     assert item.text == (
-        "條件太嚴：平均每次只選出 2.1 檔，67 個取樣日中只有 20 個選得出至少 5 檔，"
-        "樣本不足以判斷。"
+        "選出的股票太少：平均每次只選出 2.1 檔，67 個取樣日中只有 20 個選得出至少 5 檔，"
+        "樣本不足以判斷（條件可能太嚴，或較早的日子還沒有這些資料）。"
     )
     assert verdict.level == "insufficient"
     assert verdict.headline == "樣本不足，無法判斷這個策略"

@@ -94,8 +94,11 @@ def install_strategy_lab(app: FastAPI, get_repository: Callable) -> None:
         service = _lab(repository, with_client=True)
         try:
             return await service.propose(_user_id(principal), body.goal)
-        except (ValueError, httpx.HTTPError) as exc:
+        except ValueError as exc:  # the provider's own message, written for the user
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except httpx.HTTPError as exc:
+            # Not str(exc): an HTTP error's text carries the model server's address.
+            raise HTTPException(status_code=502, detail="AI 暫時沒有回應，請稍後再試") from exc
 
     @router.post("/runs", response_model=StrategyRun)
     async def submit(body: ManualRunRequest, principal: User, svc: Lab) -> StrategyRun:

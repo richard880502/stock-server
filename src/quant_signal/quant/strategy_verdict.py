@@ -126,8 +126,9 @@ def _check_picks(data: VerdictInput) -> Check:
         )
     else:
         text = (
-            f"條件太嚴：平均每次只選出 {mean:.1f} 檔，{data.sample_dates} 個取樣日中只有 "
-            f"{data.dates_with_picks} 個選得出至少 {int(MIN_AVG_PICKS)} 檔，樣本不足以判斷。"
+            f"選出的股票太少：平均每次只選出 {mean:.1f} 檔，{data.sample_dates} 個取樣日中只有 "
+            f"{data.dates_with_picks} 個選得出至少 {int(MIN_AVG_PICKS)} 檔，樣本不足以判斷"
+            "（條件可能太嚴，或較早的日子還沒有這些資料）。"
         )
     return Check(code="enough_picks", ok=ok, text=text)
 

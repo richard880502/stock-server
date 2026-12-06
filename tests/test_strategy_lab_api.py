@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from strategy_lab_support import GOOD_SPEC, ME, YOU, FakeLLM, ranked_market, studied_market, user
@@ -165,6 +166,13 @@ def test_a_model_failure_is_502_and_stores_nothing(client) -> None:
     response = client.post(f"{BASE}/proposals", json={"goal": "高分股"})
     assert response.status_code == 502 and "upstream" in response.json()["detail"]
     assert client.repo.strategy_runs == {}
+
+
+def test_a_transport_failure_does_not_show_the_model_servers_address(client) -> None:
+    Setup.llm = FakeLLM(httpx.ConnectError("refused: http://10.0.0.5:8000/v1/chat/completions"))
+    response = client.post(f"{BASE}/proposals", json={"goal": "高分股"})
+    assert response.status_code == 502
+    assert response.json()["detail"] == "AI 暫時沒有回應，請稍後再試"
 
 
 def test_validation_errors(client) -> None:

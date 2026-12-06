@@ -33,6 +33,8 @@ point-in-time filtering, execution timing, or performance calculations.
 - Point-in-time revision filtering using `available_at`
 - Next-open, long/cash backtest with fees and slippage
 - Durable PostgreSQL backtest queue
+- Strategy lab: an AI writes screening rules, a fixed program backtests them on stored
+  point-in-time history and fixed rules write the verdict
 - Independent worker process
 - FastAPI endpoints
 - MCP tools over stdio or Streamable HTTP
