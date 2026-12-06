@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     screener_enabled: bool = True
     screener_retention_sessions: int = Field(default=60, ge=1)
     screener_backfill_sessions: int = Field(default=5, ge=1)
+    # Factor study (因子成效): the sync worker's slow batch that measures every screener metric
+    # and preset against later returns. Runs outside the trading session, a few times a week.
+    factor_study_enabled: bool = True
     # Whole-market holder data: TDCC weekly shareholding distribution (大戶/散戶持股) and
     # TWSE/TPEx shares outstanding + foreign holding (also run by the sync worker).
     holders_tdcc_enabled: bool = True
