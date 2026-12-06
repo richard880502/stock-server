@@ -21,6 +21,7 @@ import "./styles/ai-review.css";
 import "./styles/timeline.css";
 import "./styles/regulator.css";
 import "./styles/data-health.css";
+import "./styles/strategy-lab.css";
 
 export const metadata: Metadata = {
   metadataBase: new URL(
