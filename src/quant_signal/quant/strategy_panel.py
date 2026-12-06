@@ -154,17 +154,24 @@ def _encode_row(row: object) -> list[object]:
 
 
 def _decode_row(item: object) -> PanelRow:
-    """One stored list back into a light row object."""
+    """One stored list back into a light row object.
+
+    The values are taken as stored: ``encode_day`` already kept only booleans and finite
+    numbers (JSON cannot hold anything else here), and cleaning two hundred thousand of them
+    again on every read was most of the time a backtest spent decoding.
+    """
     if not isinstance(item, list) or len(item) != 8:
         raise ValueError("corrupt panel data")
     symbol, name, market, close, metrics, flags, scores, composite = item
+    if not isinstance(metrics, dict) or not isinstance(scores, dict):
+        raise ValueError("corrupt panel data")
     return PanelRow(
         symbol=str(symbol),
         name=str(name),
         market=str(market),
         close=float(close),
-        metrics=_metrics(metrics),
+        metrics=metrics,
         flags=tuple(str(flag) for flag in flags) if isinstance(flags, list) else (),
-        scores=_scores(scores),
-        composite=_composite(composite),
+        scores=scores,
+        composite=None if composite is None else float(composite),
     )

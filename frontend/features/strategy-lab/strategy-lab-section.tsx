@@ -211,6 +211,9 @@ export function StrategyLabSection() {
     if (runId === null || !pending) return;
     const startedAt = Date.now();
     let status: StrategyStatus = "running";
+    // The status the history list was last refreshed for: the list must not keep saying
+    // "queued" while this run is already being computed.
+    let listed: StrategyStatus | null = null;
     let timer: number | undefined;
     let cancelled = false;
     const schedule = () => {
@@ -229,7 +232,10 @@ export function StrategyLabSection() {
         const finished = finishedWhilePolling(status, next.status);
         status = next.status;
         setRun(next);
-        if (finished) void refreshHistory();
+        if (finished || next.status !== listed) {
+          listed = next.status;
+          void refreshHistory();
+        }
       } catch (reason) {
         if (cancelled) return;
         if (!shouldRetryPoll(reason)) {

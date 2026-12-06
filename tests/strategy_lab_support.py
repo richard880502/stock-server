@@ -10,7 +10,7 @@ from quant_signal.application.screener import ScreenerSnapshotService
 from quant_signal.domain.models import MarketStockDay, User
 from quant_signal.infrastructure.memory import MemoryQuantRepository
 
-SESSIONS = 130
+SESSIONS = 170
 NOW = datetime(2027, 4, 1, 3, 0, tzinfo=UTC)
 ME, YOU = uuid4(), uuid4()
 

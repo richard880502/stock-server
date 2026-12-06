@@ -262,7 +262,7 @@ async def test_the_whole_chain_on_postgres_study_panel_proposal_worker(
             assert await run_next_strategy(pg, clock=lambda: NOW, release=release) is True
         assert any(f"strategy run {run.id} done in" in r.getMessage() for r in caplog.records)
         done = await lab.get(USER_A, run.id)
-        assert done.status == "done" and done.result.sample_dates == report.params.sample_dates
+        assert done.status == "done" and done.result.history_dates == report.params.sample_dates
         assert done.result.curve is not None and done.verdict is not None
         assert (await lab.submit(USER_A, GOOD_SPEC)).id == run.id  # same rules, same batch
 

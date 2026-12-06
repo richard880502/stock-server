@@ -97,6 +97,7 @@ def test_meta_has_the_panel_the_catalogue_and_the_limits(client) -> None:
         "panel",
         "metrics",
         "hold_choices",
+        "min_history_dates",
         "top_min",
         "top_max",
         "max_filters",
@@ -104,8 +105,18 @@ def test_meta_has_the_panel_the_catalogue_and_the_limits(client) -> None:
         "notes",
     }
     assert body["llm_enabled"] is True and body["panel"]["available"] is True
-    assert body["panel"]["version"] == "screener_v3" and body["panel"]["sample_dates"] == 18
-    assert {"key", "label", "group", "unit", "kind", "description"} == set(body["metrics"][0])
+    assert body["panel"]["version"] == "screener_v3" and body["panel"]["sample_dates"] == 26
+    assert set(body["metrics"][0]) == {
+        "key",
+        "label",
+        "group",
+        "unit",
+        "kind",
+        "description",
+        "history_from",
+        "history_dates",
+    }
+    assert body["min_history_dates"] == {"5": 7, "20": 22, "60": 62}
 
 
 def test_a_proposal_is_queued_and_the_whole_flow_reads_back(client) -> None:

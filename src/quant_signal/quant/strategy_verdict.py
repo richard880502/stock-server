@@ -14,6 +14,7 @@ from dataclasses import dataclass
 __all__ = [
     "MAX_EXTRA_DRAWDOWN",
     "MIN_AVG_PICKS",
+    "MIN_HISTORY_DATES",
     "MIN_PICK_DATE_SHARE",
     "MIN_PERIODS",
     "MIN_WIN_SHARE",
@@ -26,6 +27,7 @@ __all__ = [
 MIN_AVG_PICKS = 5.0
 MIN_PICK_DATE_SHARE = 0.8
 MIN_PERIODS = 6
+MIN_HISTORY_DATES = 26  # weekly sample dates: about half a year
 MIN_WIN_SHARE = 0.5
 MAX_EXTRA_DRAWDOWN = 10.0
 
@@ -56,6 +58,11 @@ class VerdictInput:
     excess_late_pct: float | None
     cost_paid_pct: float | None
     tried_before: int = 0
+    # Set when a metric of the strategy starts later than the stored history: the sample dates
+    # of the whole history, the day the test could start (ISO text) and those metrics' names.
+    history_dates: int | None = None
+    history_from: str | None = None
+    history_metrics: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -85,6 +92,9 @@ def judge(data: VerdictInput) -> Verdict:
     checks.append(picks)
     periods = _check_periods(data)
     checks.append(periods)
+    history = _check_history(data)
+    if history is not None:
+        checks.append(history)
     if not picks.ok or not periods.ok:
         # Without enough picks or enough holding periods nothing else can be trusted.
         return Verdict(
@@ -149,6 +159,26 @@ def _check_periods(data: VerdictInput) -> Check:
     return Check(code="enough_periods", ok=False, text=text)
 
 
+def _check_history(data: VerdictInput) -> Check | None:
+    """Rule 2b: a test that could only start late must still cover about half a year."""
+    if not data.history_metrics or data.history_from is None or data.history_dates is None:
+        return None
+    names = "、".join(f"「{name}」" for name in data.history_metrics)
+    opening = (
+        f"{names}從 {data.history_from} 才有資料，所以只回測了之後的 {data.sample_dates} "
+        f"個取樣日（全部歷史有 {data.history_dates} 個）"
+    )
+    if data.sample_dates >= MIN_HISTORY_DATES:
+        return Check(code="enough_history", ok=True, text=f"{opening}。")
+    return Check(
+        code="enough_history",
+        ok=False,
+        text=(
+            f"{opening}，不到半年；期間這麼短，結果很可能只是碰巧，要等資料累積更久才能當成依據。"
+        ),
+    )
+
+
 def _check_beats_universe(data: VerdictInput) -> Check | None:
     """Rule 3: the held list must beat the liquid universe over the same window."""
     total = _num(data.total_return_pct)
@@ -211,10 +241,7 @@ def _check_start_robust(data: VerdictInput) -> Check | None:
     ok = all(value > 0 for value in values)
     if ok:
         if count == 1:
-            text = (
-                "換成晚 1 週開始，結果仍然贏過全體平均"
-                f"（超額 {_signed(values[0])} 個百分點）。"
-            )
+            text = f"換成晚 1 週開始，結果仍然贏過全體平均（超額 {_signed(values[0])} 個百分點）。"
         else:
             text = (
                 f"換成晚 1 到 {count} 週開始，結果仍然贏過全體平均"

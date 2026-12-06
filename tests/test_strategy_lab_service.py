@@ -53,7 +53,7 @@ async def test_meta_lists_the_catalogue_limits_and_the_panel(market) -> None:
     repo, report = market
     meta = await lab(repo, FakeLLM(GOOD_SPEC)).meta()
     assert meta.llm_enabled and meta.panel.available
-    assert meta.panel.as_of == report.as_of and meta.panel.sample_dates == 18
+    assert meta.panel.as_of == report.as_of and meta.panel.sample_dates == 26
     keys = {m.key for m in meta.metrics}
     assert {"composite", "momentum", "avg_turnover_20d", "ret_20d"} <= keys
     assert (meta.hold_choices, meta.top_min, meta.top_max) == ([5, 20, 60], 5, 50)
@@ -224,7 +224,7 @@ async def test_sixty_new_runs_a_taipei_day_then_a_fresh_day(market) -> None:
     start = datetime(2027, 4, 1, 3, 0, tzinfo=UTC)  # 11:00 Taipei
     for n in range(MAX_RUNS_PER_DAY):
         run = await lab(repo, clock=lambda n=n: start + timedelta(seconds=n)).submit(
-            ME, {**GOOD_SPEC, "top_n": 5 + n % 45, "hold_sessions": (5, 20, 60)[n // 45 % 3]}
+            ME, {**GOOD_SPEC, "top_n": 5 + n % 45, "hold_sessions": (5, 20)[n // 45 % 2]}
         )
         repo.strategy_runs[run.id].status = "done"  # the active limit is not what is tested
     with pytest.raises(LabLimit) as caught:
@@ -264,7 +264,8 @@ async def test_the_worker_part_finishes_a_run_with_result_and_verdict(market) ->
     assert done.status == "done" and done.started_at == NOW + timedelta(minutes=1)
     assert done.finished_at is not None and done.error is None
     assert repo.strategy_runs[run.id].panel_batch == report.id
-    assert done.result.sample_dates == 18 and done.result.curve is not None
+    assert done.result.sample_dates == 23 and done.result.history_dates == 26
+    assert done.result.curve is not None
     assert done.result.curve.key == "strategy"
     assert done.verdict.level in {"pass", "weak", "fail", "insufficient"}
     summary = (await lab(repo).list(ME)).items[0]

@@ -42,6 +42,7 @@ from quant_signal.domain.factor_study import (
     StudyParams,
 )
 from quant_signal.quant import factor_study as maths
+from quant_signal.quant.panel_history import count_values, history_start
 from quant_signal.quant.portfolio_backtest import Rebalance, simulate
 from quant_signal.quant.screener import METRICS, SCORE_KEYS, VERSION, daily_returns
 from quant_signal.quant.strategy_panel import encode_day
@@ -86,13 +87,16 @@ def _finite_number(value: object) -> float | None:
 
 
 async def study_due(repository: StudyRepository) -> bool:
-    """No report for the current screener version yet, the newest one has no stored panel days,
-    or at least ``STEP`` complete sessions have passed since the newest report's ``as_of``."""
+    """True when there is no report for the current screener version, when the newest one has
+    no stored panel days or no record of how far back each metric goes, or when at least
+    ``STEP`` complete sessions have passed since the newest report's ``as_of``."""
     latest = await repository.latest_factor_study(VERSION)
     if latest is None:
         return True
     if await repository.panel_day_count(latest.id) == 0:
         return True  # the first run after the strategy lab was added stores the panel
+    if latest.history is None:
+        return True  # computed before each metric's history was recorded
     calendar = await repository.market_session_calendar(date.max, maths.STEP * 4)
     newer = {
         item.trading_date
@@ -226,7 +230,11 @@ class FactorStudyService:
         horizons = maths.HORIZONS
         score_keys = ["composite", *SCORE_KEYS]
         metric_keys = [metric.key for metric in METRICS if metric.kind == "number"]
-        acc = _Accumulator(score_keys, metric_keys)
+        acc = _Accumulator(
+            score_keys,
+            metric_keys,
+            history_keys=[*score_keys, *(m.key for m in METRICS if m.kind != "text")],
+        )
         used: list[date] = []
         for sample, index in enumerate(indexes):
             day = sessions[index]
@@ -317,6 +325,7 @@ class FactorStudyService:
             metrics=metrics,
             presets=presets,
             curves=curves,
+            history=acc.history(used),
         )
         await self.repository.save_factor_study(report)
         await self.repository.prune_factor_studies(VERSION, KEEP_REPORTS)
@@ -338,8 +347,16 @@ class FactorStudyService:
 class _Accumulator:
     """The per-date results of one run; ``add_day`` keeps only numbers, never the rows."""
 
-    def __init__(self, score_keys: list[str], metric_keys: list[str]) -> None:
+    def __init__(
+        self,
+        score_keys: list[str],
+        metric_keys: list[str],
+        *,
+        history_keys: list[str] | None = None,
+    ) -> None:
         self.keys = [*score_keys, *metric_keys]
+        # Per key, how many stocks had a value on each sample date added so far.
+        self.value_counts: dict[str, list[int]] = {key: [] for key in history_keys or self.keys}
         self.metric_days: dict[tuple[str, int], list[maths.MetricDay]] = {}
         self.pick_days: dict[tuple[str, int], list[maths.PickDay]] = {}
         self.universe_means: dict[int, list[float]] = {h: [] for h in maths.HORIZONS}
@@ -381,6 +398,12 @@ class _Accumulator:
             for preset in PRESETS
         }
         self.universe_days.append((day, tuple(row.symbol for row in universe)))
+        # Counted over every stock a list may hold, liquid or not: a date with fewer than
+        # MIN_PICKS values cannot give any rule that reads the metric a measurable list.
+        selectable = [row for row in rows if "disposition" not in row.flags]
+        counted = count_values(selectable, list(self.value_counts), snapshot_value)
+        for key, count in counted.items():
+            self.value_counts[key].append(count)
         for key, picked in lists.items():
             self.list_days.setdefault(key, []).append((day, tuple(row.symbol for row in picked)))
         columns = {key: self._column(key, universe) for key in self.keys}
@@ -402,6 +425,16 @@ class _Accumulator:
                 )
                 if result is not None:
                     self.pick_days.setdefault((key, horizon), []).append(result)
+
+    def history(self, days: list[date]) -> dict[str, date]:
+        """Per key, the first of ``days`` (the dates added, in order) from which it has values
+        on every later one; a key with too few values on the newest date is left out."""
+        found: dict[str, date] = {}
+        for key, counts in self.value_counts.items():
+            start = history_start(days, counts)
+            if start is not None:
+                found[key] = start
+        return found
 
     def _column(self, key: str, universe: list[SnapshotRow]) -> list[float | None]:
         if key == "composite":
@@ -445,29 +478,16 @@ def build_curves(
     )
 
 
-def build_hold_curves(
+def hold_benchmarks(
     sessions: list[date],
     daily: dict[str, np.ndarray],
     universe_days: list[tuple[date, tuple[str, ...]]],
-    list_days: dict[str, list[tuple[date, tuple[str, ...]]]],
     *,
     hold_sessions: int,
-    top_n: int,
-    min_periods: int = MIN_CURVE_PERIODS,
-) -> list[StudyCurve]:
-    """Each list really held: equal weights, a new list every ``hold_sessions``.
-
-    The list decided after the close of a sample date is bought at the close of the session
-    ``LAG`` later and pays the fee and the tax on every purchase and sale. The benchmark is
-    the whole universe of the same date held the same way without costs.
-
-    A curve starts on the first sample date the preset lists at least ``MIN_PICKS`` stocks
-    (a preset whose data begins later must not sit in cash against a rising benchmark), and
-    is left out when fewer than ``min_periods`` holding periods follow. The same rules
-    started one, two, ... sample dates later give ``start_excess_pct``: how much of the
-    result is the luck of the starting week.
-    """
-    every = max(hold_sessions // maths.STEP, 1)  # sample dates between two rebalances
+) -> dict[int, np.ndarray]:
+    """The universe held with a new list every ``hold_sessions`` and no costs: per starting
+    phase (the sample date the first list is taken on), its return on every session."""
+    every = max(hold_sessions // maths.STEP, 1)
     position = {day: index for index, day in enumerate(sessions)}
     benchmarks: dict[int, np.ndarray] = {}
     for phase in range(every):
@@ -486,6 +506,38 @@ def build_hold_curves(
         for before, after in pairwise(held.points):
             series[position[after.day]] = after.equity / before.equity - 1
         benchmarks[phase] = series
+    return benchmarks
+
+
+def build_hold_curves(
+    sessions: list[date],
+    daily: dict[str, np.ndarray],
+    universe_days: list[tuple[date, tuple[str, ...]]],
+    list_days: dict[str, list[tuple[date, tuple[str, ...]]]],
+    *,
+    hold_sessions: int,
+    top_n: int,
+    min_periods: int = MIN_CURVE_PERIODS,
+    benchmarks: dict[int, np.ndarray] | None = None,
+) -> list[StudyCurve]:
+    """Each list really held: equal weights, a new list every ``hold_sessions``.
+
+    The list decided after the close of a sample date is bought at the close of the session
+    ``LAG`` later and pays the fee and the tax on every purchase and sale. The benchmark is
+    the whole universe of the same date held the same way without costs.
+
+    A curve starts on the first sample date the preset lists at least ``MIN_PICKS`` stocks
+    (a preset whose data begins later must not sit in cash against a rising benchmark), and
+    is left out when fewer than ``min_periods`` holding periods follow. The same rules
+    started one, two, ... sample dates later give ``start_excess_pct``: how much of the
+    result is the luck of the starting week.
+
+    ``benchmarks`` is what ``hold_benchmarks`` returned for the same sessions, universe and
+    holding length (it depends on nothing else, so many lists can share one).
+    """
+    every = max(hold_sessions // maths.STEP, 1)  # sample dates between two rebalances
+    if benchmarks is None:
+        benchmarks = hold_benchmarks(sessions, daily, universe_days, hold_sessions=hold_sessions)
 
     curves: list[StudyCurve] = []
     for key, picked in list_days.items():
