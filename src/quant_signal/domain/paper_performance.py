@@ -45,8 +45,10 @@ class ReturnSummary(BaseModel):
     # Time-weighted, from the base close to ``end``; the same chaining as the account
     # header's total return (an ``all`` window starts from the opening cash).
     account_return_pct: float | None
-    # The next three cover the SAME period: the base through ``compared_through``, the last
+    # The next four cover the SAME period: ``compared_from`` (the base day, or the first day
+    # with an index close when the base day has none) through ``compared_through``, the last
     # day on which the index close exists. Null when the index has no close in the window.
+    compared_from: date | None
     compared_through: date | None
     compared_account_return_pct: float | None
     benchmark_return_pct: float | None

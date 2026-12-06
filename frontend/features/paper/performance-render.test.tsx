@@ -19,7 +19,7 @@ const TRADE: ClosedTrade = {
 const EMPTY: PerformanceReport = {
   account_id: "acc", window: "all", since: null, as_of: "2026-12-04",
   sample: { closed_trades: 0, equity_days: 0, min_trades: 5, min_days: 20, enough_trades: false, enough_days: false, open_positions: 0 },
-  returns: { start: null, end: null, base_date: null, account_return_pct: null, compared_through: null, compared_account_return_pct: null, benchmark_return_pct: null, excess_pct: null, benchmark_note: null, account_drawdown: null, benchmark_drawdown: null },
+  returns: { start: null, end: null, base_date: null, account_return_pct: null, compared_from: null, compared_through: null, compared_account_return_pct: null, benchmark_return_pct: null, excess_pct: null, benchmark_note: null, account_drawdown: null, benchmark_drawdown: null },
   points: [], trades: NO_TRADES, by_origin: { ai: NO_TRADES, manual: NO_TRADES, mixed: NO_TRADES },
   histogram: [], recent_trades: [],
   insights: [{ code: "thin_trades", text: "還沒有已平倉的交易，勝率與損益分布要等賣出之後才會出現。" }],
@@ -37,7 +37,7 @@ const FULL: PerformanceReport = {
   sample: { closed_trades: 5, equity_days: 3, min_trades: 5, min_days: 20, enough_trades: true, enough_days: false, open_positions: 1 },
   returns: {
     start: "2026-11-02", end: "2026-11-04", base_date: "2026-10-30", account_return_pct: 2,
-    compared_through: "2026-11-03", compared_account_return_pct: 3, benchmark_return_pct: 1, excess_pct: 2,
+    compared_from: "2026-10-30", compared_through: "2026-11-03", compared_account_return_pct: 3, benchmark_return_pct: 1, excess_pct: 2,
     benchmark_note: "加權指數的收盤資料只到 2026-11-03，與大盤的比較只算到這一天。",
     account_drawdown: { depth_pct: -3, peak_date: "2026-11-03", trough_date: "2026-11-04", recovered: false, recovered_date: null, current_pct: -3 },
     benchmark_drawdown: null,

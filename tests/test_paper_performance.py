@@ -492,15 +492,40 @@ async def test_a_live_point_without_its_own_index_close_has_no_benchmark() -> No
     assert returns.benchmark_note and str(MON) in returns.benchmark_note
 
 
-async def test_no_benchmark_comparison_when_the_base_day_has_no_index_close() -> None:
+async def test_no_benchmark_comparison_when_only_the_last_day_has_an_index_close() -> None:
     repo, clock, service, user, account = await seeded()
     repo.market_observations["TW"] = [taiex(MON, 27_540.0)]  # nothing on the base days
     clock.now = at(MON, 15, 0)
     report = await PaperPerformance(service).report(user, account, "all")
     assert report.returns.benchmark_return_pct is None and report.returns.excess_pct is None
-    assert report.returns.benchmark_note
+    assert report.returns.compared_from is None and report.returns.compared_through is None
+    assert report.returns.benchmark_note and str(MON) in report.returns.benchmark_note
     assert all(i.code != "vs_benchmark" for i in report.insights)
     assert report.returns.account_return_pct is not None
+
+
+async def test_the_comparison_starts_at_the_first_index_close_when_the_base_day_has_none() -> None:
+    repo, clock, service, user, account = await seeded()
+    # the base day (the session before Friday) has no index row; Friday and Monday do
+    repo.market_observations["TW"] = [taiex(FRI, 27_270.0), taiex(MON, 27_540.0)]
+    clock.now = at(MON, 15, 0)
+    report = await PaperPerformance(service).report(user, account, "all")
+    base, friday, monday = report.points[0], report.points[1], report.points[2]
+    assert base.benchmark_index is None
+    # the index line starts where the account is on its first close, so the two lines meet
+    assert friday.benchmark_index == friday.account_index
+    assert monday.benchmark_index == round(27_540 / 27_270 * friday.account_index, 4)
+    returns = report.returns
+    assert returns.base_date == base.date
+    assert returns.compared_from == FRI and returns.compared_through == MON
+    assert returns.benchmark_return_pct == 0.99
+    # the account over the same two closes, not from the opening cash
+    assert returns.compared_account_return_pct == round(
+        monday.account_index / friday.account_index * 100 - 100, 2
+    )
+    assert returns.compared_account_return_pct != returns.account_return_pct
+    assert returns.excess_pct == round(returns.compared_account_return_pct - 0.99, 2)
+    assert returns.benchmark_note and str(FRI) in returns.benchmark_note
 
 
 async def test_ytd_on_new_years_day_pulls_in_nothing_from_the_old_year() -> None:

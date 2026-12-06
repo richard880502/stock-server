@@ -91,6 +91,7 @@ class PaperPerformance:
             end=None,
             base_date=None,
             account_return_pct=None,
+            compared_from=None,
             compared_through=None,
             compared_account_return_pct=None,
             benchmark_return_pct=None,
@@ -108,11 +109,21 @@ class PaperPerformance:
             # Only the stored index rows, chosen by ``benchmark_closes``; a live point gets
             # no value until its own close exists, never an earlier day's.
             closes = await benchmark_closes(service.repo, base_date, inside[-1].date)
-            base_close = closes.get(base_date)
-            bench = benchmark_index(base_close, [closes.get(p.date) for p in inside])
             dates = [p.date for p in inside]
             series = [100.0, *index]
-            bench_series = [None if base_close is None else 100.0, *bench]
+            all_dates = [base_date, *dates]
+            all_closes = [closes.get(d) for d in all_dates]
+            # The comparison starts at the base day. When the index has no close there (a
+            # gap in the stored rows), it starts at the first day that has one instead, and
+            # the account is measured from that same close, so both cover one period.
+            anchor = next((i for i, c in enumerate(all_closes) if c), None)
+            bench_series: list[float | None] = [None] * len(series)
+            if anchor is not None:
+                scaled = benchmark_index(all_closes[anchor], all_closes[anchor:])
+                bench_series[anchor:] = [
+                    None if v is None else round(v * series[anchor] / 100, 4) for v in scaled
+                ]
+            bench = bench_series[1:]
             running = _running_drawdown(series)
             points.append(
                 PerformancePoint(
@@ -135,11 +146,22 @@ class PaperPerformance:
                         drawdown_pct=running[i + 1],
                     )
                 )
-            all_dates = [base_date, *dates]
             account_dd = max_drawdown(all_dates, series)
             pairs = [(d, v) for d, v in zip(all_dates, bench_series, strict=True) if v is not None]
             benchmark_dd = max_drawdown([d for d, _ in pairs], [v for _, v in pairs])
-            compared = compare_period(dates, index, bench)
+            compared_from = None if anchor is None else all_dates[anchor]
+            if anchor is None:
+                compared = compare_period([], [], [])
+            else:
+                level = series[anchor]
+                compared = compare_period(
+                    all_dates[anchor + 1 :],
+                    [round(v / level * 100, 4) for v in series[anchor + 1 :]],
+                    [
+                        None if v is None else round(v / level * 100, 4)
+                        for v in bench_series[anchor + 1 :]
+                    ],
+                )
             comparison_account, comparison_benchmark = (
                 compared.account_return_pct,
                 compared.benchmark_return_pct,
@@ -149,12 +171,13 @@ class PaperPerformance:
                 end=dates[-1],
                 base_date=base_date,
                 account_return_pct=round(index[-1] - 100, 2),
+                compared_from=compared_from if compared.through else None,
                 compared_through=compared.through,
                 compared_account_return_pct=compared.account_return_pct,
                 benchmark_return_pct=compared.benchmark_return_pct,
                 excess_pct=compared.excess_pct,
                 benchmark_note=_benchmark_note(
-                    base_date, base_close, dates, bench, compared.through
+                    base_date, compared_from, dates, bench, compared.through
                 ),
                 account_drawdown=_drawdown(account_dd),
                 benchmark_drawdown=_drawdown(benchmark_dd),
@@ -233,19 +256,39 @@ def _window_notes(window: str, since: date | None) -> list[str]:
     ]
 
 
-def _benchmark_note(base_date, base_close, dates, bench, through) -> str | None:
-    if base_close is None:
-        return f"加權指數在 {base_date} 沒有收盤資料，這段期間無法與大盤比較。"
-    if through is None:
+def _benchmark_note(
+    base_date: date,
+    compared_from: date | None,
+    dates: list[date],
+    bench: list[float | None],
+    through: date | None,
+) -> str | None:
+    if compared_from is None:
         return "這段期間還沒有加權指數的收盤資料，無法與大盤比較。"
+    moved = compared_from != base_date
+    if through is None:
+        if moved:
+            return (
+                f"加權指數在 {base_date} 沒有收盤資料，最早的一筆是 {compared_from}；"
+                "之後還沒有下一筆收盤，暫時無法與大盤比較。"
+            )
+        return "這段期間還沒有加權指數的收盤資料，無法與大盤比較。"
+    parts: list[str] = []
+    if moved:
+        parts.append(
+            f"加權指數在 {base_date} 沒有收盤資料，與大盤的比較改從 {compared_from} 的收盤算起，"
+            "帳戶也從同一天算，所以和上面的帳戶報酬不是同一段期間。"
+        )
     if through < dates[-1]:
-        return f"加權指數的收盤資料只到 {through}，與大盤的比較只算到這一天。"
-    missing = sum(1 for d, v in zip(dates, bench, strict=True) if v is None and d <= through)
+        parts.append(f"加權指數的收盤資料只到 {through}，與大盤的比較只算到這一天。")
+    missing = sum(
+        1 for d, v in zip(dates, bench, strict=True) if v is None and compared_from < d <= through
+    )
     if missing:
-        return (
+        parts.append(
             f"有 {missing} 天沒有加權指數收盤資料，圖上不畫這些日子的大盤線；比較以起點與終點為準。"
         )
-    return None
+    return "".join(parts) or None
 
 
 def _running_drawdown(index: list[float]) -> list[float]:

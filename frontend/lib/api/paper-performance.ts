@@ -95,6 +95,7 @@ export type PerformanceReport = {
     /** Time-weighted, base close to `end`; the account header's total return for window "all". */
     account_return_pct: number | null;
     /** The next four cover the SAME period: the base through `compared_through`. */
+    compared_from: string | null;
     compared_through: string | null;
     compared_account_return_pct: number | null;
     benchmark_return_pct: number | null;

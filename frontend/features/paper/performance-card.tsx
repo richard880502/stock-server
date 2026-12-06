@@ -96,13 +96,13 @@ export function PerformanceView({ report }: { report: PerformanceReport }) {
             label="同期帳戶報酬"
             value={pctText(returns.compared_account_return_pct)}
             tone={returns.compared_account_return_pct}
-            note={returns.compared_through ? `與大盤比較的那一段：同一個起點，到 ${returns.compared_through}` : "沒有大盤資料可比"}
+            note={returns.compared_through ? `與大盤比較的那一段：${comparedSpan(returns)}` : "沒有大盤資料可比"}
           />
           <Figure
             label="加權指數"
             value={pctText(returns.benchmark_return_pct)}
             tone={returns.benchmark_return_pct}
-            note={returns.compared_through ? `同一個起點，到 ${returns.compared_through}` : undefined}
+            note={returns.compared_through ? comparedSpan(returns) : undefined}
           />
           <Figure label="超額報酬" value={pctText(returns.excess_pct)} tone={returns.excess_pct} note="同期帳戶報酬減加權指數" />
           <Figure
@@ -131,8 +131,7 @@ export function PerformanceView({ report }: { report: PerformanceReport }) {
         <StatsGrid stats={trades} openPositions={sample.open_positions} />
         {trades.count > 0 && (
           <p className="note perf-note">
-            一筆交易 ＝ 從買進到全部賣出的一個來回；損益已含手續費與證交稅，期間收到的現金股利也算進去。還抱著的
-            {sample.open_positions} 檔不在統計內。
+            一筆交易 ＝ 從買進到全部賣出的一個來回；損益已含手續費與證交稅，期間收到的現金股利也算進去。還抱著的 {sample.open_positions} 檔不在統計內。
           </p>
         )}
       </section>
@@ -165,6 +164,14 @@ export function PerformanceView({ report }: { report: PerformanceReport }) {
       )}
     </div>
   );
+}
+
+/** The period the account and the index are compared over, in words. */
+function comparedSpan(returns: PerformanceReport["returns"]): string {
+  const moved = returns.compared_from !== null && returns.compared_from !== returns.base_date;
+  return moved
+    ? `從 ${returns.compared_from} 收盤，到 ${returns.compared_through}`
+    : `同一個起點，到 ${returns.compared_through}`;
 }
 
 function Figure({
