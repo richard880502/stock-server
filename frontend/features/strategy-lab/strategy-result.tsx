@@ -30,7 +30,7 @@ function shortCode(symbol: string): string {
 export function StrategyRules({ spec }: { spec: StrategySpec }) {
   return (
     <section className="lab-rules" aria-label="策略條件">
-      <h3 className="lab-heading">{spec.name}</h3>
+      <h3 className="lab-subheading">{spec.name}</h3>
       <ul className="lab-rule-list">
         {spec.filters.length === 0 && <li>沒有篩選條件（全市場）</li>}
         {spec.filters.map((filter) => (
@@ -52,7 +52,7 @@ export function StrategyRejected({ run }: { run: StrategyRun }) {
       : "系統檢查後發現以下問題：";
   return (
     <section className="lab-rejected" role="status">
-      <h3 className="lab-heading">AI 的提案不合規定，沒有執行回測</h3>
+      <h3 className="lab-subheading">AI 的提案不合規定，沒有執行回測</h3>
       <p className="note">{lead}</p>
       <ul className="lab-error-list">
         {run.errors.length === 0 && <li>沒有收到可用的提案內容</li>}
@@ -69,7 +69,7 @@ export function StrategyVerdictCard({ verdict }: { verdict: StrategyVerdict }) {
   return (
     <section className={`lab-verdict lab-verdict-${levelTone(verdict.level)}`} aria-label="判定">
       <span className="lab-badge">{LEVEL_TEXT[verdict.level]}</span>
-      <h3 className="lab-heading">{verdict.headline}</h3>
+      <h3 className="lab-subheading">{verdict.headline}</h3>
       <ul className="lab-check-list">
         {verdict.checks.map((check) => (
           <li className={check.ok ? "lab-check-ok" : "lab-check-no"} key={check.code}>
@@ -200,7 +200,7 @@ export function StrategyNumbers({ result, name }: { result: StrategyResult; name
         </table>
       )}
       <section className="lab-picks" aria-label="最新名單">
-        <h3 className="lab-heading">最新一個取樣日（{result.as_of}）會選出的股票</h3>
+        <h3 className="lab-subheading">最新一個取樣日（{result.as_of}）會選出的股票</h3>
         {result.latest_picks.length === 0 ? (
           <p className="note">這一天沒有股票符合條件。</p>
         ) : (
