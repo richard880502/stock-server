@@ -19,6 +19,7 @@ import "./styles/sentiment.css";
 import "./styles/ai-review.css";
 import "./styles/timeline.css";
 import "./styles/regulator.css";
+import "./styles/data-health.css";
 
 export const metadata: Metadata = {
   metadataBase: new URL(

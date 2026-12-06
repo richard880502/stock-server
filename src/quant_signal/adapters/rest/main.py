@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from quant_signal.adapters.rest.advice_review import install_advice_review
+from quant_signal.adapters.rest.data_health import install_data_health
 from quant_signal.adapters.rest.derivatives import install_derivatives
 from quant_signal.adapters.rest.fundamentals import install_fundamentals
 from quant_signal.adapters.rest.international import install_international
@@ -262,6 +263,7 @@ def create_app() -> FastAPI:
     install_paper_proposals(application, settings, get_repository)
     install_advice_review(application, get_repository)
     install_regulator(application, get_repository)
+    install_data_health(application, get_repository)
 
     @application.exception_handler(DataSyncPending)
     async def data_sync_pending(_: Request, exc: DataSyncPending) -> JSONResponse:

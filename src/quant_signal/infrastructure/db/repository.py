@@ -55,6 +55,7 @@ from quant_signal.infrastructure.db.factor_repository import FactorDataRepositor
 from quant_signal.infrastructure.db.factor_study_repository import FactorStudyRepositoryMixin
 from quant_signal.infrastructure.db.feed_stats_repository import FeedStatsRepositoryMixin
 from quant_signal.infrastructure.db.fundamentals_repository import FundamentalsRepositoryMixin
+from quant_signal.infrastructure.db.health_repository import HealthRepositoryMixin
 from quant_signal.infrastructure.db.holders_repository import HoldersRepositoryMixin
 from quant_signal.infrastructure.db.international_repository import InternationalRepositoryMixin
 from quant_signal.infrastructure.db.models import (
@@ -122,6 +123,7 @@ class PostgresQuantRepository(
     AdviceRepositoryMixin,
     RegulatorRepositoryMixin,
     FactorStudyRepositoryMixin,
+    HealthRepositoryMixin,
 ):
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
