@@ -10,6 +10,7 @@ import "./styles/charts.css";
 import "./styles/views.css";
 import "./styles/market.css";
 import "./styles/sectors.css";
+import "./styles/sector-flow.css";
 import "./styles/stock.css";
 import "./styles/screener.css";
 import "./styles/paper.css";
@@ -17,6 +18,9 @@ import "./styles/today.css";
 import "./styles/stock-page.css";
 import "./styles/sentiment.css";
 import "./styles/ai-review.css";
+import "./styles/timeline.css";
+import "./styles/regulator.css";
+import "./styles/data-health.css";
 
 export const metadata: Metadata = {
   metadataBase: new URL(

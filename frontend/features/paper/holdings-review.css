@@ -1,0 +1,147 @@
+/* 持股檢視: the block above the positions table. Tokens only; both themes come from them. */
+.review-summary {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold, 600);
+}
+.review-list,
+.review-rest-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.review-item {
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.review-item[data-severity="action"] {
+  border-color: var(--warn-border);
+  border-left-color: var(--warn);
+  background: var(--warn-soft);
+}
+.review-item[data-severity="watch"] {
+  border-left-color: var(--warn);
+}
+.review-item[data-severity="info"],
+.review-item[data-severity="none"] {
+  border-left-color: var(--border);
+  background: var(--surface-2);
+}
+.review-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+}
+.review-stock {
+  color: var(--text);
+  font-weight: var(--weight-semibold, 600);
+  text-decoration: none;
+}
+.review-stock:hover {
+  text-decoration: underline;
+}
+.review-code {
+  margin-left: var(--space-1);
+  color: var(--text-3);
+  font-weight: normal;
+}
+.review-money {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.review-meta {
+  margin: var(--space-1) 0 0;
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+.review-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.review-alert {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--space-2);
+  align-items: baseline;
+}
+.review-tag {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.review-tag[data-severity="action"] {
+  border-color: var(--warn);
+  background: var(--warn);
+  color: var(--surface);
+  font-weight: var(--weight-semibold, 600);
+}
+.review-tag[data-severity="watch"] {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.review-alert a {
+  color: var(--text);
+  text-decoration: none;
+}
+.review-alert a:hover {
+  text-decoration: underline;
+}
+.review-rest {
+  margin-top: var(--space-3);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+.review-rest summary {
+  cursor: pointer;
+}
+.review-rest-list {
+  margin-top: var(--space-2);
+}
+.review-notes {
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  list-style: none;
+}
+.review-state {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--text-sm);
+}
+@media (max-width: 40rem) {
+  .review-item {
+    padding: var(--space-2);
+  }
+  .review-money {
+    margin-left: 0;
+    width: 100%;
+  }
+  .review-alert {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .review-tag {
+    justify-self: start;
+  }
+}

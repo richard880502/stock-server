@@ -457,6 +457,24 @@ class QuantRepository(Protocol):
 
     async def social_first_ok_run(self, before: datetime | None = None) -> datetime | None: ...
 
+    # Announcement-and-coverage timeline (see ``infrastructure/db/timeline_repository.py``).
+    async def timeline_stock_prices(
+        self, symbols: list[str], start: date, as_of: date
+    ) -> dict[str, list[tuple[date, float, float]]]: ...
+
+    async def timeline_market_mean(self, start: date, as_of: date) -> dict[date, float]: ...
+
+    async def timeline_events(
+        self,
+        symbols: list[str] | None,
+        since: datetime,
+        as_of: datetime,
+        *,
+        material_only: bool = False,
+    ) -> list[MarketEvent]: ...
+
+    async def timeline_names(self, symbols: list[str], as_of: date) -> dict[str, str]: ...
+
     async def latest_quotes(self, symbols: list[str]) -> dict[str, LatestQuote]: ...
 
     async def list_minute_bars(

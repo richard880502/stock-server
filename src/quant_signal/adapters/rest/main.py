@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from quant_signal.adapters.rest.advice_review import install_advice_review
+from quant_signal.adapters.rest.data_health import install_data_health
 from quant_signal.adapters.rest.derivatives import install_derivatives
 from quant_signal.adapters.rest.fundamentals import install_fundamentals
 from quant_signal.adapters.rest.international import install_international
@@ -27,6 +28,8 @@ from quant_signal.adapters.rest.media import install_media
 from quant_signal.adapters.rest.paper import install_paper
 from quant_signal.adapters.rest.paper_proposals import install_paper_proposals
 from quant_signal.adapters.rest.quotes import install_quotes
+from quant_signal.adapters.rest.regulator import install_regulator
+from quant_signal.adapters.rest.sector_flow import install_sector_flow
 from quant_signal.adapters.rest.security import (
     Principal,
     advice_user_id,
@@ -35,6 +38,7 @@ from quant_signal.adapters.rest.security import (
 )
 from quant_signal.adapters.rest.short_data import install_short_data
 from quant_signal.adapters.rest.social import install_social
+from quant_signal.adapters.rest.timeline import install_timeline
 from quant_signal.application.advice_recorder import AdviceRecorder
 from quant_signal.application.data_sync import (
     DataSyncPending,
@@ -255,9 +259,13 @@ def create_app() -> FastAPI:
     install_international(application, get_repository)
     install_media(application, get_repository)
     install_social(application, get_repository)
+    install_timeline(application, get_repository)
     install_paper(application, settings, get_repository)
     install_paper_proposals(application, settings, get_repository)
     install_advice_review(application, get_repository)
+    install_regulator(application, get_repository)
+    install_data_health(application, get_repository)
+    install_sector_flow(application, get_repository)
 
     @application.exception_handler(DataSyncPending)
     async def data_sync_pending(_: Request, exc: DataSyncPending) -> JSONResponse:

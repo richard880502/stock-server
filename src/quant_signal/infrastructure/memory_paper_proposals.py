@@ -46,6 +46,14 @@ class MemoryPaperProposalMixin:
         record = self.paper_proposals.get(proposal_id)
         return None if record is None else record.model_copy(deep=True)
 
+    async def list_paper_proposals_for_orders(
+        self, order_ids: list[UUID]
+    ) -> list[ProposalRecord]:
+        wanted = set(order_ids)
+        found = [p for p in self.paper_proposals.values() if p.order_id in wanted]
+        found.sort(key=lambda p: (p.created_at, str(p.id)))
+        return [p.model_copy(deep=True) for p in found]
+
     async def list_paper_proposals(
         self,
         account_id: UUID,

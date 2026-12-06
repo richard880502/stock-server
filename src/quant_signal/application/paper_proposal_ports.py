@@ -31,6 +31,12 @@ class PaperProposalRepository(Protocol):
         """One epoch of an account, newest first, with the total before paging."""
         ...
 
+    async def list_paper_proposals_for_orders(
+        self, order_ids: list[UUID]
+    ) -> list[ProposalRecord]:
+        """The proposals accepted into these orders (at most one per order), oldest first."""
+        ...
+
     async def expire_paper_proposals(self, account_id: UUID, *, now: datetime) -> int:
         """``pending`` with ``expires_at <= now`` become ``expired``."""
         ...

@@ -55,6 +55,7 @@ from quant_signal.infrastructure.db.factor_repository import FactorDataRepositor
 from quant_signal.infrastructure.db.factor_study_repository import FactorStudyRepositoryMixin
 from quant_signal.infrastructure.db.feed_stats_repository import FeedStatsRepositoryMixin
 from quant_signal.infrastructure.db.fundamentals_repository import FundamentalsRepositoryMixin
+from quant_signal.infrastructure.db.health_repository import HealthRepositoryMixin
 from quant_signal.infrastructure.db.holders_repository import HoldersRepositoryMixin
 from quant_signal.infrastructure.db.international_repository import InternationalRepositoryMixin
 from quant_signal.infrastructure.db.models import (
@@ -90,8 +91,11 @@ from quant_signal.infrastructure.db.prices import (
     read_latest,
     read_minutes,
 )
+from quant_signal.infrastructure.db.regulator_repository import RegulatorRepositoryMixin
+from quant_signal.infrastructure.db.sector_flow_repository import SectorFlowRepositoryMixin
 from quant_signal.infrastructure.db.short_data_repository import ShortDataRepositoryMixin
 from quant_signal.infrastructure.db.social_repository import SocialRepositoryMixin
+from quant_signal.infrastructure.db.timeline_repository import TimelineRepositoryMixin
 
 KEEP_FIRST_SEEN = {"available_at", "retrieved_at"}
 MARKET_EXCHANGES = ("TW", "TWO")
@@ -115,9 +119,13 @@ class PostgresQuantRepository(
     EtfRepositoryMixin,
     InternationalRepositoryMixin,
     NewsMediaRepositoryMixin,
+    TimelineRepositoryMixin,
     SocialRepositoryMixin,
     AdviceRepositoryMixin,
+    RegulatorRepositoryMixin,
     FactorStudyRepositoryMixin,
+    HealthRepositoryMixin,
+    SectorFlowRepositoryMixin,
 ):
     def __init__(self, session: AsyncSession) -> None:
         self.session = session

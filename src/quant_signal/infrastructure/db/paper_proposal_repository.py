@@ -77,6 +77,19 @@ class PaperProposalRepositoryMixin:
         row = await self.session.get(PaperProposalRow, proposal_id, populate_existing=True)
         return None if row is None else _pprop_record(row)
 
+    async def list_paper_proposals_for_orders(
+        self, order_ids: list[UUID]
+    ) -> list[ProposalRecord]:
+        if not order_ids:
+            return []
+        rows = await self.session.scalars(
+            select(PaperProposalRow)
+            .where(PaperProposalRow.order_id.in_(order_ids))
+            .order_by(PaperProposalRow.created_at, PaperProposalRow.id)
+            .execution_options(populate_existing=True)
+        )
+        return [_pprop_record(row) for row in rows]
+
     async def list_paper_proposals(
         self,
         account_id: UUID,

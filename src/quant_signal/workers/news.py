@@ -4,6 +4,7 @@ Polls once a minute and does real work only when something is due:
 
 * the whole-feed media cycle (``MediaIngestService``): feeds every ``news_feed_poll_minutes``
   inside the Taipei window, the classification catch-up, daily aggregates, retention;
+* the regulator's own RSS feeds (``RegulatorIngestService``: a few polls a day, display only);
 * the per-company search slot (``run_news_slot``), a secondary source for watchlist and
   tracked symbols only, at the configured Taipei times.
 
@@ -24,6 +25,7 @@ from quant_signal.application.news_feeds import in_blackout
 from quant_signal.application.news_job import NewsRunReport, latest_due_slot, run_news_slot
 from quant_signal.application.news_media import MediaIngestService
 from quant_signal.application.news_sync import NewsSentimentSyncService
+from quant_signal.application.regulator_feeds import RegulatorIngestService
 from quant_signal.infrastructure.db import PostgresQuantRepository, session_factory
 from quant_signal.infrastructure.providers.news import RssFeedProvider, SearxNgNewsProvider
 from quant_signal.settings import Settings, get_settings
@@ -92,11 +94,18 @@ async def search_tick(attempts: dict[tuple[str, str], int]) -> NewsRunReport | N
         )
 
 
-async def tick(attempts: dict[tuple[str, str], int], media: MediaIngestService) -> None:
+async def tick(
+    attempts: dict[tuple[str, str], int],
+    media: MediaIngestService,
+    regulator: RegulatorIngestService | None = None,
+) -> None:
     now = datetime.now(UTC)
     if in_blackout(now):
         return
     await media.run_cycle(now)
+    if regulator is not None:
+        # the regulator's own feeds: separate budget, never touches the media pipeline
+        await regulator.run_cycle(now)
     report = await search_tick(attempts)
     if report is not None and report.touched:
         # the search slot labels inline: its days get the same aggregate rebuild as the feeds
@@ -108,10 +117,11 @@ async def run_forever() -> None:
     settings = get_settings()
     provider = RssFeedProvider([])
     media = MediaIngestService(repository_scope, build_llm_client(settings), provider, settings)
+    regulator = RegulatorIngestService(repository_scope, provider, settings)
     async with provider:
         while True:
             try:
-                await tick(attempts, media)
+                await tick(attempts, media, regulator)
             except asyncio.CancelledError:
                 raise
             except Exception:

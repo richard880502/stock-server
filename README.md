@@ -38,6 +38,9 @@ point-in-time filtering, execution timing, or performance calculations.
 - MCP tools over stdio or Streamable HTTP
 - Optional built-in LLM analyst over quantitative evidence
 - AI advice review: every AI guide, debate and proposal is stored and scored against what the stock did afterwards
+- Regulator notices (主管機關公告): the Financial Supervisory Commission's own RSS (press releases, announcements, penalties, rulings), shown and counted only, never an AI input
+
+- Data health page: what each collected dataset received on each day, what is overdue, and what each external source was asked
 - OpenAI-compatible hosted or local model support
 - Responsive web dashboard for signals, alerts, LLM guidance, and backtests
 - Official TWSE provider for listed-symbol and TAIEX historical daily bars
@@ -485,6 +488,182 @@ AI panel and the command palette.
 splits are only caught by the price-jump guard; ETF history starts when ETF daily
 data started being collected.
 
+### Paper-trading performance report (模擬交易績效報表)
+
+Answers "is the way I (and the AI proposals) trade actually making money?" for one
+paper account, from data the paper module already stores. Nothing new is stored and no
+model is involved: every number and every sentence comes from fixed rules in
+`quant/paper_performance.py`.
+
+- **Equity against 加權指數.** The account line is the module's own time-weighted chain
+  (the same one as the account header's total return), so deposits and withdrawals are
+  neither gain nor loss. The window `all` starts from the opening cash, so the first
+  day's move counts and the result equals the header's total return; any other window
+  starts at the close of the last snapshot before it (its first step, transfers
+  included, is chained like any other). The first point of `points` is that base, 100
+  for both lines. The benchmark is the stored TAIEX close rebased on the close of the
+  same base day; the index rows are chosen like the engine does (real sources beat
+  `synthetic_demo`, then the highest revision). The benchmark return, the excess and the
+  "vs the index" sentence cover the same period only: the base through the last day that
+  has an index close; a live point without its own close has no benchmark value, and
+  `returns.benchmark_note` says so in words.
+- **Maximum drawdown** of the account and of the benchmark over the same window: depth,
+  peak date, trough date, whether a later point got back to the peak, and how far below
+  the running peak each is today.
+- **Closed trades.** The book values positions at moving-average cost, so a closed trade
+  is one holding cycle of a symbol: from the buy that opens the position to the sell that
+  brings it back to zero shares (stock dividends lengthen a cycle, never close it). Its
+  P&L is the book's own realised P&L of the cycle's sells, which already contains the buy
+  commissions, the sell commission and the transaction tax, plus cash dividends received
+  during the cycle. Percent is P&L over everything paid to buy. Positions still open are
+  not counted. Statistics: count, win rate, average win and loss, payoff ratio, profit
+  factor (empty while there is no loss), expectancy per trade, average holding days, best
+  and worst trade, and a histogram of P&L percent.
+- **By origin.** A trade is `ai` when every order of the cycle came from an accepted AI
+  proposal, `manual` when every order was placed by the user, `mixed` otherwise.
+- **Window:** `all` (since the account's last reset), `1m`, `3m`, `ytd`. Trades are
+  those closed inside the window, so a trade's P&L may include a gain built up before the
+  window while the return starts at the window's base; `notes` in the response and the
+  card say so.
+- **Plain-rule commentary** that only describes the numbers, for example "high win rate
+  but small gains" when the win rate is above 50% and the average loss is larger than the
+  average win.
+- **Thin data.** Fewer than 5 closed trades or 20 equity days: the numbers are still
+  shown, and the commentary says plainly that the sample is too small to conclude
+  anything (`sample.enough_trades` / `sample.enough_days`).
+
+Route: `GET /api/v1/paper/accounts/{id}/performance?window=all|1m|3m|ytd`, see
+`docs/API.md`. In the web app it is the "績效報表" card on the paper-trading page.
+
+### Daily holdings review (每日持股檢視)
+
+The paper page opens with a 持股檢視 block: for each open position, the latest
+official close, the unrealised P&L and a short list of alerts, most prominent first, with
+a one-line count of the holdings with something reached or close. It is computed from stored
+data when you ask (no model, no vendor call, no order, nothing is sold for you) by
+`GET /api/v1/paper/accounts/{id}/review` (see `docs/API.md`). Every sentence says what
+happened; none tells the reader what to do.
+
+Without `as_of` (or with today or a later date) it reviews the latest stored session with
+the book as it is now. With a past `as_of=YYYY-MM-DD` it is point-in-time (the fills, the
+close, the dividend announcements and risk flags known by the end of that date). A date
+before the account's current epoch began (the account's opening or its last reset) is
+refused with 422, because the book of that epoch is empty there.
+
+Severities are 已觸及 (`action`), 接近或變化 (`watch`) and 資訊 (`info`). The rules live in
+`quant/paper_review.py` (pure, unit-tested at their boundaries):
+
+- **Stop and target.** The stop and target come from the accepted AI proposal the holding
+  was bought through, looked up by the ids of the buy orders filled since the position was
+  opened (a manual buy carries none). The close at or beyond the stop or the target is 已觸及;
+  within 3% of either is 接近或變化. A holding without a stop gets an 資訊 line saying so;
+  no stop is invented. A holding without a stored close is not compared.
+- **Signal.** The same engine and benchmark as the stock page (^TWII for listed stocks,
+  ^TWOII for OTC) on the stored daily bars (read from a bounded start, about 200 days),
+  as of the review session and as of the session before the buy day (what could be seen
+  when buying): 暫停進場, or a fall of two categories, is 已觸及; 降低風險, or any fall since
+  the buy, is 接近或變化. Stocks without stored daily bars have no signal, and `notes` says so.
+- **Institutional flow.** From `market_stock_daily.total_net` (the three institutions
+  together, one row per date; with several sources the last by source name is used, as the
+  rest of paper trading does): net buying over the 5 sessions ending the session before the
+  buy, and net selling over both the last 5 and the last 20 sessions, each at least 0.5% of
+  the stock's volume over the last 20 sessions (`flow_min_volume_pct`: a net of a few lots
+  is noise), is 接近或變化. A missing day means no alert; ETFs are skipped. Amounts under one
+  lot are shown in shares.
+- **Ex-dividend / ex-rights.** Dates today or within the next 10 sessions, counted from today
+  for the latest review (so on the ex-date morning, before that day's rows exist, it reads
+  "today", and a date already past is not shown) and from the reviewed session for a past one,
+  with the cash or bonus shares for the current holding; every event of the day is listed:
+  接近或變化 for today and within 2 sessions, else 資訊.
+- **Risk flags.** 處置股 is 已觸及, 注意股 is 接近或變化.
+- **Concentration.** One holding at least 30% of equity is 接近或變化, at least 50% is 已觸及.
+
+The thresholds are in `Thresholds` (and echoed in the response). Prices are the official
+daily close, not live quotes, so the block can differ from the positions table during a
+session. Investor conferences are not reviewed: the exchanges publish no structured
+source for them and the stored official events carry no future-dated kind (material
+announcements have no event date), so nothing is guessed. A buy made today, before today's
+official row exists, is reviewed at the previous close. A request reads the whole-market rows
+of every holding in one query and each holding's bars once (plus one per index).
+
+### Data health (資料健康狀態)
+
+A page and a route that answer "did every dataset arrive today, and if not, since
+when?" so a collector that silently stopped is seen within a day.
+
+**The catalogue.** `application/data_health_catalogue.py` is the one place that lists
+the collected datasets (41 of them): key, Traditional-Chinese name, origin, cadence
+(trading days after a given hour, every day including holidays, weekly, monthly by the
+statutory deadline, quarterly) and how to count "what arrived for day D" from what is
+stored: rows of a table per trading date, rows per period, or, for feeds that keep no row
+per day (announcements, stock news search), the collector's own successful
+`fetch_coverage` records. A test fails when a table the workers write is neither
+catalogued nor left out on purpose.
+
+**What a cell means.** One cell is one (dataset, day):
+
+| status | meaning |
+| --- | --- |
+| `complete` | rows arrived, at least 60 % of the recent normal (median of the last 20 days) |
+| `partial` | rows arrived but far fewer than the recent normal |
+| `missing` | expected by now and absent |
+| `pending` | expected later today (not yet due) |
+| `not_expected` | weekend, holiday, unscheduled closure, not due yet, or before collection began |
+| `disabled` | the collector is switched off in the settings (shown 已停用, never judged) |
+
+A day is never `missing` before it is due. Each dataset has a due moment per day: the
+source's documented publication time plus the slack of the worker's last retry pass
+(the "recent normal" is the median of complete days only, so a lasting drop is not
+learned as the new normal; three partial days in a row are 異常; a timestamp-bucketed day
+such as news articles is not judged partial until that day is over; prices 19:00, flows and margin 21:30, foreign holding 22:00, borrowing 23:30, day
+trading two sessions later at 23:30, TAIFEX 18:00, night-session series after the
+06:00 publication, US series after the documented lag of each series). Weekends and
+holidays follow the app's trading calendar (`quant/paper_calendar.py`; the US series
+the NYSE calendar). A closure the calendar does not know (a typhoon day) is detected
+from the collectors' own records: both exchanges recorded the whole-market fetch as
+empty after the day was over and the futures exchange recorded `empty` too (positive
+evidence from all three; a missing record is not evidence). The days found are listed
+in the response and shown as 「推定休市」. Monthly
+revenue is due on the 10th of the next month, insider holdings on the 15th, quarterly
+statements on the statutory deadlines (5/15, 8/14, 11/14, 3/31; a deadline on a
+non-trading day rolls to the next session), the weekly shareholding table on the week's
+last session (published over the weekend). Counts that swing with the calendar (news and
+posts on holidays) are compared with days of the same kind.
+
+**Problems and the overall status.** A dataset with one missing expected day is
+留意; two in a row are 異常. A weekly, monthly or quarterly dataset is expected once per
+period, so one missed deadline is already 異常. A dataset whose newest day is partial,
+that never stored anything, or an external source that is blocked right now or has used
+up its daily budget is 留意. The overall status is the worst of these (正常 / 留意 /
+異常). "Consecutive missing" skips weekends and still-pending days and ends at the
+first day with rows. The signed-in app header shows a small 資料異常 warning only when the
+status is 異常; there is no e-mail or push.
+
+**External sources.** The per-source table uses what is already recorded: PTT (every
+run: requests, blocked, failed, against `SOCIAL_PTT_DAILY_BUDGET`), the news feeds
+(only today's counter is kept; cap `NEWS_FEED_REQUESTS_PER_DAY`), the AI model (daily
+usage counters; the cap is per user), and the broker quote budget when the quote
+collector is enabled (Redis, two days, best effort). The exchanges, TAIFEX, MOPS,
+TDCC and the other official sources record no request counts and no blocks: for them
+the table shows the number of collection records per day (`fetch_coverage`, ok plus
+empty) and, for symbol syncs, failed jobs; the response says so (`mode: "records"`).
+Nothing was added to request paths.
+
+**Performance.** One grouped query per table for the whole window (41 datasets, 45
+statements in all), never per day or per symbol; the answer is cached for 60 seconds so the
+header polling it costs nothing. The report is built once for 90 days and every window is
+a slice of that one cache entry (concurrent requests rebuild it once). Monthly and
+quarterly counts look back about three years. Thin night series (S&P 500, SOX futures)
+are not missing on a night the TAIFEX file carried no row for them.
+
+**API** (signed-in callers; there is no admin role): `GET /api/v1/data-health?days=30`
+and `GET /api/v1/data-health/status` (see `docs/API.md`). The page is `/data-health`,
+reached from the command palette; the grid scrolls sideways on a phone.
+
+**Known limits.** A day only counts as missing from the day collection began (the first
+stored row). A dataset that has never stored a row is 留意, not a gap. The 1-minute
+bars are checked by row count per trading day.
+
 ### News pipeline (消息面)
 
 **Who fetches.** Only the ingest service. API, MCP and the compute worker never
@@ -624,6 +803,169 @@ off** with `NEWS_FEED_DISABLED_HOSTS=cna.com.tw` (a host or publisher host, no d
   `get_stock_media`, and the `media_attention` AI evidence block (numbers only).
   Attention and tone only, not a trading signal.
 
+### Announcement and coverage timeline (公告與報導時間軸)
+
+One company's 重大訊息 and the media reports about it on one time line: which came first,
+and the price around it. A display and measurement feature: no model is involved and nothing
+from it feeds an AI prompt or a score. Routes in `docs/API.md`; the block sits under 輿論 on
+the stock page (`#timeline`) and the market-wide list is
+`GET /api/v1/market/timeline/media-first`.
+
+What it can and cannot say: a report that is dated before an announcement is an ordinary
+thing (a preview of a scheduled monthly revenue or investor conference, a clarification that
+answers a press report). A lexical match between headlines and a title shows that two texts
+talk about the same thing, not who knew what when. The page says so, and the figures below
+are timestamps only.
+
+- **Timestamps.** An announcement is dated by its exchange 發言時間 (to the second, not by
+  when we fetched it; the official feed reaches us up to a day later, so the fetch time is
+  never used). A media report is dated by its publisher's time; when that is later than the
+  moment this system first held the row (clock skew, a future-dated entry) the first-seen
+  time is used instead and the entry says so (`time_basis`). A publisher time more than 36
+  hours before the first sighting is kept but the entry is `approximate`. A publisher time of
+  exactly 00:00 Taipei is a bare date: on the announcement's own date the order is unknown (no
+  lead, label 同日); on another date the lead is counted from the END of that date (the
+  latest it can have been published) and is approximate. Approximate groups are left out of
+  the median and of the market-wide list. Ex-rights schedule rows have no announcement time:
+  shown, never linked or counted.
+- **Session.** An item published before the 13:30 close of a trading day belongs to that day;
+  from 13:30, or on a day the exchange is closed, to the next trading day
+  (`quant/paper_calendar.session_for_order`, the rule the paper-trading orders use). A session
+  with no price for any stock while later sessions exist is shown as 休市.
+- **Linking.** Per stock, a report is linked to an announcement when it is dated from 3 days
+  before to 5 days after it and says something about the same thing: it names the company and
+  uses a word of the announcement's topic (the classifier's category, or 法說 / 月營收 / 財報
+  for the announcements the classifier files under "other"), or it shares a distinctive term
+  (four or more characters that are not boilerplate, a generic corporate word such as
+  股東常會 / 背書保證 / 資金貸與, the company's own name or legal name, or a Latin word) with
+  the title. A report dated more than one hour BEFORE the announcement links only through a
+  shared distinctive term (a topic word alone is what every routine preview uses); after it,
+  a topic word plus the company name still links. A monthly-revenue topic hit has to name the
+  same month as the title. ETF lists, round-ups and market diaries never link. A report goes
+  to the announcement with the most evidence (a topic hit counts as one shared term, so it
+  never beats two or more), then the nearest in time. Attending someone else's investor
+  conference is a topic of its own, so the company's own 法說 coverage does not attach to it.
+  Announcements are read from 5 days before the window so a report about one of them is not
+  linked to a later announcement; those groups are dropped afterwards. The first report of a
+  group against the announcement gives the lead in hours: 先見報 (more than an hour earlier),
+  先公告 (more than an hour later) or 同時. A `clarification` announcement answers a press
+  report, so its group is labelled 澄清媒體報導 and counted apart: it is not in 先見報, the
+  median or the market list.
+- **Price.** Per group: the stock's return on the session of the earliest item, and its
+  cumulative return against the equal-weight mean of every listed stock (daily returns beyond
+  ±20%, i.e. new listings, left out; one row per symbol and day if a second source exists)
+  over the 3 sessions before and the 5 after, using `quant/screener.daily_returns`. Sessions
+  are the dates the price table holds up to the as-of day, so a recent group has fewer or no
+  "after" sessions; nothing is filled in.
+- **Point-in-time.** Announcements and reports are read by the moment this system held them
+  (`available_at`), prices likewise, all up to the end of `as_of`. Forum activity is a count
+  of original posts per day only.
+- **Cost.** Every query is bounded by time: announcements by `announced_at`
+  (`ix_market_events_announced`, `ix_market_events_symbol_announced`), reports by
+  `published_at` (`ix_news_feed_items_symbol_published`, `ix_news_item_instrument_published`),
+  prices by trading date (`ix_market_stock_daily_date_market`, the primary key). The linking
+  runs in a worker thread. The market-wide route is capped at 30 days; its candidate list is
+  cached per (as_of, days, min_hours) and the all-market average series per (start, as_of),
+  both in a `ResultCache` keyed on `market_data_version()` (15 minutes at most).
+
+**Measured on the real data copy (2026-12-05), after the fixes.** 1,000 material
+announcements, 150 of the 609 companies with one had matched media in the window. 21
+announcements got linked reports (41 report-announcement pairs): 3 先見報 / 11 先公告 /
+6 同時 / 1 澄清媒體報導 / 0 同日, median lead 1.5 hours after the announcement; one linked
+group is approximate. Before the fixes: 25 announcements (48 pairs), 6 先見報 / 13 先公告 /
+6 同時. Of the 41 pairs, read by hand, 40 were the same story (98%); the one wrong pair is a
+法說 report linked to a bond announcement through a subsidiary's name. The longest lead is 16
+hours, so the market-wide list with the default "more than a day" is empty on this data.
+
+**Limits.** The media feeds were switched on on 2026-11-27 and announcements are held from
+2026-11-24, so most early announcements can only be 先公告; news before collection started is
+not there. Google News rows carry a publisher time that is often rounded to the hour. Raw
+headlines are deleted after `NEWS_RETENTION_DAYS`. The rule is lexical: a report that
+describes an event without the announcement's own words is missed (more so before the
+announcement, which needs a shared term), and a report about a counterparty named in the
+title can be linked wrongly.
+
+### Regulator notices (主管機關公告): the FSC's official RSS
+
+The Financial Supervisory Commission publishes its own RSS feeds
+(<https://www.fsc.gov.tw/ch/main.jsp?websitelink=rss.jsp&mtitle=RSS>). Four of them are read,
+directly from the FSC with no intermediary; each includes the commission and its bureaus:
+
+| kind (`kind`) | label | feed |
+| --- | --- | --- |
+| `press` | 新聞稿 | `/RSS/Messages?serno=201202290009&language=chinese` |
+| `announcement` | 重要公告 | `/RSS/Messages?serno=201202290001&language=chinese` |
+| `penalty` | 裁罰 | `/RSS/Messages?serno=201202290003&language=chinese` |
+| `interpretation` | 法令函釋 | `/RSS/Newlaw?serno=201202290008&language=chinese` |
+
+The FSC's RSS page also lists feeds for draft regulations, recruiting, the chairman's schedule
+and procurement; they are not regulatory events an investor needs and are not read.
+
+**Terms of use.** The FSC's RSS page states: 「金融監督管理委員會所提供之RSS格式，僅提供使用者閱讀。
+所有內容（包括著作、圖片、檔案、資訊、資料）版權相關權為新聞合法權利人所有。」 (checked 2026-12-05).
+So the feeds are for reading: this system stores and shows the title, a link to the FSC's page and the
+publication date, never the body, and counts items. Its `robots.txt` only asks a crawler (Googlebot)
+to stay out of `/uploaddowndoc`. Requests carry the same neutral User-Agent as the media feeds.
+
+**Hard boundary: display and counting only.** The items live in their own table
+(`regulator_notices`), not in `news_feed_items`, and no other layer reads it: they are never
+classified by the model, never counted in a media aggregate or attention figure, never part of a
+sentiment score, an AI prompt or evidence bundle, nor a screener metric. Their feed state is kept
+in `news_feed_state` under sources `fsc:<kind>`; the media layer's budget and coverage start
+ignore those rows. `tests/test_regulator_boundary.py` runs each of those paths with and without
+notices present and pins which modules may mention the layer at all.
+
+- **Schedule.** `workers/news.py` runs it next to the media cycle, through the same code
+  (`plan_polls`, `charge_attempt` / `after_attempt`, `guarded_poll`; the 403/429 or bot-check
+  back-off of `NEWS_FEED_BACKOFF_HOURS`; state in `news_feed_state`) with a policy of its own:
+  `REGULATOR_FEED_POLL_MINUTES` (240) inside `REGULATOR_FEED_WINDOW` (08:30-19:00 Taipei, never
+  during the 08:55-09:10 / 13:20-13:40 open and close), at most `REGULATOR_FEED_REQUESTS_PER_DAY`
+  (24). That is three polls a day of four feeds: **12 requests a day**. The FSC sends no `ETag`
+  or `Last-Modified` and ignores conditional requests (every answer is a full 200), so a poll
+  costs the whole feed (the 新聞稿 feed is about 1.7 MB before gzip, which is accepted). Switch
+  it off with `REGULATOR_FEED_ENABLED=false`.
+- **Storage.** One row per `(source, kind, external_id)`; `external_id` is the FSC's own record
+  number from the item link (`Penalty:202609240002`). `published_on` is a date: the feeds give a
+  calendar date only (written as midnight GMT, read here as the FSC's own day). `first_seen_at` is
+  when this system first held the row and is never rewritten, so re-fetching cannot duplicate or
+  move it. No retention: the volume is a few items a day.
+- **Naming a company.** For `penalty` items the title goes through the media layer's `NameIndex`
+  (stock code, or a listed name of three or more characters; two-character names need context)
+  and the matched symbols are stored on the row. Nothing is guessed from a partial name: the FSC
+  writes legal names (台灣人壽保險股份有限公司) where the listed name is a short one (合庫金), so
+  many penalties name no listed company here. A row stored before the names were known gets its
+  symbols filled in later; a link once made is not rewritten.
+- **Point in time.** An as-of read shows only rows published on or before `as_of` and first held
+  by the end of `as_of` (Taipei). The history therefore starts on the day the feeds were first
+  read (`coverage_from`); earlier notices do not appear for earlier dates, as for the official
+  events feed.
+
+```bash
+curl "http://127.0.0.1:18100/api/v1/regulator/notices?kind=penalty&limit=5"
+curl "http://127.0.0.1:18100/api/v1/regulator/notices?symbol=2330.TW&as_of=2026-12-04"
+curl "http://127.0.0.1:18100/api/v1/regulator/notices/daily?start=2026-11-01&end=2026-12-04"
+```
+
+- `GET /api/v1/regulator/notices`: `kind` (`press`, `announcement`, `penalty`, `interpretation`),
+  `symbol` (a company a penalty's title names as the penalised party, by name match; `2330` also finds `2330.TWO`), `start` / `end`
+  (publication date), `as_of` (default today in Taipei), `limit` (1-200, default 20), `offset`.
+  Newest first. Returns `{as_of, total, limit, offset, items: [{id, kind, kind_label, title, url,
+  published_on, first_seen_at, symbols}], data_through, coverage_from, notice}`; `total` is before
+  paging and `notice` explains an empty or too-young history.
+- `GET /api/v1/regulator/notices/daily`: `start` / `end` (default the 30 days up to `as_of`, at
+  most 366) and optional `kind`; one entry per calendar day with a count per kind and a `total`,
+  plus `totals` per kind, `data_through`, `coverage_from`, `notice`.
+
+The dashboard shows a compact 「主管機關公告」 block on 今日總覽 (the newest notices with kind
+badges, the last 7 days' counts, links to the FSC's page) and, on a stock page, the penalties whose
+title names that company (point-in-time for a past date; nothing is drawn when there are none).
+A company link is made only when the title starts with the listed short name followed by
+股份有限公司 or 公司 (after a lead-in such as 對 or 核處); a subsidiary, an auditor that merely
+mentions the company, a title with several parties or an ambiguous name gets no link. It is decided
+once, when a notice is first stored, and shown only from that moment on; `rematch_symbols` is the
+explicit maintenance step that re-decides (and can remove) links.
+The route requires the same API key as the others when `API_AUTH_ENABLED=true`.
+
 ### Frontend login gate
 
 The dashboard has its own password screen, separate from the API keys above.
@@ -743,6 +1085,56 @@ curl "http://127.0.0.1:18100/api/v1/market/data-status"
   were not out yet is retried the next day. A freshly deployed worker therefore
   backfills and keeps `/market-environments/TW` current on its own;
   `quant-signal-sync-data market` remains only as a manual full rebuild.
+
+### Sector money flow by week (跨週族群資金流向)
+
+The market page's "跨週資金流向" block shows where money has been going over the last 8 to 26
+weeks, so slow rotation that a one-day table hides becomes visible. It is computed per request
+from `market_stock_daily` (no new table): rows are grouped **in SQL** by ISO week and industry,
+and only the small result (about 35 groups x 26 weeks) reaches Python. Per group and week:
+
+- net institutional buying (foreign, investment trust, dealer, total) as **net shares x that
+  day's close**, the same convention as the sector view, and that buying as a share of the
+  group's turnover;
+- the group's share of whole-market turnover (成交比重) and its change from the week before
+  (the groups plus the unclassified remainder sum to 100%);
+- equal-weighted and turnover-weighted return, and the number of stocks.
+
+A week is the sessions of one ISO week. What a week should contain comes from the trading
+calendar, not from the rows that exist: it is complete only when its last expected session has
+passed and every expected session has rows from both TWSE and TPEx, so a holiday week is
+complete once its last session is in, while an unfinished week or one with missing rows is
+marked and left out of every count and ranking. A cell whose institutional report covers under
+95% of its turnover (for example one exchange's report is missing) is unknown: neither a buying
+nor a selling week, and it does not break a streak; the same goes for weeks with fewer than 3
+sessions. Groups with fewer than 3 stocks, or whose top stock makes up more than half of the
+group's absolute net flow, get no signal and stay out of the lists (the page names the stock).
+The industry mapping is today's classification, applied to past weeks too; the response carries
+its date. Returns are measured against the exchange's reference price (already adjusted on
+ex-dividend days, dividends excluded). Over the complete weeks it counts buying and selling
+weeks, the current streak, the cumulative net buying and the change of turnover share from the
+first to the last complete week, then ranks by `(buying weeks - selling weeks) / known weeks`
+(at least 4 known weeks; ties by cumulative net buying over turnover). A list also needs the
+current streak and at least 60% of the known weeks to point the same way. "悄悄布局" (quietly
+accumulating) means buying in 60% or more of the weeks, a rising turnover share and a price
+run-up under 10%; "出貨跡象" (distribution) means selling in 60% or more of the weeks while the
+run-up is 10% or more. The page states these rules.
+
+The weighted change of the share held by holders of more than 400 lots comes from the weekly
+TDCC distribution, but only where a stock has at least two observations in the window; the
+response says how many weeks of it exist (`holders.weeks_available`) and the page shows
+"累積中" instead of zeros until there are two. `as_of` limits everything to data published by
+then. Results are cached per data version, like the sector rotation view.
+
+```bash
+curl "http://127.0.0.1:18100/api/v1/market/sector-flows?weeks=12"
+curl "http://127.0.0.1:18100/api/v1/market/sector-flows/24?weeks=12&as_of=2026-11-20"
+```
+
+Routes are described in `docs/API.md`. Tests: `tests/test_sector_flow.py` (bucketing incl. a
+holiday week and the partial week, streaks, shares, ranking, REST) and
+`tests/test_sector_flow_postgres.py` (the SQL against the in-memory reference; needs
+`QUANT_TEST_DATABASE_URL`).
 
 ## Screener and its track record (因子成效)
 
@@ -1100,6 +1492,9 @@ Current strategy mechanics:
 - `users`, `user_sessions`, `usage_counters`
 - `watchlist_items`
 - `ai_advice`, `ai_advice_outcomes`
+- `regulator_notices` (the FSC's official RSS items; the poll state of its feeds is in `news_feed_state`)
+
+(The data-health page reads these tables and adds none.)
 
 The first migration is under `migrations/versions/0001_initial.py`.
 

@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { signOut, useSession } from "@/lib/api/session";
 import { useDashboard } from "@/lib/dashboard-context";
+import { useDataHealthStatus } from "@/lib/use-data-health-status";
 import { BrandMark } from "./brand";
 import { CommandPaletteButton } from "./command-palette";
+import { HealthAlert } from "./health-alert";
 import { LogoutIcon } from "./icons";
 import { ThemeToggle } from "./theme-toggle";
 import { UserMenu } from "./user-menu";
@@ -22,6 +24,7 @@ function StatusPill({ ok, children }: { ok: boolean | null; children: string }) 
 export function Topbar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const { dataStatus, llmStatus } = useDashboard();
   const { user } = useSession();
+  const health = useDataHealthStatus();
   return (
     <div className="topbar">
       <Link className="brand" href="/" aria-label="Quant Signal 首頁">
@@ -42,6 +45,7 @@ export function Topbar({ onOpenPalette }: { onOpenPalette: () => void }) {
             {llmStatus ? (llmStatus.configured ? "LLM 已連線" : "LLM 待設定") : "LLM：—"}
           </StatusPill>
         </div>
+        <HealthAlert status={health} />
         <ThemeToggle />
         {user ? (
           <UserMenu user={user} />

@@ -11,13 +11,17 @@ run commercially each publisher must agree: a feed is switched off by host in
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from quant_signal.domain.media import FeedState
+from quant_signal.domain.regulator import host_is_fsc
 from quant_signal.infrastructure.providers.news import RssFeedProvider
 from quant_signal.settings import Settings
+
+logger = logging.getLogger(__name__)
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 # Network work stays out of the open and the close, when the realtime quote collector
@@ -78,6 +82,10 @@ def resolve_feeds(settings: Settings) -> list[FeedSpec]:
             source=RssFeedProvider.source_for(url),
             host=(urlsplit(url).hostname or "").lower(),
         )
+        if host_is_fsc(spec.host):
+            # official notices have their own reader; they never enter the media items
+            logger.warning("ignoring feed %s: the commission's feeds are not media feeds", url)
+            continue
         if not feed_disabled(spec, disabled):
             specs.append(spec)
     return specs
@@ -100,21 +108,43 @@ def requests_today(states: list[FeedState], today: date) -> int:
     return sum(s.requests_count for s in states if s.requests_day == today)
 
 
+@dataclass(frozen=True)
+class PollPolicy:
+    """When and how often a family of feeds may be requested."""
+
+    enabled: bool
+    window: str
+    poll_minutes: int
+    requests_per_day: int
+
+
+def media_policy(settings: Settings) -> PollPolicy:
+    return PollPolicy(
+        settings.news_feed_enabled,
+        settings.news_feed_window,
+        settings.news_feed_poll_minutes,
+        settings.news_feed_requests_per_day,
+    )
+
+
 def plan_polls(
     specs: list[FeedSpec],
     states: list[FeedState],
     now: datetime,
     settings: Settings,
+    policy: PollPolicy | None = None,
 ) -> list[FeedSpec]:
     """Feeds to request right now: inside the Taipei window and outside the open/close, not
-    blocked, last tried at least ``news_feed_poll_minutes`` ago, and never past the daily
-    request budget (counted across all feeds)."""
-    if not settings.news_feed_enabled or not in_poll_window(now, settings.news_feed_window):
+    blocked, last tried at least one poll interval ago, and never past the daily request
+    budget (counted across the ``states`` given, i.e. one family of feeds). ``policy`` is the
+    media feeds' by default."""
+    policy = policy or media_policy(settings)
+    if not policy.enabled or not in_poll_window(now, policy.window):
         return []
     by_url = {s.url: s for s in states}
     today = now.astimezone(TAIPEI).date()
-    budget = settings.news_feed_requests_per_day - requests_today(states, today)
-    interval = timedelta(minutes=settings.news_feed_poll_minutes)
+    budget = policy.requests_per_day - requests_today(states, today)
+    interval = timedelta(minutes=policy.poll_minutes)
     due: list[FeedSpec] = []
     for spec in specs:
         state = by_url.get(spec.url)

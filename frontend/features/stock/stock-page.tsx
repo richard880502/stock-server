@@ -10,7 +10,9 @@ import { ChipPanel } from "@/features/signal/chip-panel";
 import { AlertsCard, FactorsCard, type SourcedAlert } from "@/features/signal/evidence-cards";
 import { VerdictHero } from "@/features/signal/verdict-hero";
 import { paperLink } from "@/features/paper/paper-math";
+import { StockPenalties } from "@/features/regulator/stock-penalties";
 import { StockSentiment } from "@/features/sentiment/stock-sentiment";
+import { StockTimelineCard } from "@/features/timeline/timeline-card";
 import { bothUnavailable, useStockSentiment } from "@/features/sentiment/use-sentiment";
 import { AiRail } from "@/features/terminal/ai-rail";
 import { useNow } from "@/features/terminal/rail-now";
@@ -121,7 +123,8 @@ function StockPageBody({ symbol }: { symbol: string }) {
     symbol,
   });
 
-  const sentiment = useStockSentiment(symbol, /^\d{4}-\d{2}-\d{2}$/.test(query.asOf ?? "") ? (query.asOf as string) : null);
+  const asOfParam = /^\d{4}-\d{2}-\d{2}$/.test(query.asOf ?? "") ? (query.asOf as string) : null;
+  const sentiment = useStockSentiment(symbol, asOfParam);
   const sentimentHidden = bothUnavailable(sentiment.media.view, sentiment.crowd.view);
 
   const ready = Boolean(signal) && synced;
@@ -208,6 +211,12 @@ function StockPageBody({ symbol }: { symbol: string }) {
             <StockSentiment state={sentiment} />
           </Cell>
         )}
+        {!etf && (
+          <Cell id="timeline" className={`stock-main${dim}`}>
+            <StockTimelineCard symbol={signal.symbol} asOf={asOfParam} />
+          </Cell>
+        )}
+        <StockPenalties symbol={symbol} asOf={query.asOf} />
         <Cell id="profile" className="stock-main">
           {etf ? (
             // Price-based analysis applies to an ETF; filings, holders and chip data do not exist for it.

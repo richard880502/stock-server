@@ -19,6 +19,7 @@ export const VIEWS = [
 export const SECONDARY_VIEWS = [
   { href: "/forecast", label: "預測", Icon: FlaskIcon },
   { href: "/ai-review", label: "AI 成績單", Icon: ChartIcon },
+  { href: "/data-health", label: "資料健康狀態", Icon: PulseIcon },
 ] as const;
 
 /** Inline tabs in the top bar on wide screens; a fixed bottom bar on phones (see layout.css). */

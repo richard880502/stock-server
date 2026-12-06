@@ -1,0 +1,134 @@
+/* Paper-trading performance report (績效報表). */
+
+.perf {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+.paper-performance .is-refreshing {
+  opacity: 0.55;
+  transition: opacity 150ms ease;
+}
+
+.perf-skeleton {
+  height: 14rem;
+}
+
+.perf-heading {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  color: var(--text-1);
+}
+
+.perf-thin {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+
+.perf-insights {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: grid;
+  gap: var(--space-2);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+
+.perf-empty {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--text-sm);
+}
+
+.perf-note {
+  margin: var(--space-3) 0 0;
+}
+
+.perf .chart-figure {
+  margin-top: var(--space-4);
+}
+
+.perf-origin-table,
+.perf-trades-table {
+  min-width: 36rem;
+}
+
+/* Histogram: one column per bucket, bars grow from the baseline. Gains are red, losses green. */
+.perf-hist {
+  margin: 0;
+  overflow-x: auto;
+}
+
+.perf-hist-bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(3.25rem, 1fr);
+  gap: var(--space-1);
+  align-items: end;
+  height: 11rem;
+}
+
+.perf-hist-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: stretch;
+  height: 100%;
+  min-width: 0;
+  text-align: center;
+  font-size: var(--text-xs);
+  color: var(--text-3);
+}
+
+.perf-hist-count {
+  min-height: 1.1em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+.perf-hist-track {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: flex-end;
+  min-height: 0;
+}
+
+.perf-hist-bar {
+  display: block;
+  width: 100%;
+  min-height: 2px;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: var(--up);
+}
+
+.perf-hist-col[data-side="down"] .perf-hist-bar {
+  background: var(--down);
+}
+
+.perf-hist-label {
+  margin-top: var(--space-1);
+  white-space: nowrap;
+}
+
+.perf-hist-col[data-side="flat"] .perf-hist-bar {
+  background: var(--flat);
+}
+
+.perf-notes {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: grid;
+  gap: var(--space-1);
+}

@@ -30,6 +30,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quant_signal.application.feed_poll import guarded_poll
 from quant_signal.application.news_feeds import (
     after_attempt,
     charge_attempt,
@@ -60,11 +61,8 @@ from quant_signal.domain.media import (
     NewsDaily,
 )
 from quant_signal.domain.models import NewsItem
-from quant_signal.infrastructure.providers.news import (
-    FeedBlocked,
-    RawHeadline,
-    RssFeedProvider,
-)
+from quant_signal.domain.regulator import STATE_SOURCE_PREFIX
+from quant_signal.infrastructure.providers.news import RawHeadline, RssFeedProvider
 from quant_signal.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -268,7 +266,10 @@ class MediaIngestService:
             return
         specs = resolve_feeds(self.settings)
         async with self._repo() as repo:
-            states = await repo.feed_states()
+            # the regulator feeds keep their own budget in the same table
+            states = [
+                s for s in await repo.feed_states() if not s.source.startswith(STATE_SOURCE_PREFIX)
+            ]
         interval = timedelta(minutes=self.settings.news_feed_poll_minutes)
         due = [
             spec
@@ -292,51 +293,37 @@ class MediaIngestService:
             await self._save_state(state)
             report.polled += 1
             report.requests_today += 1
-            items: list[RawHeadline] = []
-            http: int | None = None
-            status = "ok"
-            etag = state.etag
-            modified = state.last_modified
-            try:
-                poll = await self.provider.poll(
+            result = await guarded_poll(
+                lambda etag, modified, spec=spec: self.provider.poll(
                     spec.url,
                     source=spec.source,
                     etag=etag,
                     last_modified=modified,
                     fetched_at=now,
-                )
-                http, items = poll.http, poll.items
-                if poll.not_modified:
-                    status = "not_modified"
-                    report.not_modified += 1
-                else:
-                    # validators of the new body; a server that stopped sending them must
-                    # not be asked with the old ones
-                    etag, modified = poll.etag, poll.last_modified
-                    report.ok += 1
-            except FeedBlocked as error:
-                status, http = "blocked", error.http
+                ),
+                spec,
+                state,
+                backoff,
+                log=logger,
+            )
+            items = result.items
+            if result.status == "ok":
+                report.ok += 1
+            elif result.status == "not_modified":
+                report.not_modified += 1
+            elif result.status == "blocked":
                 report.blocked += 1
-                logger.warning(
-                    "news feed %s refused us (%s): leaving it alone for %.0f h",
-                    spec.url,
-                    error,
-                    backoff.total_seconds() / 3600,
-                )
-            except Exception as error:
-                status = "error"
-                http = getattr(error, "http", None)
+            else:
                 report.errors += 1
-                logger.warning("news feed %s failed: %s", spec.url, error)
             new_state = after_attempt(
                 state,
                 spec,
                 now,
-                status=status,
-                http=http,
+                status=result.status,
+                http=result.http,
                 items=len(items),
-                etag=etag,
-                last_modified=modified,
+                etag=result.etag,
+                last_modified=result.last_modified,
                 backoff=backoff,
                 interval=interval,
                 charged=True,
