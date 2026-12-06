@@ -84,6 +84,8 @@ EXCLUDED_TABLES: dict[str, str] = {
     "news_feed_state": "新聞源的連線狀態（顯示在外部來源表）",
     "regulator_notices": "主管機關公告：沒有新公告的日子是正常的，連線狀態顯示在外部來源表",
     "factor_study_reports": "運算結果，不是收錄的資料",
+    "screener_panel_days": "因子成效研究時存下的選股快照，運算用的中間資料，不是收錄的資料",
+    "strategy_runs": "使用者的策略實驗紀錄，不是收錄的資料",
     "fetch_coverage": "收錄紀錄本身",
     "sync_jobs": "同步工作紀錄（顯示在外部來源表）",
     "usage_counters": "使用者的用量（顯示在外部來源表）",

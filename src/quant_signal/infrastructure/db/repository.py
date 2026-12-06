@@ -95,6 +95,7 @@ from quant_signal.infrastructure.db.regulator_repository import RegulatorReposit
 from quant_signal.infrastructure.db.sector_flow_repository import SectorFlowRepositoryMixin
 from quant_signal.infrastructure.db.short_data_repository import ShortDataRepositoryMixin
 from quant_signal.infrastructure.db.social_repository import SocialRepositoryMixin
+from quant_signal.infrastructure.db.strategy_lab_repository import StrategyLabRepositoryMixin
 from quant_signal.infrastructure.db.timeline_repository import TimelineRepositoryMixin
 
 KEEP_FIRST_SEEN = {"available_at", "retrieved_at"}
@@ -124,6 +125,7 @@ class PostgresQuantRepository(
     AdviceRepositoryMixin,
     RegulatorRepositoryMixin,
     FactorStudyRepositoryMixin,
+    StrategyLabRepositoryMixin,
     HealthRepositoryMixin,
     SectorFlowRepositoryMixin,
 ):
