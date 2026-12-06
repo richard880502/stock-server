@@ -722,6 +722,88 @@ off** with `NEWS_FEED_DISABLED_HOSTS=cna.com.tw` (a host or publisher host, no d
   `get_stock_media`, and the `media_attention` AI evidence block (numbers only).
   Attention and tone only, not a trading signal.
 
+### Announcement and coverage timeline (公告與報導時間軸)
+
+One company's 重大訊息 and the media reports about it on one time line: which came first,
+and the price around it. A display and measurement feature: no model is involved and nothing
+from it feeds an AI prompt or a score. Routes in `docs/API.md`; the block sits under 輿論 on
+the stock page (`#timeline`) and the market-wide list is
+`GET /api/v1/market/timeline/media-first`.
+
+What it can and cannot say: a report that is dated before an announcement is an ordinary
+thing (a preview of a scheduled monthly revenue or investor conference, a clarification that
+answers a press report). A lexical match between headlines and a title shows that two texts
+talk about the same thing, not who knew what when. The page says so, and the figures below
+are timestamps only.
+
+- **Timestamps.** An announcement is dated by its exchange 發言時間 (to the second, not by
+  when we fetched it; the official feed reaches us up to a day later, so the fetch time is
+  never used). A media report is dated by its publisher's time; when that is later than the
+  moment this system first held the row (clock skew, a future-dated entry) the first-seen
+  time is used instead and the entry says so (`time_basis`). A publisher time more than 36
+  hours before the first sighting is kept but the entry is `approximate`. A publisher time of
+  exactly 00:00 Taipei is a bare date: on the announcement's own date the order is unknown (no
+  lead, label 同日); on another date the lead is counted from the END of that date (the
+  latest it can have been published) and is approximate. Approximate groups are left out of
+  the median and of the market-wide list. Ex-rights schedule rows have no announcement time:
+  shown, never linked or counted.
+- **Session.** An item published before the 13:30 close of a trading day belongs to that day;
+  from 13:30, or on a day the exchange is closed, to the next trading day
+  (`quant/paper_calendar.session_for_order`, the rule the paper-trading orders use). A session
+  with no price for any stock while later sessions exist is shown as 休市.
+- **Linking.** Per stock, a report is linked to an announcement when it is dated from 3 days
+  before to 5 days after it and says something about the same thing: it names the company and
+  uses a word of the announcement's topic (the classifier's category, or 法說 / 月營收 / 財報
+  for the announcements the classifier files under "other"), or it shares a distinctive term
+  (four or more characters that are not boilerplate, a generic corporate word such as
+  股東常會 / 背書保證 / 資金貸與, the company's own name or legal name, or a Latin word) with
+  the title. A report dated more than one hour BEFORE the announcement links only through a
+  shared distinctive term (a topic word alone is what every routine preview uses); after it,
+  a topic word plus the company name still links. A monthly-revenue topic hit has to name the
+  same month as the title. ETF lists, round-ups and market diaries never link. A report goes
+  to the announcement with the most evidence (a topic hit counts as one shared term, so it
+  never beats two or more), then the nearest in time. Attending someone else's investor
+  conference is a topic of its own, so the company's own 法說 coverage does not attach to it.
+  Announcements are read from 5 days before the window so a report about one of them is not
+  linked to a later announcement; those groups are dropped afterwards. The first report of a
+  group against the announcement gives the lead in hours: 先見報 (more than an hour earlier),
+  先公告 (more than an hour later) or 同時. A `clarification` announcement answers a press
+  report, so its group is labelled 澄清媒體報導 and counted apart: it is not in 先見報, the
+  median or the market list.
+- **Price.** Per group: the stock's return on the session of the earliest item, and its
+  cumulative return against the equal-weight mean of every listed stock (daily returns beyond
+  ±20%, i.e. new listings, left out; one row per symbol and day if a second source exists)
+  over the 3 sessions before and the 5 after, using `quant/screener.daily_returns`. Sessions
+  are the dates the price table holds up to the as-of day, so a recent group has fewer or no
+  "after" sessions; nothing is filled in.
+- **Point-in-time.** Announcements and reports are read by the moment this system held them
+  (`available_at`), prices likewise, all up to the end of `as_of`. Forum activity is a count
+  of original posts per day only.
+- **Cost.** Every query is bounded by time: announcements by `announced_at`
+  (`ix_market_events_announced`, `ix_market_events_symbol_announced`), reports by
+  `published_at` (`ix_news_feed_items_symbol_published`, `ix_news_item_instrument_published`),
+  prices by trading date (`ix_market_stock_daily_date_market`, the primary key). The linking
+  runs in a worker thread. The market-wide route is capped at 30 days; its candidate list is
+  cached per (as_of, days, min_hours) and the all-market average series per (start, as_of),
+  both in a `ResultCache` keyed on `market_data_version()` (15 minutes at most).
+
+**Measured on the real data copy (2026-12-05), after the fixes.** 1,000 material
+announcements, 150 of the 609 companies with one had matched media in the window. 21
+announcements got linked reports (41 report-announcement pairs): 3 先見報 / 11 先公告 /
+6 同時 / 1 澄清媒體報導 / 0 同日, median lead 1.5 hours after the announcement; one linked
+group is approximate. Before the fixes: 25 announcements (48 pairs), 6 先見報 / 13 先公告 /
+6 同時. Of the 41 pairs, read by hand, 40 were the same story (98%); the one wrong pair is a
+法說 report linked to a bond announcement through a subsidiary's name. The longest lead is 16
+hours, so the market-wide list with the default "more than a day" is empty on this data.
+
+**Limits.** The media feeds were switched on on 2026-11-27 and announcements are held from
+2026-11-24, so most early announcements can only be 先公告; news before collection started is
+not there. Google News rows carry a publisher time that is often rounded to the hour. Raw
+headlines are deleted after `NEWS_RETENTION_DAYS`. The rule is lexical: a report that
+describes an event without the announcement's own words is missed (more so before the
+announcement, which needs a shared term), and a report about a counterparty named in the
+title can be linked wrongly.
+
 ### Frontend login gate
 
 The dashboard has its own password screen, separate from the API keys above.
