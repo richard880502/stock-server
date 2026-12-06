@@ -8,7 +8,7 @@ import type {
   HealthStatus,
   SourceHealth,
 } from "@/lib/api/data-health";
-import { cellLabel, ageText, formatMoment } from "./format";
+import { cellLabel, ageText, closuresText, formatMoment } from "./format";
 import { HealthGrid, Legend } from "./grid";
 import { ProblemList } from "./problems";
 import { SourceTable } from "./sources";
@@ -27,6 +27,9 @@ const dataset = (overrides: Partial<DatasetHealth> = {}): DatasetHealth => ({
   level: "ok",
   latest_date: "2026-12-04",
   age_sessions: 0,
+  lag_unit: "session",
+  latest_period: null,
+  disabled: false,
   missing_run: 0,
   missing_since: null,
   latest_count: 1949,
@@ -61,6 +64,7 @@ const report = (overrides: Partial<HealthReport> = {}): HealthReport => ({
   problems: [problem()],
   datasets: [dataset()],
   sources: [],
+  inferred_closures: [],
   ...overrides,
 });
 
@@ -214,6 +218,31 @@ describe("format helpers", () => {
     expect(ageText(0, "2026-12-04")).toBe("最新");
     expect(ageText(3, "2026-12-01")).toBe("落後 3 個交易日");
     expect(ageText(null, null)).toBe("還沒有資料");
+  });
+
+  it("counts periodic datasets in periods and prints nothing when up to date", () => {
+    expect(ageText(2, "2026-09-30", "period")).toBe("落後 2 期");
+    expect(ageText(0, "2026-10-31", "period")).toBe("");
+    expect(ageText(null, null, "period")).toBe("還沒有資料");
+  });
+
+  it("lists inferred closures in one line", () => {
+    expect(closuresText(["2026-10-23", "2026-11-02"])).toBe("推定休市：10/23、11/02");
+    expect(closuresText([])).toBe("");
+  });
+
+  it("shows a switched-off dataset as 已停用 without an age", () => {
+    const off = dataset({
+      disabled: true,
+      latest_date: null,
+      age_sessions: null,
+      days: DAYS.map((day) => ({ day, status: "disabled" as const, count: 0 })),
+    });
+    const out = html(<HealthGrid datasets={[off]} days={DAYS} />);
+    expect(out).toContain("已停用");
+    expect(out).not.toContain("還沒有資料");
+    expect(html(<HealthGrid datasets={[dataset({ cadence: "monthly", lag_unit: "period", age_sessions: 0 })]} days={DAYS} />)).not.toContain("最新");
+    expect(html(<HealthGrid datasets={[dataset({ cadence: "monthly", lag_unit: "period", age_sessions: 1 })]} days={DAYS} />)).toContain("落後 1 期");
   });
 
   it("labels a missing cell without a row count", () => {

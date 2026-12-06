@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Literal, Protocol
@@ -16,8 +16,10 @@ class Measure:
     - ``day``: rows of ``table`` grouped by ``column`` (a date, or with ``timestamp`` a
       timestamptz bucketed by Taipei day);
     - ``period``: rows grouped by the ``period_columns`` (monthly / quarterly datasets);
-    - ``coverage``: successful ``fetch_coverage`` records of ``coverage`` = (source, dataset),
-      grouped by the Taipei day they were fetched (for feeds that keep no row per day).
+    - ``coverage``: ``fetch_coverage`` records of ``coverage`` = (source, dataset) whose status
+      is in ``statuses``, grouped by the Taipei day they were fetched (for feeds that keep no
+      row per day). A collector for which an empty list is a legitimate answer (ex-rights,
+      risk flags) also counts its ``empty`` records as collected.
 
     ``distinct`` counts distinct values of one column instead of rows (tables that keep
     revisions); ``nonzero`` counts only rows where that column is not zero (flows that are
@@ -33,6 +35,7 @@ class Measure:
     where: tuple[tuple[str, str | bool | int], ...] = ()
     period_columns: tuple[str, ...] = ()
     coverage: tuple[str, str] | None = None
+    statuses: tuple[str, ...] = ("ok",)
 
 
 @dataclass
@@ -87,16 +90,20 @@ class HealthRepository(Protocol):
         ...
 
     async def health_period_counts(
-        self, measures: Mapping[str, Measure]
+        self, measures: Mapping[str, Measure], since: date
     ) -> dict[str, dict[str, int]]:
-        """Per measure, rows per period label over the whole table."""
+        """Per measure, rows per period label for the periods starting at or after ``since``."""
         ...
 
     async def health_closed_days(self, start: date, end: date) -> set[date]:
-        """Past days on which both exchanges' whole-market price fetch was recorded as empty
-        after the day was over: sessions of the calendar that did not trade (typhoon etc.)."""
+        """Past days on which both exchanges' whole-market price fetch AND the futures
+        exchange's fetch were each recorded as ``empty`` after the day was over: positive
+        evidence of a session that did not trade (typhoon etc.)."""
         ...
 
-    async def health_source_facts(self, start: date, end: date, today: date) -> SourceFacts:
-        """Per-source request and outcome records between ``start`` and ``end`` (Taipei days)."""
+    async def health_source_facts(
+        self, start: date, end: date, today: date, sources: Collection[str]
+    ) -> SourceFacts:
+        """Per-source request and outcome records between ``start`` and ``end`` (Taipei days);
+        coverage records only of the given ``sources``."""
         ...

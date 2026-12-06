@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { getDataHealthStatus, type HealthStatus } from "@/lib/api/data-health";
+import { useSession } from "@/lib/api/session";
 
 /** How often the header asks again; the server keeps its answer for a minute anyway. */
 const POLL_MS = 5 * 60 * 1000;
@@ -12,7 +13,13 @@ const POLL_MS = 5 * 60 * 1000;
  */
 export function useDataHealthStatus(): HealthStatus | null {
   const [status, setStatus] = useState<HealthStatus | null>(null);
+  // Primitives only: the effect re-runs when the session finishes loading or the signed-in
+  // user changes (so the alert does not wait for the next poll after signing in), never on
+  // unrelated session updates, and a failed request cannot trigger another one.
+  const { phase, user } = useSession();
+  const userId = user?.id ?? null;
   useEffect(() => {
+    if (phase !== "ready") return;
     let cancelled = false;
     const controller = new AbortController();
     const load = () => {
@@ -31,6 +38,6 @@ export function useDataHealthStatus(): HealthStatus | null {
       controller.abort();
       window.clearInterval(timer);
     };
-  }, []);
+  }, [phase, userId]);
   return status;
 }

@@ -46,7 +46,9 @@ function DatasetRow({ dataset, days }: { dataset: DatasetHealth; days: string[] 
           <span className="dh-level" data-level={dataset.level}>
             {LEVEL_LABEL[dataset.level]}
           </span>
-          {ageText(dataset.age_sessions, dataset.latest_date)}
+          {dataset.disabled
+            ? "已停用"
+            : ageText(dataset.age_sessions, dataset.latest_date, dataset.lag_unit)}
         </span>
       </th>
       {days.map((day) => {
@@ -80,7 +82,7 @@ export function HealthGrid({ datasets, days }: { datasets: DatasetHealth[]; days
     <div className="dh-grid-wrap" role="region" aria-label="資料集每日收錄狀態，可左右捲動" tabIndex={0}>
       <table className="dh-grid">
         <caption className="sr-only">
-          每一列是一種資料，每一欄是一天；✓ 已收齊、△ 只收到一部分、✕ 沒收到、… 今天稍晚才會有、· 不需要。
+          每一列是一種資料，每一欄是一天；✓ 已收齊、△ 只收到一部分、✕ 沒收到、… 今天稍晚才會有、· 不需要、− 已停用。
         </caption>
         <thead>
           <tr>

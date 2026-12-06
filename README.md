@@ -509,16 +509,21 @@ catalogued nor left out on purpose.
 | `missing` | expected by now and absent |
 | `pending` | expected later today (not yet due) |
 | `not_expected` | weekend, holiday, unscheduled closure, not due yet, or before collection began |
+| `disabled` | the collector is switched off in the settings (shown 已停用, never judged) |
 
 A day is never `missing` before it is due. Each dataset has a due moment per day: the
 source's documented publication time plus the slack of the worker's last retry pass
-(prices 19:00, flows and margin 21:30, foreign holding 22:00, borrowing 23:30, day
+(the "recent normal" is the median of complete days only, so a lasting drop is not
+learned as the new normal; three partial days in a row are 異常; a timestamp-bucketed day
+such as news articles is not judged partial until that day is over; prices 19:00, flows and margin 21:30, foreign holding 22:00, borrowing 23:30, day
 trading two sessions later at 23:30, TAIFEX 18:00, night-session series after the
 06:00 publication, US series after the documented lag of each series). Weekends and
 holidays follow the app's trading calendar (`quant/paper_calendar.py`; the US series
 the NYSE calendar). A closure the calendar does not know (a typhoon day) is detected
 from the collectors' own records: both exchanges recorded the whole-market fetch as
-empty after the day was over and the futures exchange published nothing. Monthly
+empty after the day was over and the futures exchange recorded `empty` too (positive
+evidence from all three; a missing record is not evidence). The days found are listed
+in the response and shown as 「推定休市」. Monthly
 revenue is due on the 10th of the next month, insider holdings on the 15th, quarterly
 statements on the statutory deadlines (5/15, 8/14, 11/14, 3/31; a deadline on a
 non-trading day rolls to the next session), the weekly shareholding table on the week's
@@ -546,7 +551,10 @@ Nothing was added to request paths.
 
 **Performance.** One grouped query per table for the whole window (41 datasets, 45
 statements in all), never per day or per symbol; the answer is cached for 60 seconds so the
-header polling it costs nothing.
+header polling it costs nothing. The report is built once for 90 days and every window is
+a slice of that one cache entry (concurrent requests rebuild it once). Monthly and
+quarterly counts look back about three years. Thin night series (S&P 500, SOX futures)
+are not missing on a night the TAIFEX file carried no row for them.
 
 **API** (signed-in callers; there is no admin role): `GET /api/v1/data-health?days=30`
 and `GET /api/v1/data-health/status` (see `docs/API.md`). The page is `/data-health`,

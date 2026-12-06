@@ -86,8 +86,9 @@ async def seed(factory) -> None:
                 ),
                 {"h": uuid4().hex, "u": uuid4().hex, "m": moment},
             )
-        # monthly revenue: two periods, revisions of one company must count once
-        for period, revision in (("2031-01", 1), ("2031-01", 2), ("2031-02", 1)):
+        # monthly revenue: two periods, revisions of one company must count once; an old
+        # period (2020) lies outside the look-back
+        for period, revision in (("2031-01", 1), ("2031-01", 2), ("2031-02", 1), ("2020-01", 1)):
             await session.execute(
                 text(
                     "INSERT INTO monthly_revenue (symbol, period, revision, revenue, source,"
@@ -100,7 +101,8 @@ async def seed(factory) -> None:
                 "INSERT INTO quarterly_financials (symbol, fiscal_year, fiscal_quarter, revision,"
                 " statement_kind, cumulative, source, available_at) VALUES"
                 " ('ZZ1', 2030, 3, 1, 'a', false, 'ZZhealth', now()),"
-                " ('ZZ2', 2030, 3, 1, 'a', false, 'ZZhealth', now())"
+                " ('ZZ2', 2030, 3, 1, 'a', false, 'ZZhealth', now()),"
+                " ('ZZ1', 2019, 1, 1, 'a', false, 'ZZhealth', now())"
             )
         )
         # PTT runs: Monday one ok, one blocked; Tuesday a failure
@@ -133,9 +135,11 @@ async def seed(factory) -> None:
             ),
             {"d": MON},
         )
-        # closure detection: both exchanges empty after the day, futures exchange silent on
-        # Tuesday; on Monday the futures exchange published, so it is not a closure
-        for day in (MON, MON + timedelta(days=1)):
+        # closure detection needs POSITIVE evidence: both exchanges AND the futures exchange
+        # empty after the day. Monday: the futures exchange published. Tuesday: all three are
+        # empty (a closure). Wednesday: both exchanges empty, the futures exchange recorded
+        # nothing (no evidence, not a closure).
+        for day in (MON, MON + timedelta(days=1), MON + timedelta(days=2)):
             for source, symbol in (("twse_official", "TW"), ("tpex_official", "TWO")):
                 await session.execute(
                     text(
@@ -150,14 +154,20 @@ async def seed(factory) -> None:
                         "f": stamp(day + timedelta(days=1), 3),
                     },
                 )
-        await session.execute(
-            text(
-                "INSERT INTO fetch_coverage (source, dataset, symbol, period, status, row_count,"
-                " fetched_at) VALUES ('taifex_derivatives', 'futures_institutional', '*', :p,"
-                " 'ok', 9, now()) ON CONFLICT DO NOTHING"
-            ),
-            {"p": MON.isoformat()},
-        )
+        for day, status, rows in ((MON, "ok", 9), (MON + timedelta(days=1), "empty", 0)):
+            await session.execute(
+                text(
+                    "INSERT INTO fetch_coverage (source, dataset, symbol, period, status,"
+                    " row_count, fetched_at) VALUES ('taifex_derivatives',"
+                    " 'futures_institutional', '*', :p, :st, :n, :f) ON CONFLICT DO NOTHING"
+                ),
+                {
+                    "p": day.isoformat(),
+                    "st": status,
+                    "n": rows,
+                    "f": stamp(day + timedelta(days=1), 3),
+                },
+            )
         await session.commit()
 
 
@@ -197,27 +207,114 @@ async def test_period_counts_count_each_company_once(sessions) -> None:
     keys = ("monthly_revenue", "quarterly_financials")
     async with sessions() as session:
         periods = await PostgresQuantRepository(session).health_period_counts(
-            {key: BY_KEY[key].measure for key in keys}
+            {key: BY_KEY[key].measure for key in keys}, date(2030, 1, 1)
         )
+    # periods before the look-back are not read at all
+    assert "2020-01" not in periods["monthly_revenue"]
+    assert "2019Q1" not in periods["quarterly_financials"]
     assert periods["monthly_revenue"]["2031-01"] == 1  # two revisions, one company
     assert periods["monthly_revenue"]["2031-02"] == 1
     assert periods["quarterly_financials"]["2030Q3"] == 2
 
 
-async def test_closure_needs_both_exchanges_empty_and_the_futures_exchange_silent(sessions) -> None:
+async def test_closure_needs_empty_records_from_both_exchanges_and_the_futures_exchange(
+    sessions,
+) -> None:
     await seed(sessions)
+    statements: list[str] = []
     async with sessions() as session:
+        event.listen(
+            session.get_bind(),
+            "before_cursor_execute",
+            lambda conn, cursor, statement, *args: statements.append(statement),
+        )
         closed = await PostgresQuantRepository(session).health_closed_days(
             MON - timedelta(days=1), MON + timedelta(days=3)
         )
+    # Tuesday: all three empty. Monday: the futures exchange published. Wednesday: no record
+    # from the futures exchange at all, and an absent record is not evidence.
     assert closed == {MON + timedelta(days=1)}
+    query = next(s for s in statements if "fetch_coverage" in s)
+    assert "fetch_coverage.source IN" in query and "fetch_coverage.dataset IN" in query
+
+
+async def test_coverage_reads_use_the_primary_key_prefix_and_count_empty_where_legitimate(
+    sessions,
+) -> None:
+    async with sessions() as session:
+        for day, status in ((MON, "ok"), (MON + timedelta(days=1), "empty")):
+            await session.execute(
+                text(
+                    "INSERT INTO fetch_coverage (source, dataset, symbol, period, status,"
+                    " row_count, fetched_at) VALUES ('official_events', :d, :sy, :p, :st, 0, :f)"
+                    " ON CONFLICT DO NOTHING"
+                ),
+                {
+                    "d": "ex_rights",
+                    "sy": "ZZ",
+                    "p": f"2031-{day:%m-%d}",
+                    "st": status,
+                    "f": stamp(day),
+                },
+            )
+        await session.commit()
+    keys = ("ex_rights", "news_search")
+    statements: list[str] = []
+    try:
+        async with sessions() as session:
+            event.listen(
+                session.get_bind(),
+                "before_cursor_execute",
+                lambda conn, cursor, statement, *args: statements.append(statement),
+            )
+            series = await PostgresQuantRepository(session).health_daily_counts(
+                {key: BY_KEY[key].measure for key in keys},
+                MON - timedelta(days=1),
+                MON + timedelta(days=3),
+            )
+        # ok AND empty count as collected for ex-rights, where an empty list is legitimate
+        assert series["ex_rights"].counts == {MON: 1, MON + timedelta(days=1): 1}
+        reads = [s for s in statements if "FROM fetch_coverage" in s]
+        assert reads and all(
+            "fetch_coverage.source IN" in s and "fetch_coverage.dataset IN" in s for s in reads
+        )
+    finally:
+        async with sessions() as session:
+            await session.execute(
+                text(
+                    "DELETE FROM fetch_coverage WHERE source = 'official_events' AND symbol = 'ZZ'"
+                )
+            )
+            await session.commit()
+
+
+async def test_the_empty_window_edges_are_raw_min_max_of_the_timestamp_column(sessions) -> None:
+    await seed(sessions)
+    statements: list[str] = []
+    async with sessions() as session:
+        event.listen(
+            session.get_bind(),
+            "before_cursor_execute",
+            lambda conn, cursor, statement, *args: statements.append(statement),
+        )
+        series = await PostgresQuantRepository(session).health_daily_counts(
+            {"news_feeds": BY_KEY["news_feeds"].measure}, date(2031, 6, 1), date(2031, 6, 30)
+        )
+    result = series["news_feeds"]
+    # converted to Taipei days in Python: 23:30 Monday and 00:30 Tuesday
+    assert (result.earliest_any, result.latest_any) == (MON, MON + timedelta(days=1))
+    edge = next(s for s in statements if "min(news_feed_items.available_at)" in s)
+    assert "timezone" not in edge.lower() and "CAST" not in edge.upper()
 
 
 async def test_source_facts(sessions) -> None:
     await seed(sessions)
     async with sessions() as session:
         facts = await PostgresQuantRepository(session).health_source_facts(
-            MON - timedelta(days=1), MON + timedelta(days=2), MON + timedelta(days=2)
+            MON - timedelta(days=1),
+            MON + timedelta(days=2),
+            MON + timedelta(days=2),
+            {"twse_official", "tpex_official"},
         )
     monday = facts.ptt[MON]
     assert (monday.runs, monday.requests, monday.blocked) == (2, 42, 1)

@@ -7,6 +7,7 @@ export const STATUS_LABEL: Record<CellStatus, string> = {
   missing: "沒收到",
   not_expected: "不需要（假日或未到期）",
   pending: "還在等（今天稍晚）",
+  disabled: "已停用",
 };
 
 /** One character per status, so the grid reads without colour. */
@@ -16,9 +17,10 @@ export const STATUS_MARK: Record<CellStatus, string> = {
   missing: "✕",
   not_expected: "·",
   pending: "…",
+  disabled: "−",
 };
 
-export const STATUS_ORDER: CellStatus[] = ["complete", "partial", "missing", "pending", "not_expected"];
+export const STATUS_ORDER: CellStatus[] = ["complete", "partial", "missing", "pending", "not_expected", "disabled"];
 
 export const LEVEL_LABEL: Record<HealthLevel, string> = { ok: "正常", watch: "留意", alert: "異常" };
 
@@ -40,10 +42,20 @@ export function cellLabel(name: string, day: string, status: CellStatus, count: 
 }
 
 /** How fresh a dataset is, in words. */
-export function ageText(age: number | null, latest: string | null): string {
+export function ageText(
+  age: number | null,
+  latest: string | null,
+  unit: "session" | "period" = "session",
+): string {
   if (latest === null) return "還沒有資料";
+  if (unit === "period") return age === null || age <= 0 ? "" : `落後 ${age} 期`;
   if (age === null || age <= 0) return "最新";
   return `落後 ${age} 個交易日`;
+}
+
+/** The one line listing inferred market closures, or "" when there are none. */
+export function closuresText(days: string[]): string {
+  return days.length === 0 ? "" : `推定休市：${days.map(shortDay).join("、")}`;
 }
 
 /** Count with thousands separators, or a dash. */

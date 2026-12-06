@@ -3,6 +3,7 @@
 import { Card } from "@/components/card";
 import { EmptyState } from "@/components/empty-state";
 import { InfoIcon } from "@/components/icons";
+import { closuresText } from "./format";
 import { HealthGrid, Legend } from "./grid";
 import { ProblemList } from "./problems";
 import { SourceTable } from "./sources";
@@ -48,6 +49,9 @@ export function DataHealthPage() {
             sub={`最近 ${report.data.days.length} 天；假日與還沒到公布時間的日子不算漏。`}
           >
             <Legend />
+            {report.data.inferred_closures.length > 0 && (
+              <p className="note dh-closures">{closuresText(report.data.inferred_closures)}</p>
+            )}
             <HealthGrid datasets={report.data.datasets} days={report.data.days} />
             <p className="note dh-method">
               「已收齊」是筆數達到近期正常水準的六成以上；「只收到一部分」是遠少於平常。每月營收與季報看法定申報期限，每週的集保戶股權分散表看週五的資料（週末才公布）。遇到颱風等臨時休市，兩個交易所都回報沒有資料的日子也不算漏。

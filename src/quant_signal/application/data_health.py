@@ -7,6 +7,7 @@ judges with the pure rules of ``domain/data_health.py`` against the catalogue
 
 from __future__ import annotations
 
+import calendar
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -32,6 +33,7 @@ from quant_signal.application.data_health_schedule import (
 from quant_signal.application.data_sync import TAIPEI
 from quant_signal.domain.data_health import (
     LEVEL_LABELS,
+    PARTIAL_ALERT_RUN,
     CellStatus,
     DatasetHealth,
     DayCell,
@@ -43,6 +45,7 @@ from quant_signal.domain.data_health import (
     classify_cell,
     dataset_level,
     missing_run,
+    partial_run,
     recent_normal,
     run_start,
     worst,
@@ -69,15 +72,24 @@ SOURCE_NAMES = {
     "news_sync": "個股新聞搜尋",
     "industry_classification": "產業分類",
 }
-FEED_NAMES = {
-    "rss:cna.com.tw": "中央社 RSS",
-    "rss:news.ltn.com.tw": "自由時報 RSS",
-    "rss:tw.yahoo.com": "Yahoo 奇摩新聞 RSS",
-    "google_news_rss": "Google 新聞搜尋 RSS",
+# Stored feed source -> (opaque key, name) of the feeds the app knows by name. Any other feed
+# (an operator's own RSS address) is folded into one generic entry: the page never shows a
+# host name or the stored source string of a feed.
+FEEDS = {
+    "rss:cna.com.tw": ("news:cna", "中央社 RSS"),
+    "rss:news.ltn.com.tw": ("news:ltn", "自由時報 RSS"),
+    "rss:tw.yahoo.com": ("news:yahoo", "Yahoo 奇摩新聞 RSS"),
+    "google_news_rss": ("news:google", "Google 新聞搜尋 RSS"),
 }
+OTHER_FEED = ("news:other", "其他新聞來源")
+OTHER_COVERAGE = ("coverage:other", "其他來源")
 _NO_RUNS = PttDay()
 # Coverage sources that are internal bookkeeping, not an outside party.
 INTERNAL_COVERAGE = frozenset({"scheduler", "screener_snapshot"})
+# Every ``fetch_coverage`` source the report knows how to name; the queries read only these.
+KNOWN_COVERAGE_SOURCES = frozenset(SOURCE_NAMES) | INTERNAL_COVERAGE
+# Years of monthly / quarterly periods the period counts look back.
+PERIOD_LOOKBACK_DAYS = 3 * 366
 
 
 @dataclass(frozen=True)
@@ -120,12 +132,22 @@ class _Judged:
     normal: float | None
     has_data: bool
     note: str | None = None
+    # Periodic datasets: periods behind (None: computed from the days) and the newest label.
+    lag: int | None = None
+    latest_period: str | None = None
 
 
 class DataHealthService:
-    def __init__(self, repository: HealthRepository, caps: SourceCaps | None = None) -> None:
+    def __init__(
+        self,
+        repository: HealthRepository,
+        caps: SourceCaps | None = None,
+        disabled: frozenset[str] = frozenset(),
+    ) -> None:
         self.repository = repository
         self.caps = caps or SourceCaps()
+        # Keys of the datasets whose collector is switched off (``disabled_keys(settings)``).
+        self.disabled = disabled
 
     # --- public ---------------------------------------------------------------------------------
 
@@ -143,20 +165,35 @@ class DataHealthService:
         fetch_end = today + timedelta(days=LOOKAHEAD_DAYS)
 
         closed = frozenset(await self.repository.health_closed_days(fetch_start, today))
-        day_measures = {s.key: s.measure for s in DATASETS if s.measure.kind != "period"}
-        period_measures = {s.key: s.measure for s in DATASETS if s.measure.kind == "period"}
+        active = [spec for spec in DATASETS if spec.key not in self.disabled]
+        day_measures = {s.key: s.measure for s in active if s.measure.kind != "period"}
+        period_measures = {s.key: s.measure for s in active if s.measure.kind == "period"}
         series = await self.repository.health_daily_counts(day_measures, fetch_start, fetch_end)
-        periods = await self.repository.health_period_counts(period_measures)
-        source_facts = await self.repository.health_source_facts(window[0], today, today)
+        periods = await self.repository.health_period_counts(
+            period_measures, today - timedelta(days=PERIOD_LOOKBACK_DAYS)
+        )
+        source_facts = await self.repository.health_source_facts(
+            window[0], today, today, KNOWN_COVERAGE_SOURCES
+        )
 
         datasets: list[DatasetHealth] = []
         problems: list[Problem] = []
         for spec in DATASETS:
+            if spec.key in self.disabled:
+                datasets.append(_disabled_health(spec, window))
+                continue
             if spec.measure.kind == "period":
                 judged = self._judge_periods(spec, periods.get(spec.key, {}), now, today)
             else:
+                leader = series.get(spec.follows) if spec.follows else None
                 judged = self._judge_days(
-                    spec, series.get(spec.key, DailySeries()), now, today, fetch_start, closed
+                    spec,
+                    series.get(spec.key, DailySeries()),
+                    now,
+                    today,
+                    fetch_start,
+                    closed,
+                    leader.counts if leader is not None else None,
                 )
             health, found = self._summarise(spec, judged, window, now, today, closed)
             datasets.append(health)
@@ -175,6 +212,7 @@ class DataHealthService:
             problems=problems,
             datasets=datasets,
             sources=sources,
+            inferred_closures=sorted(day for day in closed if window[0] <= day <= today),
         )
 
     # --- judging --------------------------------------------------------------------------------
@@ -187,8 +225,12 @@ class DataHealthService:
         today: date,
         fetch_start: date,
         closed: frozenset[date],
+        leader: Mapping[date, int] | None = None,
     ) -> _Judged:
         counts = series.counts
+        # Datasets still being stored all day long (articles by timestamp) are small until the
+        # day is over: judge their partial days only afterwards.
+        accrues = spec.measure.timestamp and spec.cadence == "every_day"
         stored = sorted(day for day, count in counts.items() if count > 0)
         first = stored[0] if stored else series.earliest_any
         latest_date = stored[-1] if stored else series.latest_any
@@ -201,6 +243,10 @@ class DataHealthService:
             if first is None or day < first:
                 due = None  # collection had not begun: nothing was expected yet
             count = counts.get(day, 0)
+            if leader is not None and count == 0 and leader.get(day, 0) > 0:
+                # The file that carries this series arrived without a row for it: the product
+                # did not trade that night (thin futures), nothing is missing.
+                due = None
             # Holidays carry fewer articles and posts: compare like with like.
             kind = is_trading_day(day) if spec.cadence == "every_day" else True
             normal = recent_normal(history.get(kind, []))
@@ -212,8 +258,10 @@ class DataHealthService:
                 normal=normal,
                 due_day=None if due is None else taipei_day(due),
                 check_partial=spec.check_partial,
+                day_over=not accrues or day < today,
             )
-            if due is not None and count > 0:
+            # Only complete days make up the normal: a lasting drop must not become it.
+            if status == "complete" and count > 0:
                 history.setdefault(kind, []).append(count)
             days.append(day)
             statuses.append(status)
@@ -256,22 +304,32 @@ class DataHealthService:
                 due_day=due_day,
                 check_partial=spec.check_partial,
             )
-            if count > 0:
+            if status == "complete" and count > 0:
                 history.append(count)
             days.append(due_day)
             statuses.append(status)
             shown.append(count)
         latest_label = stored[-1]
-        latest_due = period_due_date(spec.schedule, latest_label)
+        # Periods after the newest stored one whose deadline has passed without data.
+        behind = sum(
+            1
+            for label in labels
+            if label > latest_label
+            and (due := period_due(spec.schedule, label)) is not None
+            and due <= now
+        )
         return _Judged(
             days=days,
             statuses=statuses,
             counts=shown,
-            latest_date=latest_due,
+            # The last day the newest period covers, never a (possibly future) deadline.
+            latest_date=min(period_end(spec.schedule.calendar, latest_label) or today, today),
             latest_count=counts[latest_label],
             normal=recent_normal(history[:-1]) if len(history) > 1 else None,
             has_data=True,
             note=f"最新一期：{latest_label}",
+            lag=behind,
+            latest_period=latest_label,
         )
 
     def _summarise(
@@ -285,11 +343,16 @@ class DataHealthService:
     ) -> tuple[DatasetHealth, list[Problem]]:
         periodic = spec.cadence in PERIODIC
         run = missing_run(judged.statuses)
+        partial = partial_run(judged.statuses)
         since = run_start(judged.days, judged.statuses, run)
         expected = [s for s in judged.statuses if s in ("complete", "partial", "missing")]
         latest_status = expected[-1] if expected else None
         level: Level = dataset_level(
-            run=run, latest_status=latest_status, has_data=judged.has_data, periodic=periodic
+            run=run,
+            latest_status=latest_status,
+            has_data=judged.has_data,
+            periodic=periodic,
+            partial=partial,
         )
 
         by_day = {
@@ -297,15 +360,23 @@ class DataHealthService:
             for day, status, count in zip(judged.days, judged.statuses, judged.counts, strict=True)
         }
         cells = [
-            DayCell(day=day, status=by_day.get(day, ("not_expected", 0))[0],
-                    count=by_day.get(day, ("not_expected", 0))[1])
+            DayCell(
+                day=day,
+                status=by_day.get(day, ("not_expected", 0))[0],
+                count=by_day.get(day, ("not_expected", 0))[1],
+            )
             for day in window
         ]
         age: int | None = None
-        if judged.latest_date is not None:
+        if judged.lag is not None:
+            age = judged.lag
+        elif judged.latest_date is not None:
             owed = sessions_after(spec.schedule.calendar, judged.latest_date, today)
-            if spec.schedule.calendar in ("weekly", "monthly", "quarterly"):
-                age = len(owed)
+            if spec.schedule.calendar == "weekly":
+                # Weeks whose data was due by now and has not been stored.
+                age = sum(
+                    1 for day in owed if (due := weekly_due(day, closed)) is not None and due <= now
+                )
             else:
                 age = sum(
                     1
@@ -323,6 +394,8 @@ class DataHealthService:
             level=level,
             latest_date=judged.latest_date,
             age_sessions=age,
+            lag_unit="period" if periodic else "session",
+            latest_period=judged.latest_period,
             missing_run=run,
             missing_since=since,
             latest_count=judged.latest_count,
@@ -332,7 +405,7 @@ class DataHealthService:
         )
         problems: list[Problem] = []
         if level != "ok":
-            problems.append(_dataset_problem(spec, health, periodic, latest_status))
+            problems.append(_dataset_problem(spec, health, periodic, partial))
         return health, problems
 
     # --- sources --------------------------------------------------------------------------------
@@ -371,18 +444,19 @@ class DataHealthService:
         )
 
         # News feeds: only today's counter is kept (reset every day).
-        feeds_by_source: dict[str, list] = {}
+        feeds_by_source: dict[str, tuple[str, list]] = {}
         for feed in facts.feeds:
-            feeds_by_source.setdefault(feed.source, []).append(feed)
+            key, name = FEEDS.get(feed.source, OTHER_FEED)
+            feeds_by_source.setdefault(key, (name, []))[1].append(feed)
         for source in sorted(feeds_by_source):
-            feeds = feeds_by_source[source]
+            feed_name, feeds = feeds_by_source[source]
             blocked = [f for f in feeds if f.blocked_until and f.blocked_until > now]
             until = max((f.blocked_until for f in blocked if f.blocked_until), default=None)
             today_requests = sum(f.requests_count for f in feeds if f.requests_day == today)
             out.append(
                 SourceHealth(
                     key=source,
-                    name=FEED_NAMES.get(source, source),
+                    name=feed_name,
                     mode="requests",
                     cap=None,
                     cap_note=f"所有新聞來源合計每天上限 {self.caps.news_feeds_daily} 次",
@@ -441,14 +515,21 @@ class DataHealthService:
             )
 
         # Everything else records only the outcome of each fetch, never the request itself.
-        for source in sorted(facts.coverage):
+        grouped: dict[str, tuple[str, dict[date, tuple[int, int]]]] = {}
+        for source, by_day in facts.coverage.items():
             if source in INTERNAL_COVERAGE:
                 continue
-            per_day = facts.coverage[source]
+            key, name = (source, SOURCE_NAMES[source]) if source in SOURCE_NAMES else OTHER_COVERAGE
+            merged = grouped.setdefault(key, (name, {}))[1]
+            for day, (ok, empty) in by_day.items():
+                had = merged.get(day, (0, 0))
+                merged[day] = (had[0] + ok, had[1] + empty)
+        for source in sorted(grouped):
+            coverage_name, per_day = grouped[source]
             out.append(
                 SourceHealth(
                     key=source,
-                    name=SOURCE_NAMES.get(source, source),
+                    name=coverage_name,
                     mode="records",
                     note="沒有記錄請求次數與被擋次數，這裡是每天的收錄紀錄筆數（成功＋空白）",
                     days=[
@@ -527,8 +608,46 @@ def _labels_from(spec: DatasetSpec, first: str, today: date) -> list[str]:
     return labels
 
 
+def period_end(calendar_kind: str, label: str) -> date | None:
+    """The last day covered by the period ``label`` (month ``YYYY-MM`` / quarter ``YYYYQn``)."""
+    try:
+        if calendar_kind == "monthly":
+            year, month = (int(part) for part in label.split("-"))
+            return date(year, month, calendar.monthrange(year, month)[1])
+        if calendar_kind == "quarterly":
+            year_text, quarter_text = label.split("Q")
+            month = int(quarter_text) * 3
+            return date(int(year_text), month, calendar.monthrange(int(year_text), month)[1])
+    except (ValueError, IndexError):
+        return None
+    return None
+
+
+def _disabled_health(spec: DatasetSpec, window: list[date]) -> DatasetHealth:
+    """A dataset whose collector is switched off: shown, never judged, never a problem."""
+    return DatasetHealth(
+        key=spec.key,
+        name=spec.name,
+        group=spec.group,
+        origin=spec.origin,
+        cadence=spec.cadence,
+        cadence_note=spec.cadence_note,
+        level="ok",
+        latest_date=None,
+        age_sessions=None,
+        lag_unit="period" if spec.cadence in PERIODIC else "session",
+        disabled=True,
+        missing_run=0,
+        missing_since=None,
+        latest_count=None,
+        normal_count=None,
+        note=spec.note,
+        days=[DayCell(day=day, status="disabled", count=0) for day in window],
+    )
+
+
 def _dataset_problem(
-    spec: DatasetSpec, health: DatasetHealth, periodic: bool, latest_status: CellStatus | None
+    spec: DatasetSpec, health: DatasetHealth, periodic: bool, partial: int = 0
 ) -> Problem:
     run = health.missing_run
     if run > 0 and health.missing_since is not None:
@@ -544,6 +663,10 @@ def _dataset_problem(
             )
     elif health.latest_date is None:
         message = f"{spec.name}：還沒有收過任何資料"
+    elif partial >= PARTIAL_ALERT_RUN:
+        message = (
+            f"{spec.name}：連續 {partial} 個交易日的筆數明顯少於平常（約 {health.normal_count}）"
+        )
     else:
         message = (
             f"{spec.name}：最近一天的筆數（{health.latest_count}）"

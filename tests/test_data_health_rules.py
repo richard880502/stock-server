@@ -19,6 +19,7 @@ from quant_signal.domain.data_health import (
     classify_cell,
     dataset_level,
     missing_run,
+    partial_run,
     recent_normal,
     run_start,
 )
@@ -121,6 +122,41 @@ def test_levels():
     assert dataset_level(run=1, latest_status="missing", has_data=True, periodic=True) == "alert"
     assert dataset_level(run=0, latest_status="partial", has_data=True, periodic=False) == "watch"
     assert dataset_level(run=0, latest_status=None, has_data=False, periodic=False) == "watch"
+
+
+def test_consecutive_partial_days_escalate_to_alert_on_the_third():
+    def level(partial):
+        return dataset_level(
+            run=0, latest_status="partial", has_data=True, periodic=False, partial=partial
+        )
+
+    assert (level(1), level(2), level(3)) == ("watch", "watch", "alert")
+    # skipped days (weekend, pending, disabled) do not end the run; complete or missing do
+    assert partial_run(["partial", "not_expected", "pending", "partial", "partial"]) == 3
+    assert partial_run(["partial", "partial", "complete", "partial"]) == 1
+    assert partial_run(["partial", "partial", "missing", "partial"]) == 1
+    assert partial_run(["complete", "disabled"]) == 0
+
+
+def test_an_accruing_day_stays_pending_instead_of_partial():
+    now = at(date(2026, 12, 7), time(13))
+    low = dict(
+        count=60,
+        due=at(date(2026, 12, 7), time(12)),
+        now=now,
+        today=now.date(),
+        normal=200.0,
+        due_day=now.date(),
+    )
+    assert classify_cell(**low) == "partial"
+    assert classify_cell(**low, day_over=False) == "pending"
+    # an empty accruing day is still missing once it is due
+    assert classify_cell(**{**low, "count": 0}, day_over=False) == "missing"
+
+
+def test_recent_normal_is_taken_over_complete_days_only():
+    # the service feeds it complete days only, so a long run of low days leaves it untouched
+    assert recent_normal([1950] * 8) == 1950.0
 
 
 # --- calendar rules ----------------------------------------------------------------------------

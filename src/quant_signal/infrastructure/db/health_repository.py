@@ -6,17 +6,15 @@ symbol). Helpers are prefixed ``_health_``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import (
     Date,
     DateTime,
-    and_,
-    case,
+    Integer,
     cast,
-    exists,
     func,
     literal,
     select,
@@ -44,6 +42,13 @@ from quant_signal.infrastructure.db.social_models import SocialRunRow, SocialSta
 TAIPEI = ZoneInfo("Asia/Taipei")
 PTT_SOURCE = "ptt_stock"
 MARKET_STOCK_DAY = "market_stock_day"
+# What a closed day looks like in ``fetch_coverage`` (source, dataset): both exchanges' price
+# fetch and the futures exchange's institutional fetch each recorded ``empty`` for it.
+CLOSURE_EVIDENCE = (
+    ("twse_official", MARKET_STOCK_DAY),
+    ("tpex_official", MARKET_STOCK_DAY),
+    ("taifex_derivatives", "futures_institutional"),
+)
 
 
 def _health_midnight(day: date) -> datetime:
@@ -53,6 +58,10 @@ def _health_midnight(day: date) -> datetime:
 def _health_day(column: ColumnElement) -> ColumnElement:
     """A timestamptz column as its Taipei calendar day."""
     return cast(func.timezone("Asia/Taipei", column), Date)
+
+
+def _health_taipei_day(moment: datetime | None) -> date | None:
+    return None if moment is None else moment.astimezone(TAIPEI).date()
 
 
 def _health_filters(table, measure: Measure) -> list[ColumnElement]:
@@ -106,68 +115,103 @@ class HealthRepositoryMixin:
         rows = (await self.session.execute(statement)).all()
         series = DailySeries(counts={row.day: int(row.n) for row in rows})
         if not series.counts:
-            # Nothing in the window: is the table empty, or did it stop long ago?
+            # Nothing in the window: is the table empty, or did it stop long ago? Plain min /
+            # max of the raw column (no cast inside the aggregate); a timestamp is turned into
+            # its Taipei day here.
             edges = (
                 await self.session.execute(
-                    select(func.min(day), func.max(day)).where(*filters)
+                    select(func.min(column), func.max(column)).where(*filters)
                 )
             ).one()
-            series.earliest_any, series.latest_any = edges[0], edges[1]
+            series.earliest_any, series.latest_any = (
+                (_health_taipei_day(edge) for edge in edges)
+                if measure.timestamp
+                else (edges[0], edges[1])
+            )
         return series
 
     async def _health_coverage_series(
         self, measures: Mapping[str, Measure], start: date, end: date
     ) -> dict[str, DailySeries]:
         pairs = {m.coverage: key for key, m in measures.items() if m.coverage is not None}
+        statuses = sorted({status for m in measures.values() for status in m.statuses})
+        # Source and dataset first, so the primary key (source, dataset, ...) is used.
+        known = (
+            FetchCoverageRow.source.in_(sorted({source for source, _ in pairs})),
+            FetchCoverageRow.dataset.in_(sorted({dataset for _, dataset in pairs})),
+            tuple_(FetchCoverageRow.source, FetchCoverageRow.dataset).in_(list(pairs)),
+        )
         day = _health_day(FetchCoverageRow.fetched_at)
         statement = (
             select(
                 FetchCoverageRow.source,
                 FetchCoverageRow.dataset,
                 day.label("day"),
+                FetchCoverageRow.status,
                 func.count().label("n"),
             )
             .where(
-                tuple_(FetchCoverageRow.source, FetchCoverageRow.dataset).in_(list(pairs)),
-                FetchCoverageRow.status == "ok",
+                *known,
+                FetchCoverageRow.status.in_(statuses),
                 FetchCoverageRow.fetched_at >= _health_midnight(start),
                 FetchCoverageRow.fetched_at < _health_midnight(end + timedelta(days=1)),
             )
-            .group_by(FetchCoverageRow.source, FetchCoverageRow.dataset, day)
+            .group_by(
+                FetchCoverageRow.source, FetchCoverageRow.dataset, FetchCoverageRow.status, day
+            )
         )
         out = {key: DailySeries() for key in pairs.values()}
         for row in (await self.session.execute(statement)).all():
-            out[pairs[(row.source, row.dataset)]].counts[row.day] = int(row.n)
+            key = pairs[(row.source, row.dataset)]
+            if row.status in measures[key].statuses:
+                out[key].counts[row.day] = out[key].counts.get(row.day, 0) + int(row.n)
         empty = [pair for pair, key in pairs.items() if not out[key].counts]
         if empty:
             edges = await self.session.execute(
                 select(
                     FetchCoverageRow.source,
                     FetchCoverageRow.dataset,
-                    func.min(day),
-                    func.max(day),
+                    FetchCoverageRow.status,
+                    func.min(FetchCoverageRow.fetched_at),
+                    func.max(FetchCoverageRow.fetched_at),
                 )
                 .where(
+                    FetchCoverageRow.source.in_(sorted({source for source, _ in empty})),
+                    FetchCoverageRow.dataset.in_(sorted({dataset for _, dataset in empty})),
                     tuple_(FetchCoverageRow.source, FetchCoverageRow.dataset).in_(empty),
-                    FetchCoverageRow.status == "ok",
+                    FetchCoverageRow.status.in_(statuses),
                 )
-                .group_by(FetchCoverageRow.source, FetchCoverageRow.dataset)
+                .group_by(
+                    FetchCoverageRow.source, FetchCoverageRow.dataset, FetchCoverageRow.status
+                )
             )
-            for source, dataset, first, last in edges.all():
-                series = out[pairs[(source, dataset)]]
-                series.earliest_any, series.latest_any = first, last
+            for source, dataset, status, first, last in edges.all():
+                key = pairs[(source, dataset)]
+                if status not in measures[key].statuses:
+                    continue
+                series = out[key]
+                low, high = _health_taipei_day(first), _health_taipei_day(last)
+                series.earliest_any = (
+                    low if series.earliest_any is None else min(series.earliest_any, low)
+                )
+                series.latest_any = (
+                    high if series.latest_any is None else max(series.latest_any, high)
+                )
         return out
 
     async def health_period_counts(
-        self, measures: Mapping[str, Measure]
+        self, measures: Mapping[str, Measure], since: date
     ) -> dict[str, dict[str, int]]:
         out: dict[str, dict[str, int]] = {}
         for key, measure in measures.items():
             table = Base.metadata.tables[measure.table or ""]
             columns = [table.c[name] for name in measure.period_columns]
+            lead = columns[0]
+            # Only the recent periods: the first period column is a "YYYY-MM" label or a year.
+            floor = since.year if isinstance(lead.type, Integer) else f"{since:%Y-%m}"
             statement = (
                 select(*columns, _health_count(table, measure).label("n"))
-                .where(*_health_filters(table, measure))
+                .where(lead >= floor, *_health_filters(table, measure))
                 .group_by(*columns)
             )
             counts: dict[str, int] = {}
@@ -179,46 +223,32 @@ class HealthRepositoryMixin:
         return out
 
     async def health_closed_days(self, start: date, end: date) -> set[date]:
-        """Past days that both exchanges' whole-market fetch recorded as empty after the day
-        was over, while the futures exchange published nothing either: a closure the
-        trading calendar does not know (typhoon day)."""
+        """Days with POSITIVE evidence of a closure the trading calendar does not know (typhoon
+        day): both exchanges' whole-market price fetch and the futures exchange's fetch each
+        recorded ``empty`` for the day, after the day was over. A day with no ``ok`` record
+        alone is not evidence (the collector may simply not have run)."""
         rows = FetchCoverageRow
-        later = rows.__table__.alias("published")
-        taifex_published = exists().where(
-            and_(
-                later.c.source == "taifex_derivatives",
-                later.c.dataset == "futures_institutional",
-                later.c.period == rows.period,
-                later.c.status == "ok",
-            )
-        )
         period_day = cast(rows.period, Date)
-        over = case(
-            (
-                and_(
-                    rows.status == "empty",
-                    rows.fetched_at
-                    >= func.timezone("Asia/Taipei", cast(period_day + 1, DateTime)),
-                ),
-                1,
-            ),
-            else_=0,
-        )
         statement = (
             select(rows.period)
             .where(
-                rows.dataset == MARKET_STOCK_DAY,
+                rows.source.in_([source for source, _ in CLOSURE_EVIDENCE]),
+                rows.dataset.in_(sorted({dataset for _, dataset in CLOSURE_EVIDENCE})),
+                tuple_(rows.source, rows.dataset).in_(list(CLOSURE_EVIDENCE)),
+                rows.status == "empty",
                 rows.period.op("~")(literal(r"^\d{4}-\d{2}-\d{2}$")),
                 rows.period >= start.isoformat(),
                 rows.period <= end.isoformat(),
-                ~taifex_published,
+                rows.fetched_at >= func.timezone("Asia/Taipei", cast(period_day + 1, DateTime)),
             )
             .group_by(rows.period)
-            .having(func.count(func.distinct(rows.source)) >= 2, func.min(over) == 1)
+            .having(func.count(func.distinct(rows.source)) >= len(CLOSURE_EVIDENCE))
         )
         return {date.fromisoformat(row.period) for row in (await self.session.execute(statement))}
 
-    async def health_source_facts(self, start: date, end: date, today: date) -> SourceFacts:
+    async def health_source_facts(
+        self, start: date, end: date, today: date, sources: Collection[str]
+    ) -> SourceFacts:
         facts = SourceFacts()
         since = _health_midnight(start)
         until = _health_midnight(end + timedelta(days=1))
@@ -231,7 +261,11 @@ class HealthRepositoryMixin:
                 FetchCoverageRow.status,
                 func.count().label("n"),
             )
-            .where(FetchCoverageRow.fetched_at >= since, FetchCoverageRow.fetched_at < until)
+            .where(
+                FetchCoverageRow.source.in_(sorted(sources)),
+                FetchCoverageRow.fetched_at >= since,
+                FetchCoverageRow.fetched_at < until,
+            )
             .group_by(FetchCoverageRow.source, fetched_day, FetchCoverageRow.status)
         )
         for row in coverage.all():

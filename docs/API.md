@@ -8,7 +8,8 @@ API key); there is no admin role. Responses are JSON.
 ### `GET /api/v1/data-health`
 
 Per dataset per day what arrived, the current problems and the per-source request records.
-Computed from stored data only (one grouped query per table); cached for 60 seconds.
+Computed from stored data only (one grouped query per table); cached for 60 seconds. The report is always built for 90 days in one cache entry
+(concurrent requests rebuild it once); `days` returns the newest slice of it.
 
 Query: `days` (1-90, default 30): how many calendar days ending today (Taipei), oldest
 first.
@@ -37,7 +38,8 @@ Response:
       "cadence_note": "每個交易日 19:00 後",
       "level": "ok | watch | alert",
       "latest_date": "2026-12-04",
-      "age_sessions": 0,
+      "age_sessions": 0, "lag_unit": "session | period", "latest_period": null,
+      "disabled": false,
       "missing_run": 0, "missing_since": null,
       "latest_count": 1949, "normal_count": 1962,
       "note": null,
@@ -59,12 +61,18 @@ Response:
 }
 ```
 
-- `days[].status` is one of `complete`, `partial`, `missing`, `not_expected`, `pending`
-  (see the README section for the rules). `count` is the number of rows (or successful
+- `days[].status` is one of `complete`, `partial`, `missing`, `not_expected`, `pending`,
+  `disabled` (see the README section for the rules). `disabled`: the collector is switched
+  off in the settings; such a dataset has `disabled: true`, level `ok`, is never judged and
+  never appears in `problems`. `count` is the number of rows (or successful
   collection records) counted for that day; `0` when none.
-- `age_sessions`: expected days after `latest_date` up to today that were already due (0 =
-  up to date). For weekly, monthly and quarterly datasets `latest_date` is the deadline of
-  the newest stored period (named in `note`) and `age_sessions` counts sessions since.
+- `age_sessions` is how far behind the dataset is, in `lag_unit` (0 = up to date):
+  `session` = expected sessions after `latest_date` that were already due; `period` (weekly,
+  monthly, quarterly datasets) = periods whose deadline passed without data. For monthly and
+  quarterly datasets `latest_date` is the last day of the newest stored period (never a
+  future deadline) and `latest_period` names it (`2026-10`, `2026Q3`).
+- `inferred_closures`: days of the window inferred to be unscheduled market closures (both
+  exchanges and the futures exchange each recorded `empty` for the day after it was over).
 - `missing_run` / `missing_since`: the current run of consecutive missing expected days
   (weekends and pending days neither add to it nor end it).
 - `sources[].mode`: `requests` means real request counts; `records` means only the number

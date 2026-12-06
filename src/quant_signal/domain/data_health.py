@@ -19,7 +19,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-CellStatus = Literal["complete", "partial", "missing", "not_expected", "pending"]
+CellStatus = Literal["complete", "partial", "missing", "not_expected", "pending", "disabled"]
 Level = Literal["ok", "watch", "alert"]
 
 # A day with fewer rows than this share of the recent normal is "partial".
@@ -29,12 +29,19 @@ NORMAL_WINDOW = 20
 NORMAL_MIN_DAYS = 5
 # Consecutive missing expected days at which a daily dataset turns from 留意 to 異常.
 ALERT_RUN = 2
+# Consecutive partial days (ending at the newest judged day) at which a dataset turns 異常:
+# a drop that lasts is a broken collector, not a quiet period.
+PARTIAL_ALERT_RUN = 3
 
 LEVEL_LABELS: dict[str, str] = {"ok": "正常", "watch": "留意", "alert": "異常"}
 
 
 def recent_normal(history: Sequence[int]) -> float | None:
-    """Median of the last ``NORMAL_WINDOW`` positive counts, or None with too little history."""
+    """Median of the last ``NORMAL_WINDOW`` positive counts, or None with too little history.
+
+    ``history`` must hold the counts of days judged *complete* only: a partial day never feeds
+    the normal, or a lasting drop would become the new normal and stop being reported.
+    """
     usable = [count for count in history if count > 0][-NORMAL_WINDOW:]
     if len(usable) < NORMAL_MIN_DAYS:
         return None
@@ -50,6 +57,7 @@ def classify_cell(
     normal: float | None,
     due_day: date | None = None,
     check_partial: bool = True,
+    day_over: bool = True,
 ) -> CellStatus:
     """Status of one (dataset, day) cell.
 
@@ -57,20 +65,19 @@ def classify_cell(
     ``due_day``: the Taipei calendar day ``due`` falls on (pending only when it is today).
     Rows that arrived before the due moment count as complete only when they already reach the
     normal size (a half-loaded day is still arriving, so it is ``pending``, not ``partial``).
+    ``day_over``: False while a timestamp-bucketed day (news articles) is still accruing: its
+    count is small only because the day is not finished, so it stays ``pending``.
     """
     if due is None:
         return "not_expected"
     is_due = now >= due
-    low = (
-        check_partial
-        and normal is not None
-        and normal > 0
-        and count < PARTIAL_RATIO * normal
-    )
+    low = check_partial and normal is not None and normal > 0 and count < PARTIAL_RATIO * normal
     if count > 0:
         if not is_due:
             return "pending" if low else "complete"
-        return "partial" if low else "complete"
+        if low:
+            return "partial" if day_over else "pending"
+        return "complete"
     if is_due:
         return "missing"
     return "pending" if due_day == today else "not_expected"
@@ -92,6 +99,21 @@ def missing_run(statuses: Sequence[CellStatus]) -> int:
     return run
 
 
+def partial_run(statuses: Sequence[CellStatus]) -> int:
+    """Consecutive ``partial`` cells ending at the newest judged day, oldest first.
+
+    ``not_expected``, ``pending`` and ``disabled`` cells are skipped; a ``complete`` or
+    ``missing`` cell ends the run.
+    """
+    run = 0
+    for status in reversed(statuses):
+        if status == "partial":
+            run += 1
+        elif status in ("complete", "missing"):
+            break
+    return run
+
+
 def run_start(days: Sequence[date], statuses: Sequence[CellStatus], run: int) -> date | None:
     """The date of the oldest cell of the current missing run (None when there is none)."""
     if run <= 0:
@@ -108,16 +130,21 @@ def run_start(days: Sequence[date], statuses: Sequence[CellStatus], run: int) ->
 
 
 def dataset_level(
-    *, run: int, latest_status: CellStatus | None, has_data: bool, periodic: bool
+    *,
+    run: int,
+    latest_status: CellStatus | None,
+    has_data: bool,
+    periodic: bool,
+    partial: int = 0,
 ) -> Level:
     """留意 / 異常 for one dataset.
 
     A periodic dataset (weekly, monthly, quarterly) is expected once per period, so one missed
     period is already 異常. A daily dataset is 留意 after one missed day and 異常 from
     ``ALERT_RUN``. A dataset that never stored anything, or whose newest expected day is
-    partial, is 留意.
+    partial, is 留意; ``PARTIAL_ALERT_RUN`` partial days in a row are 異常.
     """
-    if run >= (1 if periodic else ALERT_RUN):
+    if run >= (1 if periodic else ALERT_RUN) or partial >= PARTIAL_ALERT_RUN:
         return "alert"
     if run >= 1 or not has_data or latest_status == "partial":
         return "watch"
@@ -150,8 +177,15 @@ class DatasetHealth(BaseModel):
     cadence_note: str
     level: Level
     latest_date: date | None
-    # Expected days after the latest stored date, up to today (0 = up to date).
+    # How far behind the dataset is, in ``lag_unit`` (0 = up to date): expected sessions after
+    # the latest stored day for daily data, periods whose deadline passed without data for
+    # weekly / monthly / quarterly data.
     age_sessions: int | None
+    lag_unit: Literal["session", "period"] = "session"
+    # Periodic data: the label of the newest stored period ("2026-10", "2026Q3").
+    latest_period: str | None = None
+    # The collector is switched off in the settings: nothing is expected, nothing is judged.
+    disabled: bool = False
     missing_run: int
     missing_since: date | None
     # Rows on the newest day that has data, and the recent normal it is compared with.
@@ -201,6 +235,22 @@ class HealthReport(BaseModel):
     problems: list[Problem]
     datasets: list[DatasetHealth]
     sources: list[SourceHealth]
+    # Days of the window inferred to be unscheduled market closures (typhoon day etc.).
+    inferred_closures: list[date] = []
+
+    def last_days(self, count: int) -> HealthReport:
+        """The same report restricted to the newest ``count`` days of the window."""
+        if count >= len(self.days):
+            return self
+        keep = self.days[-count:]
+        return self.model_copy(
+            update={
+                "days": keep,
+                "datasets": [d.model_copy(update={"days": d.days[-count:]}) for d in self.datasets],
+                "sources": [s.model_copy(update={"days": s.days[-count:]}) for s in self.sources],
+                "inferred_closures": [d for d in self.inferred_closures if d in keep],
+            }
+        )
 
 
 class HealthStatus(BaseModel):

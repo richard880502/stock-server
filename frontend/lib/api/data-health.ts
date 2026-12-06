@@ -5,7 +5,7 @@ import { apiUrl, fetchJson } from "./client";
 
 type Init = Pick<RequestInit, "signal">;
 
-export type CellStatus = "complete" | "partial" | "missing" | "not_expected" | "pending";
+export type CellStatus = "complete" | "partial" | "missing" | "not_expected" | "pending" | "disabled";
 export type HealthLevel = "ok" | "watch" | "alert";
 
 export type DayCell = { day: string; status: CellStatus; count: number };
@@ -19,8 +19,14 @@ export type DatasetHealth = {
   cadence_note: string;
   level: HealthLevel;
   latest_date: string | null;
-  /** Expected days after the latest stored date, up to today (0 = up to date). */
+  /** How far behind, in `lag_unit` (0 = up to date): expected sessions for daily data, periods
+   * whose deadline passed without data for weekly / monthly / quarterly data. */
   age_sessions: number | null;
+  lag_unit: "session" | "period";
+  /** Periodic data: label of the newest stored period ("2026-10", "2026Q3"). */
+  latest_period: string | null;
+  /** The collector is switched off: nothing is expected or judged. */
+  disabled: boolean;
   missing_run: number;
   missing_since: string | null;
   latest_count: number | null;
@@ -69,6 +75,8 @@ export type HealthReport = {
   problems: HealthProblem[];
   datasets: DatasetHealth[];
   sources: SourceHealth[];
+  /** Days of the window inferred to be unscheduled market closures. */
+  inferred_closures: string[];
 };
 
 export type HealthStatus = {
