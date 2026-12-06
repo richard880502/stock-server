@@ -13,6 +13,7 @@ from quant_signal.application.llm_analysis import LLMProviderError
 from quant_signal.application.strategy_lab import (
     FAILED_UNEXPECTED,
     MAX_ACTIVE_RUNS,
+    MAX_ERRORS,
     MAX_RUNS_PER_DAY,
     STALE_AFTER,
     LabInvalid,
@@ -134,6 +135,34 @@ async def test_a_manual_strategy_is_validated_and_queued_without_the_model(marke
     run = await lab(repo).submit(ME, GOOD_SPEC)
     assert run.status == "queued" and run.source == "manual" and run.goal == ""
     assert run.model is None and run.attempts == 0 and run.proposal is None
+
+
+async def test_text_and_numbers_postgres_cannot_store_are_cleaned_first(market) -> None:
+    repo, _ = market
+    run = await lab(repo).submit(ME, {**GOOD_SPEC, "name": "高\x00綜合分"})
+    assert run.spec is not None and run.spec.name == "高綜合分"
+
+    odd = {**BAD, "note\x00": float("nan"), "filters": [{"key": "ret_20d", "min": float("inf")}]}
+    rejected = await lab(repo, FakeLLM(odd)).propose(YOU, "高分股")
+    assert rejected.status == "rejected" and rejected.proposal is not None
+    assert rejected.proposal["note"] is None
+    assert rejected.proposal["filters"] == [{"key": "ret_20d", "min": None}]
+    assert all("\x00" not in line for line in rejected.errors)
+
+
+async def test_an_oversized_or_absurd_manual_strategy_is_refused_briefly(market) -> None:
+    repo, _ = market
+    with pytest.raises(LabInvalid) as caught:
+        await lab(repo).submit(ME, {**GOOD_SPEC, **{f"junk{n}": n for n in range(2000)}})
+    assert caught.value.errors == ["策略內容太長：請減少條件或縮短說明"]
+    with pytest.raises(LabInvalid) as caught:
+        await lab(repo).submit(ME, {**GOOD_SPEC, **{f"j{n}": n for n in range(40)}})
+    assert len(caught.value.errors) == MAX_ERRORS
+    with pytest.raises(LabInvalid):  # an integer no float can hold
+        await lab(repo).submit(
+            ME, {**GOOD_SPEC, "filters": [{"key": "avg_turnover_20d", "min": 10**400}]}
+        )
+    assert repo.strategy_runs == {}
 
 
 async def test_the_same_rules_are_returned_from_the_finished_run_not_run_again(market) -> None:

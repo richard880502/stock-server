@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import time
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pytest
-from strategy_lab_support import GOOD_SPEC, studied_market
+from strategy_lab_support import DAYS, GOOD_SPEC, series, studied_market, weekdays
 
 from quant_signal.application import factor_study as study_module
 from quant_signal.application.strategy_lab import (
@@ -79,6 +79,21 @@ async def test_the_same_rules_as_a_preset_give_the_same_numbers_as_the_study() -
     assert len(result.latest_picks) == 20
     assert result.latest_picks[0].symbol.endswith((".TW", ".TWO"))
     assert outcome.verdict.level in {"pass", "weak", "fail", "insufficient"}
+
+
+async def test_sessions_published_after_the_study_do_not_change_the_result() -> None:
+    repo, report = await studied_market()
+    before = await StrategyBacktest(repo).run(spec_of())
+    later = weekdays(DAYS[-1] + timedelta(days=14), 8)  # eight sessions after the last sample
+    assert later[0] > report.as_of
+    rows = []
+    for n in range(60):
+        suffix = ".TWO" if n % 3 == 0 else ".TW"
+        rows += series(f"{1000 + n}{suffix}", later, [0.03 * (1 if n % 2 else -1)] * len(later))
+    await repo.upsert_market_stock_days(rows)
+    after = await StrategyBacktest(repo).run(spec_of())
+    assert after.result == before.result
+    assert after.verdict == before.verdict
 
 
 async def test_a_longer_hold_and_fewer_names_change_the_curve_only() -> None:

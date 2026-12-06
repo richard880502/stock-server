@@ -174,6 +174,9 @@ export function StrategyLabSection() {
   const [error, setError] = useState<string | null>(null);
   const [run, setRun] = useState<StrategyRun | null>(null);
   const [timedOut, setTimedOut] = useState(false);
+  // Bumped on every submit and every pick from the history, so picking the same run again
+  // after the polling gave up (timeout or an error) starts it again.
+  const [pollRound, setPollRound] = useState(0);
   const [history, setHistory] = useState<RunList | null>(null);
 
   // Bumped whenever a different run takes the stage; late answers for an old one are dropped.
@@ -241,7 +244,7 @@ export function StrategyLabSection() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [runId, pending, refreshHistory]);
+  }, [runId, pending, pollRound, refreshHistory]);
 
   const submit = useCallback(async () => {
     setSubmitting(true);
@@ -250,6 +253,7 @@ export function StrategyLabSection() {
       const created = await proposeStrategy(goal.trim());
       stage.current += 1;
       setTimedOut(false);
+      setPollRound((round) => round + 1);
       setRun(created);
       void refreshHistory();
     } catch (reason) {
@@ -267,7 +271,10 @@ export function StrategyLabSection() {
     setTimedOut(false);
     try {
       const picked = await getRun(id);
-      if (stage.current === mine) setRun(picked);
+      if (stage.current === mine) {
+        setRun(picked);
+        setPollRound((round) => round + 1);
+      }
     } catch (reason) {
       if (stage.current === mine) setError(labErrorMessage(reason));
     }

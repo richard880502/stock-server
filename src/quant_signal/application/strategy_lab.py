@@ -76,6 +76,8 @@ logger = logging.getLogger(__name__)
 
 MAX_ACTIVE_RUNS = 3  # queued + running runs one user may have
 MAX_RUNS_PER_DAY = 60  # new runs one user may create per Taipei day
+MAX_SPEC_CHARS = 6000  # a full real strategy is under 2,000 characters
+MAX_ERRORS = 12  # validation problems reported for one proposal
 STALE_AFTER = timedelta(minutes=15)  # a run "running" longer than this is put back once
 STRATEGY_KEY = "strategy"
 
@@ -145,9 +147,31 @@ def lab_catalogue() -> tuple[CatalogueEntry, ...]:
     return build_catalogue(METRICS, labels)
 
 
+def storable(value: object) -> object:
+    """A proposal as it may be stored and shown: Postgres JSONB takes neither a NUL character
+    nor a non-finite number, and a model (or a hand-written request) can send both."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {
+            storable(key) if isinstance(key, str) else key: storable(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [storable(item) for item in value]
+    return value
+
+
 def parse_spec(raw: object) -> tuple[StrategySpec | None, list[str]]:
+    """Validate a proposal that has been through ``storable``. A proposal far larger than any
+    real strategy is refused whole, and at most ``MAX_ERRORS`` problems are reported."""
+    if isinstance(raw, dict) and len(str(raw)) > MAX_SPEC_CHARS:
+        return None, ["策略內容太長：請減少條件或縮短說明"]
     numeric, boolean, sortable = key_sets(lab_catalogue())
-    return parse_strategy(raw, numeric_keys=numeric, bool_keys=boolean, sort_keys=sortable)
+    spec, errors = parse_strategy(raw, numeric_keys=numeric, bool_keys=boolean, sort_keys=sortable)
+    return spec, errors[:MAX_ERRORS]
 
 
 def spec_out(spec: StrategySpec) -> StrategySpecOut:
@@ -314,7 +338,10 @@ class StrategyBacktest:
             raise PanelUnavailable("歷史資料正在重新整理，暫時無法回測，請稍後再試")
         report, batch = state.report, state.report.id
         days = await self.repository.panel_days(batch)
-        sessions = await complete_sessions(self.repository)
+        # Only the sessions the study itself had: prices published after the newest sample
+        # date would hold the last list for however long the study has not rerun, and the
+        # same rules would give different numbers from one day to the next.
+        sessions = [day for day in await complete_sessions(self.repository) if day <= report.as_of]
         position = {day: index for index, day in enumerate(sessions)}
         if not days or any(day not in position for day in days):
             raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
@@ -531,12 +558,16 @@ class StrategyLab:
         if self.client is None:
             raise LabNotConfigured("AI 策略功能尚未設定，目前無法使用")
         catalogue = lab_catalogue()
-        raw = await self.client.complete_json(SYSTEM_PROMPT, build_payload(goal, catalogue))
+        raw = storable(
+            await self.client.complete_json(SYSTEM_PROMPT, build_payload(goal, catalogue))
+        )
         attempts = 1
         spec, errors = parse_spec(raw)
         if spec is None:
-            raw = await self.client.complete_json(
-                SYSTEM_PROMPT, build_payload(goal, catalogue, previous=raw, errors=errors)
+            raw = storable(
+                await self.client.complete_json(
+                    SYSTEM_PROMPT, build_payload(goal, catalogue, previous=raw, errors=errors)
+                )
             )
             attempts = 2
             spec, errors = parse_spec(raw)
@@ -562,7 +593,7 @@ class StrategyLab:
         )
 
     async def submit(self, user_id: UUID, raw_spec: object) -> StrategyRun:
-        spec, errors = parse_spec(raw_spec)
+        spec, errors = parse_spec(storable(raw_spec))
         if spec is None:
             raise LabInvalid(errors)
         return await self._queue(
