@@ -48,7 +48,7 @@ export function StrategyRules({ spec }: { spec: StrategySpec }) {
 export function StrategyRejected({ run }: { run: StrategyRun }) {
   const lead =
     run.attempts > 1
-      ? `系統檢查後發現以下問題（已請 AI 修正 ${run.attempts} 次仍未通過）：`
+      ? `系統檢查後發現以下問題（AI 一共寫了 ${run.attempts} 次，仍未通過）：`
       : "系統檢查後發現以下問題：";
   return (
     <section className="lab-rejected" role="status">

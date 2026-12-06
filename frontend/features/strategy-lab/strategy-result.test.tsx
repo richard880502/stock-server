@@ -174,7 +174,7 @@ describe("StrategyRejected", () => {
       }),
     );
     expect(html).toContain("AI 的提案不合規定，沒有執行回測");
-    expect(html).toContain("系統檢查後發現以下問題（已請 AI 修正 3 次仍未通過）：");
+    expect(html).toContain("系統檢查後發現以下問題（AI 一共寫了 3 次，仍未通過）：");
     expect(html).toContain("條件重疊");
     expect(html).toContain("排序值不存在");
   });
@@ -184,7 +184,7 @@ describe("StrategyRejected", () => {
       createElement(StrategyRejected, { run: run({ status: "rejected", attempts: 1, errors: ["條件重疊"] }) }),
     );
     expect(html).toContain("系統檢查後發現以下問題：");
-    expect(html).not.toContain("已請 AI 修正");
+    expect(html).not.toContain("AI 一共寫了");
   });
 
   it("says so when the proposal was empty", () => {
