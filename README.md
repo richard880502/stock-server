@@ -1279,9 +1279,9 @@ average turnover of at least NT$20 million) of the same date over 5, 20 and 60 s
 that, an equity curve that really holds the list at equal weight, rebalances every holding period
 and pays fees and transaction tax. Stocks under disposition (處置股) are always left out.
 
-A built-in preset run through the lab reproduces the factor study's own numbers exactly (checked for
-all 13 presets on real data). This also holds for presets whose metrics start late: 12 of the 13
-presets can be expressed and tested (one uses a metric with no history yet), except that the
+A built-in preset run through the lab reproduces the factor study's own numbers exactly, including
+presets whose metrics start late (checked on real data for the 12 of the 13 presets that can be
+tested; one uses a metric with no history yet). The one difference: for a test that starts late the
 early/late split is taken inside the tested period.
 
 ### The verdict
@@ -1306,8 +1306,9 @@ sample dates (about half a year) were tested, and a failed check means the level
 
 - The history is about a year and a half and mostly a rising market. A `pass` describes that period
   only.
-- About 20 metrics have less history than the stored history itself and about 10 cannot be tested at
-  all yet; this grows as data accumulates.
+- At the time of writing 33 of the 90 metrics have less history than the stored history itself and
+  15 more cannot be tested at all yet (market value, holder distribution, foreign holding and
+  others whose collection began recently); this grows as data accumulates.
 - Every strategy a user tests is tried on the same history; the more are tried, the more likely one
   looks good by chance. Each result states how many different strategies the user had already
   tested.

@@ -63,6 +63,8 @@ const DONE: StrategyRun = {
     first_day: "2020-01-02",
     last_day: "2026-12-04",
     sample_dates: 312,
+    history_dates: 312,
+    limited_by: [],
     dates_with_picks: 300,
     avg_picks: 18,
     horizons: [],
