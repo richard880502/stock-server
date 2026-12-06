@@ -10,7 +10,8 @@ from __future__ import annotations
 import logging
 import math as stdmath
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
@@ -66,6 +67,31 @@ PRESETS: list[dict[str, Any]] = [
         "order": "desc",
         "filters": [_LIQUID_2E7],
         "columns": ["composite", "momentum", "flow", "fundamental", "value", "stability"],
+    },
+    {
+        "key": "potential",
+        "label": "潛力股",
+        "description": (
+            "法人近 60 個交易日持續淨買超、營收連續年增，依兩者的全市場排名排序。"
+            "這組條件是看過歷史回測後才訂的，過去的成績會偏樂觀，之後的表現見選股頁的「過去表現」；"
+            "股價是否已經上漲不在條件內。"
+        ),
+        "sort": "potential",
+        "order": "desc",
+        "filters": [
+            {"key": "inst_flow_ratio_60d", "min": 0.0001},
+            {"key": "revenue_yoy_3m_pct", "min": 0.0001},
+            _LIQUID_2E7,
+        ],
+        "columns": [
+            "potential",
+            "inst_flow_ratio_60d",
+            "inst_buy_days_60d",
+            "revenue_growth_streak_months",
+            "revenue_yoy_3m_pct",
+            "ret_20d",
+            "ret_60d",
+        ],
     },
     {
         "key": "money_flow",
@@ -449,6 +475,81 @@ def _entry(row: MarketFactorSnapshot, rank: int | None = None) -> ScreenerEntry:
     )
 
 
+# ------------------------------------------------------------------ preset selection
+
+
+def snapshot_value(row: Any, key: str) -> Any:
+    """One value of a stored or freshly built snapshot row: composite, a score or a metric."""
+    if key == "composite":
+        return row.composite
+    if key in SCORE_KEYS:
+        return row.scores.get(key)
+    return row.metrics.get(key)
+
+
+def select_rows[Row](
+    rows: Iterable[Row],
+    *,
+    filters: list[dict[str, Any]] | None = None,
+    bounds: dict[str, tuple[float | None, float | None]] | None = None,
+    required: Iterable[str] = (),
+    sort: str,
+    order: str = "desc",
+    exclude_risk: bool = True,
+    accept: Callable[[Row], bool] | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+    count: list[int] | None = None,
+) -> list[Row]:
+    """Filter, sort and cut snapshot rows (``snapshot_value`` reads each one).
+
+    ``filters`` is a preset's list (``{key, min?, max?}`` bounds and ``{key, equals: true}``);
+    ``bounds`` / ``required`` add to it. ``accept`` is an extra row test (market, industry,
+    search). Rows are first ordered by symbol so ties keep a stable order; a row whose sort
+    value is not a number goes last. ``count`` (a one-item list) receives the number of rows
+    that matched before the cut.
+    """
+    limits: dict[str, tuple[float | None, float | None]] = {}
+    must: set[str] = set(required)
+    for item in filters or []:
+        if item.get("equals"):
+            must.add(item["key"])
+        else:
+            limits[item["key"]] = (item.get("min"), item.get("max"))
+    limits.update(bounds or {})
+
+    def keep(row: Any) -> bool:
+        if exclude_risk and "disposition" in row.flags:
+            return False
+        if accept is not None and not accept(row):
+            return False
+        if any(snapshot_value(row, key) is not True for key in must):
+            return False
+        for key, (low, high) in limits.items():
+            if low is None and high is None:
+                continue
+            value = snapshot_value(row, key)
+            if value is None or isinstance(value, bool):
+                return False
+            if low is not None and value < low:
+                return False
+            if high is not None and value > high:
+                return False
+        return True
+
+    matched = [row for row in rows if keep(row)]
+    matched.sort(key=lambda row: row.symbol)  # type: ignore[attr-defined]
+    sortable = [isinstance(snapshot_value(row, sort), (int, float)) for row in matched]
+    known = [row for row, ok in zip(matched, sortable, strict=True) if ok]
+    unknown = [row for row, ok in zip(matched, sortable, strict=True) if not ok]
+    known.sort(key=lambda row: float(snapshot_value(row, sort)), reverse=order == "desc")
+    ordered = known + unknown
+    if count is not None:
+        count[:] = [len(matched)]
+    end = None if limit is None else offset + limit
+    return ordered[offset:end]
+
+
 # ------------------------------------------------------------------- snapshot job
 
 
@@ -560,6 +661,21 @@ def _is_stale(
     return False
 
 
+@dataclass(frozen=True)
+class SnapshotRow:
+    """One stock on one date as the snapshot computes it (not yet stored)."""
+
+    symbol: str
+    name: str
+    market: str
+    close: float
+    metrics: dict[str, Any]
+    flags: list[str]
+    scores: dict[str, float | None]
+    composite: float | None
+    flow_through: date | None
+
+
 class ScreenerSnapshotService:
     """Computes and stores the factor snapshot. Run by the sync worker only."""
 
@@ -588,32 +704,27 @@ class ScreenerSnapshotService:
         )
         return {day: feed_signature(stats, day) for day in days}
 
-    async def compute(self, trading_date: date) -> int:
-        """(Re)build the snapshot for ``trading_date``; returns the rows written.
+    async def build(self, trading_date: date) -> list[SnapshotRow] | None:
+        """The snapshot rows of ``trading_date`` as ``compute`` would store them; writes nothing.
 
-        Returns 0 and writes nothing when the date is not publishable: a market is
-        missing or far short of its previous session (a snapshot already stored for it
-        is deleted), or no stock qualifies.
+        ``None`` when the date is not publishable (a market's rows are missing or far short
+        of its previous session); ``[]`` when no stock qualifies. Reads only what was
+        published by the end of the day, so a historical date gives what it showed then.
         """
-        repo = self.repository
-        calendar = await repo.market_session_calendar(trading_date, HISTORY_SESSIONS)
+        calendar = await self.repository.market_session_calendar(trading_date, HISTORY_SESSIONS)
         if not market_day_complete(calendar, trading_date):
-            removed = await repo.delete_market_factors(trading_date, VERSION)
-            logger.info(
-                "screener: %s not published, a market's rows are missing or incomplete%s",
-                trading_date,
-                " (stored snapshot removed)" if removed else "",
-            )
-            return 0
-        # Fingerprint first: rows written while the snapshot is being built make the next
-        # refresh see a different fingerprint and rebuild it.
-        feed_signature_now = (await self._feed_signatures([trading_date]))[trading_date]
+            return None
+        return await self._rows(trading_date, calendar)
+
+    async def _rows(
+        self, trading_date: date, calendar: dict[str, list[MarketSession]]
+    ) -> list[SnapshotRow]:
+        repo = self.repository
         sessions = {m: [i.trading_date for i in items] for m, items in calendar.items()}
         reported = {
             m: {i.trading_date for i in items if i.reported} for m, items in calendar.items()
         }
         cutoff = as_of_cutoff(trading_date)
-        industries = {item.symbol: item for item in await repo.list_market_industries()}
         revenue = {item.symbol: item for item in await repo.latest_monthly_revenue(cutoff)}
         risk: dict[str, set[str]] = {}
         for flag in await repo.active_risk_flags(cutoff):
@@ -666,40 +777,76 @@ class ScreenerSnapshotService:
             pledge_ratio = metrics.get("pledge_ratio_pct")
             if pledge_ratio is not None and pledge_ratio >= PLEDGE_FLAG_MIN:
                 flag_set.add("high_pledge")
-            flags = sorted(flag_set)
-            staged.append((symbol, name, market, close, metrics, flags, through))
+            staged.append((symbol, name, market, close, metrics, sorted(flag_set), through))
 
+        scored = math.score_universe([item[4] for item in staged])
+        return [
+            SnapshotRow(
+                symbol=symbol,
+                name=name,
+                market=market,
+                close=close,
+                metrics=metrics,
+                flags=flags,
+                scores=scores,
+                composite=composite,
+                flow_through=through,
+            )
+            for (symbol, name, market, close, metrics, flags, through), (scores, composite) in zip(
+                staged, scored, strict=True
+            )
+        ]
+
+    async def compute(self, trading_date: date) -> int:
+        """(Re)build the snapshot for ``trading_date``; returns the rows written.
+
+        Returns 0 and writes nothing when the date is not publishable: a market is
+        missing or far short of its previous session (a snapshot already stored for it
+        is deleted), or no stock qualifies.
+        """
+        repo = self.repository
+        calendar = await repo.market_session_calendar(trading_date, HISTORY_SESSIONS)
+        if not market_day_complete(calendar, trading_date):
+            removed = await repo.delete_market_factors(trading_date, VERSION)
+            logger.info(
+                "screener: %s not published, a market's rows are missing or incomplete%s",
+                trading_date,
+                " (stored snapshot removed)" if removed else "",
+            )
+            return 0
+        # Fingerprint first: rows written while the snapshot is being built make the next
+        # refresh see a different fingerprint and rebuild it.
+        feed_signature_now = (await self._feed_signatures([trading_date]))[trading_date]
+        industries = {item.symbol: item for item in await repo.list_market_industries()}
+        built = await self._rows(trading_date, calendar)
         signature = (*_signature(calendar, trading_date), feed_signature_now)
-        if not staged:
+        if not built:
             self._settled[trading_date] = (signature, False)
             logger.info("screener: %s computed no rows, nothing stored", trading_date)
             return 0
 
-        scored = math.score_universe([item[4] for item in staged])
         now = self._clock()
         snapshots: list[MarketFactorSnapshot] = []
-        for (symbol, name, market, close, metrics, flags, through), (scores, composite) in zip(
-            staged, scored, strict=True
-        ):
-            industry = industries.get(symbol)
+        for row in built:
+            industry = industries.get(row.symbol)
             snapshots.append(
                 MarketFactorSnapshot(
-                    symbol=symbol,
+                    symbol=row.symbol,
                     trading_date=trading_date,
                     version=VERSION,
-                    name=name,
-                    market=market,  # type: ignore[arg-type]
+                    name=row.name,
+                    market=row.market,  # type: ignore[arg-type]
                     industry_code=industry.industry_code if industry else None,
                     industry_name=industry.industry_name if industry else None,
-                    close=close,
-                    change_pct=metrics.get("change_pct"),
-                    avg_turnover_20d=metrics.get("avg_turnover_20d"),
-                    composite=composite,
-                    scores=scores,
-                    metrics=metrics,
-                    highlights=math.build_highlights(metrics, flags),
-                    flags=flags,
-                    flow_through=through,
+                    close=row.close,
+                    change_pct=row.metrics.get("change_pct"),
+                    avg_turnover_20d=row.metrics.get("avg_turnover_20d"),
+                    composite=row.composite,
+                    scores=row.scores,
+                    metrics=row.metrics,
+                    highlights=math.build_highlights(row.metrics, row.flags),
+                    flags=row.flags,
+                    flow_through=row.flow_through,
                     available_at=now,
                 )
             )
@@ -807,10 +954,12 @@ class ScreenerSnapshotService:
         if fill_gaps > 0 and newest is not None:
             targets.update(await self._gaps(calendar, newest, targets, fill_gaps))
         done: list[date] = []
-        for day in sorted(targets):
+        # Newest first: readers are served the newest stored date, so after a version bump
+        # the current session must not wait behind the older ones.
+        for day in sorted(targets, reverse=True):
             if await self.compute(day):
                 done.append(day)
-        return done
+        return sorted(done)
 
 
 async def refresh_screener(
@@ -946,14 +1095,6 @@ class ScreenerService:
             ],
         }
 
-    @staticmethod
-    def _value(row: MarketFactorSnapshot, key: str) -> Any:
-        if key == "composite":
-            return row.composite
-        if key in SCORE_KEYS:
-            return row.scores.get(key)
-        return row.metrics.get(key)
-
     async def screen(
         self,
         *,
@@ -979,19 +1120,14 @@ class ScreenerService:
             raise ScreenerQueryError(f"unknown sort key: {sort_key}")
         bounds: dict[str, tuple[float | None, float | None]] = {}
         required: set[str] = set()
-        for item in base["filters"] if base else []:
-            if item.get("equals"):
-                required.add(item["key"])
-            else:
-                bounds[item["key"]] = (item.get("min"), item.get("max"))
-        for item in filters or []:
-            if item.key not in FILTER_KEYS:
-                raise ScreenerQueryError(f"unknown filter key: {item.key}")
-            bounds[item.key] = (item.min, item.max)
         for key in flags or []:
             if key not in BOOL_KEYS:
                 raise ScreenerQueryError(f"not a flag metric: {key}")
             required.add(key)
+        for item in filters or []:
+            if item.key not in FILTER_KEYS:
+                raise ScreenerQueryError(f"unknown filter key: {item.key}")
+            bounds[item.key] = (item.min, item.max)
         drop_risk = True if exclude_risk is None else exclude_risk
         limit = max(1, min(limit, MAX_LIMIT))
         offset = max(0, offset)
@@ -1022,35 +1158,25 @@ class ScreenerService:
         wanted_industries = set(industries or [])
         needle = (q or "").strip().lower()
 
-        def keep(row: MarketFactorSnapshot) -> bool:
-            if drop_risk and "disposition" in row.flags:
-                return False
+        def accept(row: MarketFactorSnapshot) -> bool:
             if wanted_industries and row.industry_code not in wanted_industries:
                 return False
-            if needle and needle not in row.symbol.lower() and needle not in row.name.lower():
-                return False
-            if any(self._value(row, key) is not True for key in required):
-                return False
-            for key, (low, high) in bounds.items():
-                if low is None and high is None:
-                    continue
-                value = self._value(row, key)
-                if value is None or isinstance(value, bool):
-                    return False
-                if low is not None and value < low:
-                    return False
-                if high is not None and value > high:
-                    return False
-            return True
+            return not needle or needle in row.symbol.lower() or needle in row.name.lower()
 
-        matched = [row for row in rows if keep(row)]
-        matched.sort(key=lambda row: row.symbol)
-        sortable = [isinstance(self._value(row, sort_key), (int, float)) for row in matched]
-        known = [row for row, ok in zip(matched, sortable, strict=True) if ok]
-        unknown = [row for row, ok in zip(matched, sortable, strict=True) if not ok]
-        known.sort(key=lambda row: float(self._value(row, sort_key)), reverse=direction == "desc")
-        ordered = known + unknown
-        page = ordered[offset : offset + limit]
+        matched_count: list[int] = []
+        page = select_rows(
+            rows,
+            filters=base["filters"] if base else None,
+            bounds=bounds,
+            required=required,
+            sort=sort_key,
+            order=direction,
+            exclude_risk=drop_risk,
+            accept=accept,
+            limit=limit,
+            offset=offset,
+            count=matched_count,
+        )
         flow_dates = [row.flow_through for row in rows if row.flow_through]
         return ScreenerResult(
             market=market,
@@ -1061,7 +1187,7 @@ class ScreenerService:
             sort=sort_key,
             order=direction,
             universe=universe,
-            matched=len(matched),
+            matched=matched_count[0],
             limit=limit,
             offset=offset,
             snapshot_pending=False,

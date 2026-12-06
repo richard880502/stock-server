@@ -698,3 +698,111 @@ export type ScreenerResponse = {
   unavailable_metrics?: string[];
   entries: ScreenerEntry[];
 };
+
+/* ---- Screener factor study (因子成效): GET /api/v1/market/screener/study ---- */
+
+export type StudyParams = {
+  step: number;
+  lag: number;
+  horizons: number[];
+  buckets: number;
+  min_turnover: number;
+  top_n: number;
+  cost_pct: number;
+  early_share: number;
+  first_day: string;
+  last_day: string;
+  split_day: string;
+  sample_dates: number;
+};
+
+/** One metric or score at one horizon. Percent fields are in percent units; shares are 0..1. */
+export type StudyMetricRecord = {
+  kind: "metric" | "score";
+  key: string;
+  horizon: number;
+  dates: number;
+  names: number;
+  first_day: string;
+  last_day: string;
+  ic_mean: number;
+  ic_ir: number | null;
+  ic_t: number | null;
+  ic_positive_share: number;
+  ic_early: number | null;
+  ic_late: number | null;
+  bucket_excess_pct: number[];
+  spread_pct: number;
+  top_excess_early_pct: number | null;
+  top_excess_late_pct: number | null;
+};
+
+/** One preset's top-N list at one horizon. */
+export type StudySelectionRecord = {
+  key: string;
+  horizon: number;
+  dates: number;
+  avg_count: number;
+  first_day: string;
+  last_day: string;
+  excess_pct: number;
+  median_excess_pct: number;
+  win_share: number;
+  hit_share: number;
+  excess_early_pct: number | null;
+  excess_late_pct: number | null;
+  worst_excess_pct: number;
+  raw_return_pct: number;
+  independent_dates: number;
+  independent_net_excess_pct: number | null;
+  independent_win_share: number | null;
+  /** Sample dates on which the average liquid stock rose / did not rise. */
+  up_market_dates?: number;
+  excess_up_market_pct?: number | null;
+  down_market_dates?: number;
+  excess_down_market_pct?: number | null;
+  /** The list's own mean return on down-market dates, percent. */
+  raw_down_market_pct?: number | null;
+  /** Set when the preset's rules were chosen after looking at the history up to this day. */
+  designed_on?: string | null;
+  /** Sample dates after `designed_on` (the only fair test), and the mean excess on them. */
+  after_design_dates?: number;
+  excess_after_design_pct?: number | null;
+};
+
+/** A preset's top-N list held and rebalanced over the sample period; both series start at 1. */
+export type StudyCurvePoint = { day: string; equity: number; benchmark: number };
+
+export type StudyCurve = {
+  key: string;
+  hold_sessions: number;
+  top_n: number;
+  rebalances: number;
+  points: StudyCurvePoint[];
+  total_return_pct: number;
+  benchmark_return_pct: number;
+  excess_return_pct: number;
+  max_drawdown_pct: number;
+  /** Excess return when the first purchase is made one, two, ... sample dates later. */
+  start_excess_pct?: number[];
+  benchmark_max_drawdown_pct: number;
+  avg_turnover: number;
+  cost_paid_pct: number;
+  periods: number;
+  period_win_share: number | null;
+};
+
+export type ScreenerStudyReport = {
+  id: string;
+  version: string;
+  as_of: string;
+  computed_at: string;
+  params: StudyParams;
+  universe_names: number;
+  universe_return_pct: Record<string, number>;
+  metrics: StudyMetricRecord[];
+  presets: StudySelectionRecord[];
+  curves?: StudyCurve[];
+};
+
+export type ScreenerStudyResponse = { report: ScreenerStudyReport | null; notes: string[] };
