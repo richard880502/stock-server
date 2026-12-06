@@ -132,3 +132,7 @@ class FactorStudyReport(BaseModel):
     # (``quant/panel_history``); a key that is absent has no usable history. None for a report
     # computed before this was recorded.
     history: dict[str, date] | None = None
+    # Per slowly backfilled input feed (its fetch-coverage dataset), the days that had rows
+    # when the run started; the study runs again once a feed has grown well past this. None
+    # for a report computed before this was recorded.
+    inputs: dict[str, int] | None = None

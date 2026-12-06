@@ -983,6 +983,23 @@ class PostgresQuantRepository(
             for row in rows
         }
 
+    async def fetch_coverage_totals(
+        self, feeds: list[tuple[str, str]]
+    ) -> dict[str, tuple[int, datetime | None]]:
+        totals: dict[str, tuple[int, datetime | None]] = {}
+        for source, dataset in feeds:
+            statement = select(
+                func.count().filter(FetchCoverageRow.status == "ok"),
+                func.max(FetchCoverageRow.fetched_at),
+            ).where(
+                FetchCoverageRow.source == source,
+                FetchCoverageRow.dataset == dataset,
+                FetchCoverageRow.symbol == "*",
+            )
+            days, newest = (await self.session.execute(statement)).one()
+            totals[dataset] = (int(days or 0), newest)
+        return totals
+
     async def record_fetch_coverage(self, entries: list[FetchCoverage]) -> None:
         if not entries:
             return

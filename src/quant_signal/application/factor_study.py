@@ -15,7 +15,7 @@ import math
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 from statistics import median
 from typing import Protocol
@@ -23,6 +23,7 @@ from typing import Protocol
 import numpy as np
 from pydantic import BaseModel
 
+from quant_signal.application import fundamentals_data, holders_data, short_data
 from quant_signal.application.factor_study_ports import FactorStudyRepository
 from quant_signal.application.ports import QuantRepository
 from quant_signal.application.screener import (
@@ -59,6 +60,19 @@ MIN_CURVE_PERIODS = 6  # holding periods a curve needs before it is shown
 PRESET_DESIGNED_ON = {"potential": date(2026, 12, 5)}
 ALL_SESSIONS = 1_000_000  # "every stored session" for the calendar and history reads
 
+# Input feeds whose past days are filled in gradually after they are switched on (their
+# fetch-coverage source and dataset, one record per day; the TWSE half stands for the feed).
+# A report computed while such a feed was short has little history for the metrics that
+# need it, so the study runs again once the feed has grown and its backfill has gone quiet.
+INPUT_FEEDS: tuple[tuple[str, str], ...] = (
+    (holders_data.SOURCE, holders_data.foreign_dataset("twse")),
+    (short_data.SOURCE, short_data.coverage_dataset("backfill", (short_data.SBL, "twse"))),
+    (short_data.SOURCE, short_data.coverage_dataset("backfill", (short_data.DAYTRADE, "twse"))),
+    (fundamentals_data.SOURCE, fundamentals_data.valuation_dataset("twse")),
+)
+INPUT_GROWTH = 10  # days a feed must have gained since the report (a week adds about five)
+INPUT_QUIET = timedelta(minutes=20)  # with no day fetched for this long, the backfill rests
+
 
 # Fixed caveats shown next to every report (API ``notes``, the screener page).
 STUDY_NOTES = [
@@ -86,10 +100,28 @@ def _finite_number(value: object) -> float | None:
     return float(value) if math.isfinite(value) else None
 
 
-async def study_due(repository: StudyRepository) -> bool:
+def inputs_grown(
+    recorded: dict[str, int],
+    totals: dict[str, tuple[int, datetime | None]],
+    now: datetime,
+) -> bool:
+    """True when an input feed has at least ``INPUT_GROWTH`` more days than the report saw
+    and no feed fetched a day in the last ``INPUT_QUIET`` (a backfill still at work would
+    make the study run on half of what is coming)."""
+    grown = any(
+        days - recorded.get(dataset, 0) >= INPUT_GROWTH for dataset, (days, _) in totals.items()
+    )
+    if not grown:
+        return False
+    newest = max((at for _, at in totals.values() if at is not None), default=None)
+    return newest is None or now - newest >= INPUT_QUIET
+
+
+async def study_due(repository: StudyRepository, now: datetime | None = None) -> bool:
     """True when there is no report for the current screener version, when the newest one has
-    no stored panel days or no record of how far back each metric goes, or when at least
-    ``STEP`` complete sessions have passed since the newest report's ``as_of``."""
+    no stored panel days or no record of how far back each metric goes, when at least
+    ``STEP`` complete sessions have passed since the newest report's ``as_of``, or when a
+    backfill has added history to an input feed since the report (see ``inputs_grown``)."""
     latest = await repository.latest_factor_study(VERSION)
     if latest is None:
         return True
@@ -104,7 +136,10 @@ async def study_due(repository: StudyRepository) -> bool:
         for item in items
         if item.trading_date > latest.as_of and market_day_complete(calendar, item.trading_date)
     }
-    return len(newer) >= maths.STEP
+    if len(newer) >= maths.STEP:
+        return True
+    totals = await repository.fetch_coverage_totals(list(INPUT_FEEDS))
+    return inputs_grown(latest.inputs or {}, totals, now or datetime.now(UTC))
 
 
 class ScreenerStudyResponse(BaseModel):
@@ -212,6 +247,10 @@ class FactorStudyService:
     async def run(self) -> FactorStudyReport | None:
         started = time.monotonic()
         report_id = uuid.uuid4()  # also the batch the stored snapshots of this run belong to
+        # Read before any snapshot is built: days fetched while the run is under way are not
+        # counted as seen, so they still make the next run due.
+        totals = await self.repository.fetch_coverage_totals(list(INPUT_FEEDS))
+        inputs = {dataset: days for dataset, (days, _) in totals.items()}
         sessions = await self.complete_sessions()
         indexes = maths.sample_indexes(len(sessions))
         if len(indexes) < maths.MIN_DATES:
@@ -326,6 +365,7 @@ class FactorStudyService:
             presets=presets,
             curves=curves,
             history=acc.history(used),
+            inputs=inputs,
         )
         await self.repository.save_factor_study(report)
         await self.repository.prune_factor_studies(VERSION, KEEP_REPORTS)

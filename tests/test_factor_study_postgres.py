@@ -153,3 +153,48 @@ async def test_postgres_and_memory_behave_the_same(sessions) -> None:
 async def _observe(repo) -> dict:
     # random ids make ``removed`` the only run-dependent numbers; they are deterministic here
     return await scenario(repo)
+
+
+async def test_coverage_totals_count_days_with_rows_and_the_newest_fetch(sessions) -> None:
+    from quant_signal.domain.models import FetchCoverage
+
+    source = "zz_study_cov"
+    entries = [
+        FetchCoverage(
+            source=source,
+            dataset=dataset,
+            symbol=symbol,
+            period=period,
+            status=status,  # type: ignore[arg-type]
+            row_count=5 if status == "ok" else 0,
+            fetched_at=T0 + timedelta(minutes=minute),
+        )
+        for dataset, symbol, period, status, minute in [
+            ("feed_a", "*", "2031-03-03", "ok", 1),
+            ("feed_a", "*", "2031-03-04", "ok", 2),
+            ("feed_a", "*", "2031-03-05", "empty", 9),
+            ("feed_a", "2330.TW", "2031-03", "ok", 30),  # a per-symbol record is not a day
+            ("feed_b", "*", "bf:2031-03-03", "empty", 4),
+        ]
+    ]
+    feeds = [(source, "feed_a"), (source, "feed_b"), (source, "feed_none")]
+    try:
+        async with sessions() as session:
+            pg = PostgresQuantRepository(session)
+            await pg.record_fetch_coverage(entries)
+            stored = await pg.fetch_coverage_totals(feeds)
+        memory = MemoryQuantRepository()
+        await memory.record_fetch_coverage(entries)
+        expected = {
+            "feed_a": (2, T0 + timedelta(minutes=9)),
+            "feed_b": (0, T0 + timedelta(minutes=4)),
+            "feed_none": (0, None),
+        }
+        assert stored == expected
+        assert await memory.fetch_coverage_totals(feeds) == expected
+    finally:
+        async with sessions() as session:
+            await session.execute(
+                text("DELETE FROM fetch_coverage WHERE source = :s"), {"s": source}
+            )
+            await session.commit()
