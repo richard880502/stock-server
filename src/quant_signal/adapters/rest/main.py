@@ -38,6 +38,7 @@ from quant_signal.adapters.rest.security import (
 )
 from quant_signal.adapters.rest.short_data import install_short_data
 from quant_signal.adapters.rest.social import install_social
+from quant_signal.adapters.rest.strategy_lab import install_strategy_lab
 from quant_signal.adapters.rest.timeline import install_timeline
 from quant_signal.application.advice_recorder import AdviceRecorder
 from quant_signal.application.data_sync import (
@@ -264,6 +265,7 @@ def create_app() -> FastAPI:
     install_paper_proposals(application, settings, get_repository)
     install_advice_review(application, get_repository)
     install_regulator(application, get_repository)
+    install_strategy_lab(application, get_repository)
     install_data_health(application, get_repository)
     install_sector_flow(application, get_repository)
 

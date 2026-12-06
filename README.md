@@ -33,6 +33,8 @@ point-in-time filtering, execution timing, or performance calculations.
 - Point-in-time revision filtering using `available_at`
 - Next-open, long/cash backtest with fees and slippage
 - Durable PostgreSQL backtest queue
+- Strategy lab: an AI writes screening rules, a fixed program backtests them on stored
+  point-in-time history and fixed rules write the verdict
 - Independent worker process
 - FastAPI endpoints
 - MCP tools over stdio or Streamable HTTP
@@ -1200,6 +1202,81 @@ stops and starts again later, it gives up after 3 hours, and it ends its databas
 transaction between sample dates so it never holds table locks for the whole run. A run takes
 several minutes. It is a record of the past, not a forecast, and the sample is short; the
 `notes` say so and the page shows them.
+
+## Strategy lab (策略實驗室): AI-proposed rules, deterministic backtest
+
+On the backtest page (`/backtest?view=lab`) a signed-in user writes in plain language what kind of
+stocks they want. A language model turns that into screening RULES only: filters, a ranking key, a
+list size and a holding period. A validator checks the rules, and a fixed program backtests them on
+stored history. Fixed rules write the verdict. The model never produces a number or a verdict, a
+backtest result is never fed back to the model, and nothing places an order.
+
+### How a run goes
+
+1. `POST /api/v1/strategy-lab/proposals` with `{"goal": "..."}` (at most 300 characters). The model
+   is given the list of screener metrics it may use; the goal is passed as data, not as
+   instructions.
+2. `quant/strategy_spec.parse_strategy` validates the proposal: only known metric keys, at most 8
+   filters, list size 5 to 50, holding period 5, 20 or 60 sessions. When it fails, the error
+   messages are sent back to the model once; a second failure stores the run as `rejected` with the
+   reasons.
+3. An accepted strategy is stored as a run with status `queued`.
+4. The backtest worker (`quant-signal-worker`) picks it up, runs the backtest, and stores the
+   result and the verdict (`done`), or the reason it could not run (`failed`).
+5. The page polls `GET /api/v1/strategy-lab/runs/{id}` and shows the rules, the verdict with every
+   check, the numbers, the equity curve and the list on the newest sample date.
+
+### Where the history comes from
+
+Rebuilding a whole-market snapshot for every sample date takes minutes, so the factor study (see
+the previous section) now stores each sample date's snapshot in the table `screener_panel_days`
+(zlib-compressed JSON, about 0.5 MB per date, 67 dates at the time of writing). A strategy backtest
+only reads these; one run takes about 13 seconds on the developer machine.
+
+The stored history belongs to one factor study report: when the study reruns, the old dates are
+removed, and the lab reports "not ready" (`409`) until a complete set exists. After a new
+deployment the lab is therefore unavailable until the study has run once (it runs outside
+08:00-15:00 Taipei time on weekdays).
+
+### What is measured
+
+The same method as the screener's track record: the list is formed on each sample date from data
+known that day, bought at the next session's close, and measured against the liquid universe (20-day
+average turnover of at least NT$20 million) of the same date over 5, 20 and 60 sessions. On top of
+that, an equity curve that really holds the list at equal weight, rebalances every holding period
+and pays fees and transaction tax. Stocks under disposition (處置股) are always left out.
+
+A built-in preset run through the lab reproduces the factor study's own numbers exactly (checked for
+all 13 presets on real data).
+
+### The verdict
+
+`quant/strategy_verdict.py` writes one of four levels:
+
+- `insufficient` (樣本不足): fewer than 5 stocks on average, fewer than 80% of the sample dates with
+  at least 5 stocks, or fewer than 6 holding periods.
+- `fail`: did not beat the universe after costs.
+- `weak`: beat it, but failed at least one stability check.
+- `pass`: beat it and passed every check.
+
+The stability checks: beat the universe in at least half of the holding periods; positive excess in
+both the earlier and the later part of the sample; still ahead when the start is shifted by one to
+three weeks; maximum drawdown no more than 10 percentage points deeper than the universe's.
+
+### Limits
+
+- The history is about a year and a half and mostly a rising market. A `pass` describes that period
+  only.
+- Every strategy a user tests is tried on the same history; the more are tried, the more likely one
+  looks good by chance. Each result states how many different strategies the user had already
+  tested.
+- Costs are fees and transaction tax only; no slippage, no market impact.
+- Signed-in users only; an API key or an anonymous caller is refused. Each user may have 3 runs
+  waiting at a time and 60 new runs per Taipei day; a proposal also counts against the daily
+  language-model quota.
+- The model can only use metrics the screener already has; it cannot define new ones.
+
+Request and response shapes are documented in `docs/API.md` ("Strategy lab").
 
 ## All listed stocks, quick view and watchlist
 

@@ -1,0 +1,119 @@
+// Pure decisions for the strategy lab section: what to show, when to poll, which message to use.
+// No React, no DOM, no fetching, so each rule can be tested on its own.
+import { ApiError } from "@/lib/api/errors";
+import type { LabMeta, StrategyStatus } from "@/lib/api/strategy-lab-types";
+import { isPending } from "./describe";
+
+export const POLL_INTERVAL_MS = 3000;
+/** A run still queued or running after this long is left alone; it can be reopened from the history. */
+export const POLL_LIMIT_MS = 5 * 60 * 1000;
+export const HISTORY_PAGE = 20;
+
+export const EXAMPLE_GOALS: readonly string[] = [
+  "法人連續買超、營收持續成長的中小型股",
+  "低本益比、高殖利率、波動小的股票",
+  "近期股價轉強、成交量放大的股票",
+];
+
+// ---- View switch (?view=lab) ----------------------------------------------------------------
+
+export type BacktestViewKind = "single" | "lab";
+
+export const VIEW_LABEL: Record<BacktestViewKind, string> = {
+  single: "單一個股回測",
+  lab: "選股策略實驗室",
+};
+
+/** `?view=lab` opens the lab; anything else (absent, unknown) is the single-stock page. */
+export function parseView(value: string | null | undefined): BacktestViewKind {
+  return value === "lab" ? "lab" : "single";
+}
+
+/** Link target for a view; other query parameters (e.g. `symbol`) are kept, `view` is set or dropped. */
+export function viewHref(view: BacktestViewKind, current: URLSearchParams | null): string {
+  const params = new URLSearchParams(current ?? undefined);
+  if (view === "lab") params.set("view", "lab");
+  else params.delete("view");
+  const query = params.toString();
+  return query ? `/backtest?${query}` : "/backtest";
+}
+
+// ---- What the form may do ---------------------------------------------------------------------
+
+/**
+ * `guest`: an API-key or password session (the lab is for signed-in users only).
+ * `loading`: meta not answered yet. `panel`: stored history not ready. `llm`: AI not configured.
+ */
+export type LabGate = "guest" | "loading" | "panel" | "llm" | "ready";
+
+export function labGate(signedIn: boolean | null, meta: LabMeta | null): LabGate {
+  if (signedIn === false) return "guest";
+  if (!meta) return "loading";
+  if (!meta.panel.available) return "panel";
+  if (!meta.llm_enabled) return "llm";
+  return "ready";
+}
+
+export function canSubmit(gate: LabGate, goal: string, maxGoal: number, submitting: boolean): boolean {
+  if (gate !== "ready" || submitting) return false;
+  const text = goal.trim();
+  return text.length > 0 && goal.length <= maxGoal;
+}
+
+/** "12/200" */
+export function goalCounter(goal: string, maxGoal: number): string {
+  return `${goal.length}/${maxGoal}`;
+}
+
+/** Stored-history line from meta. */
+export function historyLine(meta: LabMeta): string | null {
+  if (!meta.panel.available || !meta.panel.as_of) return null;
+  return `歷史到 ${meta.panel.as_of}，共 ${meta.panel.sample_dates} 個取樣日`;
+}
+
+// ---- Polling ------------------------------------------------------------------------------------
+
+export type PollDecision = "poll" | "timeout" | "stop";
+
+/** Keep polling a queued/running run until it ends; give up after POLL_LIMIT_MS of waiting. */
+export function pollDecision(status: StrategyStatus, elapsedMs: number): PollDecision {
+  if (!isPending(status)) return "stop";
+  return elapsedMs >= POLL_LIMIT_MS ? "timeout" : "poll";
+}
+
+/** A failed poll is retried unless the server answered with a 4xx (gone, not allowed, ...). */
+export function shouldRetryPoll(error: unknown): boolean {
+  return !(error instanceof ApiError && error.status >= 400 && error.status < 500);
+}
+
+/** The history list is reloaded when a run that was pending has ended. */
+export function finishedWhilePolling(before: StrategyStatus, after: StrategyStatus): boolean {
+  return isPending(before) && !isPending(after);
+}
+
+// ---- Error messages ---------------------------------------------------------------------------
+
+const STATUS_FALLBACK: Record<number, string> = {
+  403: "策略實驗室需要以 Google 帳戶登入；使用 API 金鑰或密碼登入時無法使用。",
+  409: "歷史資料還在準備中，暫時無法測試，請稍後再試。",
+  422: "需求內容無法處理，請換個說法再試一次。",
+  429: "今日的 AI 使用次數或測試次數已達上限，請稍後再試。",
+  503: "AI 模型目前無法使用，請稍後再試。",
+};
+
+/**
+ * The text of the red alert line. The server's own `detail` is shown as it is; when the API
+ * client had to make up its generic "服務回應異常" text, a plain per-status message is used instead.
+ */
+export function labErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    const generic = /^服務回應異常/.test(error.message);
+    if (error.message && !generic) return error.message;
+    return STATUS_FALLBACK[error.status] ?? "策略實驗室暫時無法使用，請稍後再試。";
+  }
+  const message = error instanceof Error ? error.message : "";
+  if (/failed to fetch|load failed|networkerror|network request failed/i.test(message)) {
+    return "無法連線到量化服務，請確認網路正常後再試一次。";
+  }
+  return "發生未預期的錯誤，請稍後再試。";
+}

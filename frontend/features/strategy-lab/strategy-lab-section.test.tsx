@@ -1,0 +1,207 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import { BacktestViewSwitch } from "@/features/backtest/backtest-switch";
+import type { LabMeta, StrategyRun } from "@/lib/api/strategy-lab-types";
+import { labGate, parseView } from "./lab-logic";
+import { StrategyLabView, type StrategyLabViewProps } from "./strategy-lab-section";
+
+const META: LabMeta = {
+  llm_enabled: true,
+  panel: { available: true, version: "v1", as_of: "2026-12-04", first_day: "2020-01-02", sample_dates: 312 },
+  metrics: [],
+  hold_choices: [20],
+  top_min: 5,
+  top_max: 50,
+  max_filters: 8,
+  max_goal: 200,
+  notes: [],
+};
+
+const RUN: StrategyRun = {
+  id: "run-1",
+  user_id: "u1",
+  created_at: "2026-12-06T09:05:00Z",
+  status: "rejected",
+  source: "ai",
+  goal: "找一定會漲的股票",
+  model: "m",
+  attempts: 1,
+  proposal: null,
+  errors: ["條件無法驗證"],
+  spec: null,
+  result: null,
+  verdict: null,
+  error: null,
+  started_at: null,
+  finished_at: null,
+  tried_before: 0,
+};
+
+const DONE: StrategyRun = {
+  ...RUN,
+  id: "run-2",
+  status: "done",
+  goal: "低本益比的股票",
+  errors: [],
+  spec: {
+    name: "低本益比價值",
+    filters: [{ key: "pe", label: "本益比", unit: "", min: null, max: 12, equals: null }],
+    sort: "yield",
+    sort_label: "殖利率",
+    order: "desc",
+    top_n: 20,
+    hold_sessions: 20,
+    rationale: "便宜且配息",
+    fingerprint: "abc",
+  },
+  result: {
+    panel_version: "v1",
+    as_of: "2026-12-04",
+    first_day: "2020-01-02",
+    last_day: "2026-12-04",
+    sample_dates: 312,
+    dates_with_picks: 300,
+    avg_picks: 18,
+    horizons: [],
+    curve: null,
+    latest_picks: [{ symbol: "2330.TW", name: "台積電" }],
+    notes: [],
+  },
+  verdict: { level: "pass", headline: "通過全部檢查", checks: [], caveats: [] },
+};
+
+function render(over: Partial<StrategyLabViewProps> = {}): string {
+  const props: StrategyLabViewProps = {
+    gate: "ready",
+    meta: META,
+    goal: "",
+    submitting: false,
+    error: null,
+    run: null,
+    timedOut: false,
+    history: { items: [], total: 0 },
+    selectedId: null,
+    onGoalChange: () => {},
+    onSubmit: () => {},
+    onSelect: () => {},
+    ...over,
+  };
+  return renderToStaticMarkup(createElement(StrategyLabView, props));
+}
+
+describe("StrategyLabView", () => {
+  it("idle: intro, stored-history line, examples, enabled-looking form, closing note", () => {
+    const html = render({ goal: "低本益比" });
+    expect(html).toContain("AI 只負責把你的需求寫成篩選條件");
+    expect(html).toContain("歷史到 2026-12-04，共 312 個取樣日");
+    expect(html).toContain("法人連續買超、營收持續成長的中小型股");
+    expect(html).toContain("低本益比、高殖利率、波動小的股票");
+    expect(html).toContain("近期股價轉強、成交量放大的股票");
+    expect(html).toContain("4/200");
+    expect(html).toContain('maxLength="200"');
+    expect(html).toContain("請 AI 寫成條件並回測");
+    expect(html).not.toContain("role=\"alert\"");
+    expect(html).not.toContain("大約需要一分鐘");
+    expect(html).toContain("研究工具，不構成投資建議。通過檢查只代表過去這段期間的表現，不代表未來。");
+    // the submit button is enabled when there is text
+    expect(html).toMatch(/<button type="submit" class="button primary">/);
+  });
+
+  it("empty goal keeps the submit button disabled", () => {
+    expect(render({ goal: "  " })).toMatch(/<button type="submit" class="button primary" disabled="">/);
+  });
+
+  it("history not ready: notice and the form is disabled", () => {
+    const meta = { ...META, panel: { ...META.panel, available: false, as_of: null } };
+    const html = render({ gate: labGate(true, meta), meta, goal: "x" });
+    expect(html).toContain("歷史資料還在準備中");
+    expect(html).not.toContain("歷史到");
+    expect(html).toContain("<textarea");
+    expect(html).toMatch(/<textarea[^>]*disabled=""/);
+    expect(html).toMatch(/<button type="submit" class="button primary" disabled="">/);
+  });
+
+  it("AI off: notice and the form is disabled", () => {
+    const meta = { ...META, llm_enabled: false };
+    const html = render({ gate: labGate(true, meta), meta, goal: "x" });
+    expect(html).toContain("尚未設定 AI 模型");
+    expect(html).toMatch(/<textarea[^>]*disabled=""/);
+  });
+
+  it("API-key session: sign-in note", () => {
+    const html = render({ gate: labGate(false, null), meta: null });
+    expect(html).toContain("需要以 Google 帳戶登入");
+  });
+
+  it("submitting: status line, disabled button and example buttons", () => {
+    const html = render({ goal: "低本益比", submitting: true });
+    expect(html).toContain("AI 正在把你的需求寫成條件，大約需要一分鐘…");
+    expect(html).toMatch(/<button type="submit" class="button primary" disabled="">/);
+    expect(html).toMatch(/<button type="button" class="lab-example" disabled="">/);
+  });
+
+  it("error: role=alert with the message, the typed goal stays", () => {
+    const html = render({ goal: "我打的字", error: "今日 AI 次數已用完" });
+    expect(html).toMatch(/<p class="lab-error" role="alert">今日 AI 次數已用完<\/p>/);
+    expect(html).toContain("我打的字");
+  });
+
+  it("a rejected run shows the rejection and no result", () => {
+    const html = render({ run: RUN, selectedId: "run-1" });
+    expect(html).toContain("AI 的提案不合規定，沒有執行回測");
+    expect(html).toContain("條件無法驗證");
+  });
+
+  it("a done run shows the verdict and the history beside it", () => {
+    const html = render({
+      run: DONE,
+      selectedId: "run-2",
+      history: {
+        total: 1,
+        items: [
+          {
+            id: "run-2",
+            created_at: "2026-12-06T09:05:00Z",
+            status: "done",
+            source: "ai",
+            goal: "低本益比的股票",
+            name: "低本益比價值",
+            level: "pass",
+            headline: "通過全部檢查",
+            excess_return_pct: 3.2,
+            total_return_pct: 10,
+          },
+        ],
+      },
+    });
+    expect(html).toContain("通過全部檢查");
+    expect(html).toContain("低本益比價值");
+    expect(html).toContain('aria-current="true"');
+    expect(html).toContain("共 1 筆");
+  });
+
+  it("a timed-out pending run says it can be reopened from the history", () => {
+    const html = render({ run: { ...DONE, status: "running", result: null, verdict: null }, timedOut: true });
+    expect(html).toContain("可以先離開");
+    expect(html).toContain("歷史紀錄");
+  });
+});
+
+describe("BacktestViewSwitch", () => {
+  const render2 = (view: "single" | "lab") =>
+    renderToStaticMarkup(createElement(BacktestViewSwitch, { view, params: null }));
+
+  it("marks the lab as current for ?view=lab", () => {
+    const html = render2(parseView("lab"));
+    expect(html).toMatch(/href="\/backtest\?view=lab"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/backtest\?view=lab"/);
+    expect(html).toContain("單一個股回測");
+    expect(html).toContain("選股策略實驗室");
+  });
+
+  it("marks the single-stock page as current by default", () => {
+    const html = render2(parseView(null));
+    expect(html).toMatch(/href="\/backtest"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/backtest"/);
+  });
+});

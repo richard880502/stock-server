@@ -1,0 +1,183 @@
+"""The strategy lab (策略實驗室): an AI-proposed screening strategy and its deterministic backtest.
+
+A run is one attempt: what the user asked for, what the model proposed, whether the proposal
+passed the validator (``quant/strategy_spec``), and, when it did, what the fixed backtest
+measured and the fixed-rule verdict on it. The model only ever writes the rules; every number
+and every verdict line comes from deterministic code.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+from quant_signal.domain.factor_study import StudyCurve
+
+# rejected: the proposal failed validation (``errors`` says why); nothing was run.
+# queued / running: accepted, waiting for or inside the backtest worker.
+# done: ``result`` and ``verdict`` are set.  failed: the backtest could not run (``error``).
+StrategyStatus = Literal["rejected", "queued", "running", "done", "failed"]
+StrategySource = Literal["ai", "manual"]
+VerdictLevel = Literal["pass", "weak", "fail", "insufficient"]
+
+
+class StrategyFilterOut(BaseModel):
+    key: str
+    label: str  # the metric's display name
+    unit: str = ""
+    min: float | None = None
+    max: float | None = None
+    equals: bool | None = None
+
+
+class StrategySpecOut(BaseModel):
+    """A validated strategy in display form (labels resolved)."""
+
+    name: str
+    filters: list[StrategyFilterOut]
+    sort: str
+    sort_label: str
+    order: Literal["desc", "asc"]
+    top_n: int
+    hold_sessions: int
+    rationale: str
+    fingerprint: str  # sha256 of the rules only
+
+
+class StrategyHorizon(BaseModel):
+    """The list measured over every sample date, for one forward horizon (sessions)."""
+
+    horizon: int
+    dates: int
+    avg_count: float
+    raw_return_pct: float  # the list's own mean forward return
+    excess_pct: float  # mean excess over the liquid universe of the same date
+    median_excess_pct: float
+    win_share: float  # share of dates the list beat the universe
+    excess_early_pct: float | None  # the earlier part of the sample
+    excess_late_pct: float | None  # the later part
+    worst_excess_pct: float
+    down_market_dates: int = 0
+    excess_down_market_pct: float | None = None
+    raw_down_market_pct: float | None = None
+
+
+class StrategyPick(BaseModel):
+    symbol: str
+    name: str
+
+
+class StrategyResult(BaseModel):
+    """What the deterministic backtest measured. Percent values are percent, not fractions."""
+
+    panel_version: str  # the screener snapshot version the stored history was built with
+    as_of: date  # the newest sample date
+    first_day: date
+    last_day: date
+    sample_dates: int  # sample dates in the stored history
+    dates_with_picks: int  # of those, dates on which the rules listed at least MIN_PICKS stocks
+    avg_picks: float  # mean list size over all sample dates (0 counts)
+    horizons: list[StrategyHorizon]
+    # The list really held (equal weight, rebalanced every ``hold_sessions``, costs paid) against
+    # the liquid universe held the same way. None when too few holding periods exist.
+    curve: StudyCurve | None
+    latest_picks: list[StrategyPick]  # the list on the newest sample date
+    notes: list[str] = Field(default_factory=list)
+
+
+class VerdictCheck(BaseModel):
+    code: str
+    ok: bool
+    text: str  # one plain sentence stating the number and what it means
+
+
+class StrategyVerdict(BaseModel):
+    level: VerdictLevel
+    headline: str
+    checks: list[VerdictCheck]
+    caveats: list[str]
+
+
+class StrategyRun(BaseModel):
+    id: UUID
+    user_id: UUID
+    created_at: datetime
+    status: StrategyStatus
+    source: StrategySource
+    goal: str  # what the user typed ("" for a manual spec)
+    model: str | None = None  # the model that wrote the proposal
+    attempts: int = 0  # model calls made (a failed validation is fed back once)
+    proposal: dict[str, Any] | None = None  # the model's last raw proposal, as received
+    errors: list[str] = Field(default_factory=list)  # validation problems, when rejected
+    spec: StrategySpecOut | None = None
+    result: StrategyResult | None = None
+    verdict: StrategyVerdict | None = None
+    error: str | None = None  # why the backtest could not run, when failed
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    # Distinct strategies this user had already tested when this one was created. The more
+    # strategies are tried on the same history, the likelier one looks good by chance.
+    tried_before: int = 0
+
+
+class StrategyRunSummary(BaseModel):
+    """One row of the history list (no curve, no raw proposal)."""
+
+    id: UUID
+    created_at: datetime
+    status: StrategyStatus
+    source: StrategySource
+    goal: str
+    name: str | None = None
+    level: VerdictLevel | None = None
+    headline: str | None = None
+    excess_return_pct: float | None = None
+    total_return_pct: float | None = None
+
+
+class StrategyRunList(BaseModel):
+    items: list[StrategyRunSummary]
+    total: int
+
+
+class LabMetric(BaseModel):
+    key: str
+    label: str
+    group: str
+    unit: str
+    kind: Literal["number", "bool", "score"]
+    description: str
+
+
+class LabPanel(BaseModel):
+    """The stored history a backtest reads. ``available`` is False until the factor study has
+    stored its sample dates for the current screener version; nothing can be tested before."""
+
+    available: bool
+    version: str
+    as_of: date | None = None
+    first_day: date | None = None
+    sample_dates: int = 0
+
+
+class LabMeta(BaseModel):
+    llm_enabled: bool
+    panel: LabPanel
+    metrics: list[LabMetric]
+    hold_choices: list[int]
+    top_min: int
+    top_max: int
+    max_filters: int
+    max_goal: int
+    notes: list[str]
+
+
+class ProposalRequest(BaseModel):
+    goal: str = Field(min_length=1, max_length=300)
+
+
+class ManualRunRequest(BaseModel):
+    spec: dict[str, Any]

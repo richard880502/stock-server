@@ -313,7 +313,11 @@ def _number(value: object, label: str, errors: list[str]) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         errors.append(f"{label} 必須是數字")
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # an integer too large for a float
+        errors.append(f"{label} 必須是有限數字")
+        return None
     if not math.isfinite(number):
         errors.append(f"{label} 必須是有限數字")
         return None
