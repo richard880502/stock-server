@@ -44,6 +44,7 @@ from quant_signal.domain.factor_study import (
 from quant_signal.quant import factor_study as maths
 from quant_signal.quant.portfolio_backtest import Rebalance, simulate
 from quant_signal.quant.screener import METRICS, SCORE_KEYS, VERSION, daily_returns
+from quant_signal.quant.strategy_panel import encode_day
 
 logger = logging.getLogger(__name__)
 
@@ -85,11 +86,13 @@ def _finite_number(value: object) -> float | None:
 
 
 async def study_due(repository: StudyRepository) -> bool:
-    """No report for the current screener version yet, or at least ``STEP`` complete sessions
-    have passed since the newest report's ``as_of``."""
+    """No report for the current screener version yet, the newest one has no stored panel days,
+    or at least ``STEP`` complete sessions have passed since the newest report's ``as_of``."""
     latest = await repository.latest_factor_study(VERSION)
     if latest is None:
         return True
+    if await repository.panel_day_count(latest.id) == 0:
+        return True  # the first run after the strategy lab was added stores the panel
     calendar = await repository.market_session_calendar(date.max, maths.STEP * 4)
     newer = {
         item.trading_date
@@ -110,6 +113,59 @@ async def latest_study(repository: FactorStudyRepository) -> ScreenerStudyRespon
     return ScreenerStudyResponse(
         report=await repository.latest_factor_study(VERSION), notes=STUDY_NOTES
     )
+
+
+async def complete_sessions(repository: QuantRepository) -> list[date]:
+    """Every stored session both markets published completely, oldest first.
+
+    TW and TWO each report their own rows; ``market_day_complete`` needs both, so a
+    session in this list exists for every stock whatever its market.
+    """
+    calendar = await repository.market_session_calendar(date.max, ALL_SESSIONS)
+    days = sorted({item.trading_date for items in calendar.values() for item in items})
+    return [day for day in days if market_day_complete(calendar, day)]
+
+
+async def forward_returns(
+    repository: QuantRepository, sessions: list[date], entries: list[int]
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Per symbol an array ``[sample date, horizon]`` of forward returns (nan = unknown),
+    and per symbol its daily returns aligned to ``sessions`` (nan where it has no row).
+
+    One streaming pass over the history; only the finished arrays are kept. A holding of
+    sample date *d* starts at the close of ``d + LAG`` and earns the returns of the
+    sessions after it, never the entry session's own or the snapshot day's.
+    """
+    position = {day: index for index, day in enumerate(sessions)}
+    result: dict[str, np.ndarray] = {}
+    daily_by_symbol: dict[str, np.ndarray] = {}
+    async for symbol, _name, _market, rows in repository.iter_market_histories(
+        sessions[-1], ALL_SESSIONS
+    ):
+        close = np.array([np.nan if row[1] is None else row[1] for row in rows], dtype=float)
+        change = np.array([np.nan if row[2] is None else row[2] for row in rows], dtype=float)
+        daily = daily_returns(close, change)
+        aligned = np.full(len(sessions), np.nan)
+        carried = 1.0  # the moves on stored days that are not complete sessions
+        for row, value in zip(rows, daily, strict=True):
+            index = position.get(row[0])
+            if index is None:
+                # A day only one market published is not in ``sessions``, but the stock
+                # still moved: carry the move into its next session, or it is lost.
+                if row[0] > sessions[0] and math.isfinite(value):
+                    carried *= 1.0 + value
+                continue
+            aligned[index] = (1.0 + value) * carried - 1.0 if math.isfinite(value) else value
+            carried = 1.0
+        table = np.full((len(entries), len(maths.HORIZONS)), np.nan)
+        for s, entry in enumerate(entries):
+            for h, horizon in enumerate(maths.HORIZONS):
+                value = maths.forward_return(aligned, entry, horizon)
+                if value is not None:
+                    table[s, h] = value
+        result[symbol] = table
+        daily_by_symbol[symbol] = aligned
+    return result, daily_by_symbol
 
 
 class FactorStudyService:
@@ -140,58 +196,18 @@ class FactorStudyService:
         return self._should_stop()
 
     async def complete_sessions(self) -> list[date]:
-        """Every stored session both markets published completely, oldest first.
-
-        TW and TWO each report their own rows; ``market_day_complete`` needs both, so a
-        session in this list exists for every stock whatever its market.
-        """
-        calendar = await self.repository.market_session_calendar(date.max, ALL_SESSIONS)
-        days = sorted({item.trading_date for items in calendar.values() for item in items})
-        return [day for day in days if market_day_complete(calendar, day)]
+        """Every stored session both markets published completely, oldest first."""
+        return await complete_sessions(self.repository)
 
     async def forward_returns(
         self, sessions: list[date], entries: list[int]
     ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-        """Per symbol an array ``[sample date, horizon]`` of forward returns (nan = unknown),
-        and per symbol its daily returns aligned to ``sessions`` (nan where it has no row).
-
-        One streaming pass over the history; only the finished arrays are kept. A holding of
-        sample date *d* starts at the close of ``d + LAG`` and earns the returns of the
-        sessions after it, never the entry session's own or the snapshot day's.
-        """
-        position = {day: index for index, day in enumerate(sessions)}
-        result: dict[str, np.ndarray] = {}
-        daily_by_symbol: dict[str, np.ndarray] = {}
-        async for symbol, _name, _market, rows in self.repository.iter_market_histories(
-            sessions[-1], ALL_SESSIONS
-        ):
-            close = np.array([np.nan if row[1] is None else row[1] for row in rows], dtype=float)
-            change = np.array([np.nan if row[2] is None else row[2] for row in rows], dtype=float)
-            daily = daily_returns(close, change)
-            aligned = np.full(len(sessions), np.nan)
-            carried = 1.0  # the moves on stored days that are not complete sessions
-            for row, value in zip(rows, daily, strict=True):
-                index = position.get(row[0])
-                if index is None:
-                    # A day only one market published is not in ``sessions``, but the stock
-                    # still moved: carry the move into its next session, or it is lost.
-                    if row[0] > sessions[0] and math.isfinite(value):
-                        carried *= 1.0 + value
-                    continue
-                aligned[index] = (1.0 + value) * carried - 1.0 if math.isfinite(value) else value
-                carried = 1.0
-            table = np.full((len(entries), len(maths.HORIZONS)), np.nan)
-            for s, entry in enumerate(entries):
-                for h, horizon in enumerate(maths.HORIZONS):
-                    value = maths.forward_return(aligned, entry, horizon)
-                    if value is not None:
-                        table[s, h] = value
-            result[symbol] = table
-            daily_by_symbol[symbol] = aligned
-        return result, daily_by_symbol
+        """See the module-level ``forward_returns``."""
+        return await forward_returns(self.repository, sessions, entries)
 
     async def run(self) -> FactorStudyReport | None:
         started = time.monotonic()
+        report_id = uuid.uuid4()  # also the batch the stored snapshots of this run belong to
         sessions = await self.complete_sessions()
         indexes = maths.sample_indexes(len(sessions))
         if len(indexes) < maths.MIN_DATES:
@@ -219,7 +235,11 @@ class FactorStudyService:
                 continue
             used.append(day)
             await asyncio.to_thread(acc.add_day, day, rows, sample, forwards)
-            del rows
+            payload = await asyncio.to_thread(encode_day, rows)
+            await self.repository.save_panel_day(
+                report_id, VERSION, day, payload, len(rows), self._clock()
+            )
+            del rows, payload
             if await self._pause():
                 logger.info("factor study: stopped after %d sample dates", len(used))
                 return None
@@ -270,7 +290,7 @@ class FactorStudyService:
         )
 
         report = FactorStudyReport(
-            id=uuid.uuid4(),
+            id=report_id,
             version=VERSION,
             as_of=used[-1],
             computed_at=self._clock(),
@@ -300,6 +320,9 @@ class FactorStudyService:
         )
         await self.repository.save_factor_study(report)
         await self.repository.prune_factor_studies(VERSION, KEEP_REPORTS)
+        # Only the published batch is kept: an earlier run's days and the days of a run that
+        # stopped midway are not readable any more.
+        await self.repository.prune_panel(report.id)
         logger.info(
             "factor study: %d sample dates, %d metric records, %d preset records, "
             "%d curves in %.1fs",
@@ -409,7 +432,30 @@ def build_curves(
     *,
     min_periods: int = MIN_CURVE_PERIODS,
 ) -> list[StudyCurve]:
-    """Each preset's list really held: equal weights, a new list every ``HOLD_SESSIONS``.
+    """The study's curves: every preset's list held for ``HOLD_SESSIONS`` (see
+    ``build_hold_curves``)."""
+    return build_hold_curves(
+        sessions,
+        daily,
+        universe_days,
+        list_days,
+        hold_sessions=HOLD_SESSIONS,
+        top_n=TOP_N,
+        min_periods=min_periods,
+    )
+
+
+def build_hold_curves(
+    sessions: list[date],
+    daily: dict[str, np.ndarray],
+    universe_days: list[tuple[date, tuple[str, ...]]],
+    list_days: dict[str, list[tuple[date, tuple[str, ...]]]],
+    *,
+    hold_sessions: int,
+    top_n: int,
+    min_periods: int = MIN_CURVE_PERIODS,
+) -> list[StudyCurve]:
+    """Each list really held: equal weights, a new list every ``hold_sessions``.
 
     The list decided after the close of a sample date is bought at the close of the session
     ``LAG`` later and pays the fee and the tax on every purchase and sale. The benchmark is
@@ -421,7 +467,7 @@ def build_curves(
     started one, two, ... sample dates later give ``start_excess_pct``: how much of the
     result is the luck of the starting week.
     """
-    every = max(HOLD_SESSIONS // maths.STEP, 1)  # sample dates between two rebalances
+    every = max(hold_sessions // maths.STEP, 1)  # sample dates between two rebalances
     position = {day: index for index, day in enumerate(sessions)}
     benchmarks: dict[int, np.ndarray] = {}
     for phase in range(every):
@@ -471,8 +517,8 @@ def build_curves(
         curves.append(
             StudyCurve(
                 key=key,
-                hold_sessions=HOLD_SESSIONS,
-                top_n=TOP_N,
+                hold_sessions=hold_sessions,
+                top_n=top_n,
                 rebalances=main.rebalances,
                 points=[
                     CurvePoint(day=point.day, equity=point.equity, benchmark=point.benchmark)

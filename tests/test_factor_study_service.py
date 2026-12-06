@@ -419,10 +419,15 @@ async def test_study_is_due_without_a_report_and_after_five_new_sessions(ranked_
     )
     ranked_market.factor_studies.clear()
     await ranked_market.save_factor_study(old)
+    # a report without stored panel days is due whatever its age (the first run after the
+    # strategy lab was added stores them); the stand-in reports below get one stored day
+    assert await study_due(ranked_market) is True
+    await ranked_market.save_panel_day(old.id, VERSION, DAYS[-5], b"x", 1, old.computed_at)
     assert await study_due(ranked_market) is False  # four sessions after it
     older = old.model_copy(update={"id": uuid4(), "as_of": DAYS[-6]})
     ranked_market.factor_studies.clear()
     await ranked_market.save_factor_study(older)
+    await ranked_market.save_panel_day(older.id, VERSION, DAYS[-6], b"x", 1, old.computed_at)
     assert await study_due(ranked_market) is True  # five sessions after it
 
 

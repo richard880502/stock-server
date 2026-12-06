@@ -5,6 +5,7 @@ import asyncio
 import logging
 from datetime import datetime, time
 
+from quant_signal.application.strategy_lab import run_next_strategy
 from quant_signal.backtest import BacktestEngine
 from quant_signal.domain.models import Bar
 from quant_signal.infrastructure.db import PostgresQuantRepository, session_factory
@@ -124,10 +125,25 @@ async def process_once() -> bool:
         return True
 
 
+async def process_strategy_once() -> bool:
+    """Put stuck strategy-lab runs back, then run the oldest queued one (see
+    ``application/strategy_lab``); True when a run was processed."""
+    async with session_factory() as session:
+        repository = PostgresQuantRepository(session)
+        return await run_next_strategy(repository, release=session.rollback)
+
+
+async def process_all_once() -> bool:
+    """One pass over both queues: a single-symbol backtest and a strategy-lab run."""
+    single = await process_once()
+    strategy = await process_strategy_once()
+    return single or strategy
+
+
 async def run_backtests_forever() -> None:
     settings = get_settings()
     while True:
-        processed = await process_once()
+        processed = await process_all_once()
         if not processed:
             await asyncio.sleep(settings.backtest_poll_seconds)
 
@@ -142,7 +158,7 @@ def main() -> None:
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=get_settings().log_level)
-    asyncio.run(process_once() if args.once else run_forever())
+    asyncio.run(process_all_once() if args.once else run_forever())
 
 
 if __name__ == "__main__":

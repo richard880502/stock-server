@@ -307,3 +307,73 @@ and `as_of` query. Returns `weeks`, `group` (the same object as in the overview)
 institutional value over the window (`symbol`, `name`, `market`, `close`, `net_value`,
 `net_share_of_turnover`, `window_return_pct`, `turnover_value`). An unknown code answers 404
 `找不到這個類股`.
+
+## Strategy lab (策略實驗室)
+
+An AI proposes the **rules** of a stock-screening strategy as JSON; a validator checks them; a
+fixed program backtests them on the screener history the factor study stored; fixed rules write
+the verdict. No model output ever becomes a number or a verdict, a backtest result is never fed
+back into a prompt, and nothing here places an order. Signed-in users only (a session cookie):
+an API key or an anonymous caller gets **403** on every route, and every run is private to its
+owner (someone else's or an unknown id is **404**).
+
+The backtest reads the snapshots stored by the factor study (`screener_panel_days`, one per
+sample date, keyed by the id of the study report they belong to). Until the newest report of the
+current screener version has all of its dates stored, `panel.available` is `false` and nothing
+can be tested.
+
+### `GET /api/v1/strategy-lab/meta`
+
+`LabMeta`: `llm_enabled`, `panel` (`available`, `version`, `as_of`, `first_day`, `sample_dates`),
+the `metrics` a strategy may use (`key`, `label`, `group`, `unit`, `kind` number / bool / score,
+`description`), the limits (`hold_choices` 5 / 20 / 60, `top_min` 5, `top_max` 50, `max_filters`
+8, `max_goal` 300) and fixed `notes`.
+
+### `POST /api/v1/strategy-lab/proposals`
+
+Body `{"goal": "..."}` (1-300 characters). The model is called with the goal and the metric
+catalogue; an invalid answer is fed back once with the reasons. Returns a `StrategyRun`:
+`queued` when a valid strategy was accepted, `rejected` (with `errors` and the raw `proposal`,
+`attempts` = 2) when it was still invalid. Counts against the per-user daily LLM quota (the same
+one as the other AI routes). Refusals happen before the model is called and use no quota.
+
+### `POST /api/v1/strategy-lab/runs`
+
+Body `{"spec": {...}}`: a strategy written by hand (`name`, `filters`, `sort`, `order`, `top_n`,
+`hold_sessions`, `rationale`). No model call. Returns a `queued` `StrategyRun` (`source` =
+`manual`).
+
+If the user already has a `done` run with the same rules (the fingerprint ignores name and
+rationale) computed on the current stored history, that run is returned instead of a new one.
+
+### `GET /api/v1/strategy-lab/runs?limit=&offset=`
+
+`StrategyRunList` (`items` newest first, `total`); `limit` 1-50, default 20. Each item has the
+status, goal, name, verdict level and headline and the curve's total / excess return.
+
+### `GET /api/v1/strategy-lab/runs/{id}`
+
+One `StrategyRun`: `spec` (labels resolved), `result` (horizons, equity curve, latest picks,
+notes), `verdict` (level, headline, checks, caveats), `tried_before` (distinct strategies the
+user had already tried: the more are tried on the same history, the likelier one looks good by
+chance), `error` when failed.
+
+### Statuses and error codes
+
+| status | meaning |
+| --- | --- |
+| `queued` | accepted, waiting for the backtest worker |
+| `running` | claimed by the worker (a run stuck for more than 15 minutes is put back once, then failed) |
+| `done` | `result` and `verdict` are set |
+| `failed` | the backtest could not run; `error` is a plain Chinese reason (history changed or gone, unexpected error) |
+| `rejected` | the proposal failed validation twice; `errors` says why, nothing was run |
+
+| code | when |
+| --- | --- |
+| 403 | API key or anonymous caller |
+| 404 | unknown run, or another user's run |
+| 409 | the stored history is not ready yet (the factor study has not finished a run for the current screener version) |
+| 422 | empty goal, or a manual strategy that fails validation (`detail` is the list of messages) |
+| 429 | the daily LLM quota is used up (proposals), more than 3 runs queued or running, or more than 60 new runs in the Taipei day |
+| 502 | the model call failed (nothing is stored) |
+| 503 | the model is not configured |
