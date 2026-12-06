@@ -105,99 +105,117 @@ export function StrategyNumbers({ result, name }: { result: StrategyResult; name
       {curve && (
         <>
           <dl className="lab-stat-grid">
-            <dt>期間報酬（已扣成本）</dt>
-            <dd>
-              <span className={`num ${toneOf(curve.total_return_pct)}`}>
-                {formatSignedPct(curve.total_return_pct)}
-              </span>
-            </dd>
-            <dt>同期全體流動股平均</dt>
-            <dd>
-              <span className={`num ${toneOf(curve.benchmark_return_pct)}`}>
-                {formatSignedPct(curve.benchmark_return_pct)}
-              </span>
-            </dd>
-            <dt>超額報酬</dt>
-            <dd>
-              <span className={`num ${toneOf(curve.excess_return_pct)}`}>
-                {formatSignedPct(curve.excess_return_pct)}
-              </span>
-            </dd>
-            <dt>最大回落</dt>
-            <dd>
-              <span className="num">{formatSignedPct(curve.max_drawdown_pct)}</span>
-            </dd>
-            <dt>全體平均的最大回落</dt>
-            <dd>
-              <span className="num">{formatSignedPct(curve.benchmark_max_drawdown_pct)}</span>
-            </dd>
-            <dt>贏過平均的期間比例</dt>
-            <dd>
-              <span className="num">
-                {formatShare(curve.period_win_share)}（共 {curve.periods} 期）
-              </span>
-            </dd>
-            <dt>每次換股比例</dt>
-            <dd>
-              <span className="num">{formatShare(curve.avg_turnover)}</span>
-            </dd>
-            <dt>累計交易成本</dt>
-            <dd>
-              <span className="num">{curve.cost_paid_pct.toFixed(2)}%</span>
-            </dd>
+            <div className="lab-stat">
+              <dt>期間報酬（已扣成本）</dt>
+              <dd>
+                <span className={`num ${toneOf(curve.total_return_pct)}`}>
+                  {formatSignedPct(curve.total_return_pct)}
+                </span>
+              </dd>
+            </div>
+            <div className="lab-stat">
+              <dt>同期全體流動股平均</dt>
+              <dd>
+                <span className={`num ${toneOf(curve.benchmark_return_pct)}`}>
+                  {formatSignedPct(curve.benchmark_return_pct)}
+                </span>
+              </dd>
+            </div>
+            <div className="lab-stat">
+              <dt>超額報酬</dt>
+              <dd>
+                <span className={`num ${toneOf(curve.excess_return_pct)}`}>
+                  {formatSignedPct(curve.excess_return_pct)}
+                </span>
+              </dd>
+            </div>
+            <div className="lab-stat">
+              <dt>最大回落</dt>
+              <dd>
+                <span className="num">{formatSignedPct(curve.max_drawdown_pct)}</span>
+              </dd>
+            </div>
+            <div className="lab-stat">
+              <dt>全體平均的最大回落</dt>
+              <dd>
+                <span className="num">{formatSignedPct(curve.benchmark_max_drawdown_pct)}</span>
+              </dd>
+            </div>
+            <div className="lab-stat">
+              <dt>贏過平均的期間比例</dt>
+              <dd>
+                <span className="num">
+                  {formatShare(curve.period_win_share)}（共 {curve.periods} 期）
+                </span>
+              </dd>
+            </div>
+            <div className="lab-stat">
+              <dt>每次換股比例</dt>
+              <dd>
+                <span className="num">{formatShare(curve.avg_turnover)}</span>
+              </dd>
+            </div>
+            <div className="lab-stat">
+              <dt>累計交易成本</dt>
+              <dd>
+                <span className="num">{curve.cost_paid_pct.toFixed(2)}%</span>
+              </dd>
+            </div>
           </dl>
           <PresetCurve curve={curve} label={name ?? "策略回測"} />
         </>
       )}
       {!curve && <p className="note">選得出股票的日子太少，畫不出資金曲線。</p>}
       {result.horizons.length > 0 && (
-        <table className="lab-horizon-table">
-          <caption>不同持有天數的平均表現（每個取樣日買進後持有）</caption>
-          <thead>
-            <tr>
-              <th>持有天數</th>
-              <th>取樣日數</th>
-              <th>平均報酬</th>
-              <th>平均超額</th>
-              <th>贏過平均的比例</th>
-              <th>前段超額</th>
-              <th>後段超額</th>
-              <th>下跌期間的超額</th>
-            </tr>
-          </thead>
-          <tbody>
-            {result.horizons.map((row) => (
-              <tr key={row.horizon}>
-                <td>
-                  <span className="num">{row.horizon} 個交易日</span>
-                </td>
-                <td>
-                  <span className="num">{row.dates}</span>
-                </td>
-                <td>
-                  <span className="num">{formatSignedPct(row.raw_return_pct)}</span>
-                </td>
-                <td>
-                  <span className={`num ${toneOf(row.excess_pct)}`}>
-                    {formatSignedPct(row.excess_pct)}
-                  </span>
-                </td>
-                <td>
-                  <span className="num">{formatShare(row.win_share)}</span>
-                </td>
-                <td>
-                  <span className="num">{formatSignedPct(row.excess_early_pct)}</span>
-                </td>
-                <td>
-                  <span className="num">{formatSignedPct(row.excess_late_pct)}</span>
-                </td>
-                <td>
-                  <span className="num">{formatSignedPct(row.excess_down_market_pct)}</span>
-                </td>
+        <div className="lab-table-scroll">
+          <table className="lab-horizon-table">
+            <caption>不同持有天數的平均表現（每個取樣日買進後持有）</caption>
+            <thead>
+              <tr>
+                <th>持有天數</th>
+                <th>取樣日數</th>
+                <th>平均報酬</th>
+                <th>平均超額</th>
+                <th>贏過平均的比例</th>
+                <th>前段超額</th>
+                <th>後段超額</th>
+                <th>下跌期間的超額</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {result.horizons.map((row) => (
+                <tr key={row.horizon}>
+                  <td>
+                    <span className="num">{row.horizon} 個交易日</span>
+                  </td>
+                  <td>
+                    <span className="num">{row.dates}</span>
+                  </td>
+                  <td>
+                    <span className="num">{formatSignedPct(row.raw_return_pct)}</span>
+                  </td>
+                  <td>
+                    <span className={`num ${toneOf(row.excess_pct)}`}>
+                      {formatSignedPct(row.excess_pct)}
+                    </span>
+                  </td>
+                  <td>
+                    <span className="num">{formatShare(row.win_share)}</span>
+                  </td>
+                  <td>
+                    <span className="num">{formatSignedPct(row.excess_early_pct)}</span>
+                  </td>
+                  <td>
+                    <span className="num">{formatSignedPct(row.excess_late_pct)}</span>
+                  </td>
+                  <td>
+                    <span className="num">{formatSignedPct(row.excess_down_market_pct)}</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       <section className="lab-picks" aria-label="最新名單">
         <h3 className="lab-subheading">最新一個取樣日（{result.as_of}）會選出的股票</h3>

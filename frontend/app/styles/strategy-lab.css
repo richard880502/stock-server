@@ -96,15 +96,11 @@
   gap: var(--space-2);
 }
 
-.lab-check-ok::before,
-.lab-check-no::before {
+.lab-check-list li > span[aria-hidden="true"] {
   flex: none;
   width: 1.25rem;
   font-weight: var(--weight-semibold);
 }
-
-.lab-check-ok::before { content: "✓"; color: var(--tone-up, currentColor); }
-.lab-check-no::before { content: "✕"; color: var(--tone-down, currentColor); }
 
 .lab-caveat-list {
   margin: 0;
@@ -135,6 +131,19 @@
   margin: 0;
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
+}
+
+.lab-stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.lab-numbers .tone-up,
+.lab-numbers .tone-down,
+.lab-numbers .tone-flat {
+  color: var(--tone);
 }
 
 /* Wrapper scrolls sideways so the table keeps its width on narrow screens. */
