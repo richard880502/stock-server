@@ -179,6 +179,8 @@ async def run_side_feeds(
                 tdcc_enabled=settings.holders_tdcc_enabled,
                 foreign_enabled=settings.holders_foreign_enabled,
                 foreign_window=settings.holders_foreign_days,
+                foreign_backfill_sessions=settings.holders_foreign_backfill_sessions,
+                foreign_backfill_per_tick=settings.holders_foreign_backfill_per_tick,
                 retry_after=timedelta(minutes=settings.holders_retry_minutes),
             ),
         )

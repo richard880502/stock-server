@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     holders_foreign_enabled: bool = True
     # Weekdays re-checked for foreign holding on each run (only missing ones are fetched).
     holders_foreign_days: int = Field(default=5, ge=1, le=30)
+    # Trading days of shares-outstanding / foreign-holding history to fill (0 = only the live
+    # window); market cap, turnover rate and "% of shares" metrics need it for past dates.
+    holders_foreign_backfill_sessions: int = Field(default=400, ge=0, le=1500)
+    holders_foreign_backfill_per_tick: int = Field(default=1, ge=1, le=10)
     holders_retry_minutes: float = Field(default=10.0, gt=0)
     kronos_url: str | None = None
     kronos_api_key: SecretStr = SecretStr("")
@@ -157,7 +161,7 @@ class Settings(BaseSettings):
     short_data_insider_enabled: bool = True
     short_data_dividend_enabled: bool = True
     # Past sessions filled gradually (off-session) before the recent window.
-    short_data_backfill_sessions: int = Field(default=60, ge=0, le=500)
+    short_data_backfill_sessions: int = Field(default=400, ge=0, le=500)
     short_data_backfill_per_tick: int = Field(default=2, ge=1, le=10)
     short_data_retry_minutes: float = Field(default=10.0, gt=0)
     # Official valuation (P/E, P/B, dividend yield), monthly-revenue history and quarterly
@@ -166,7 +170,7 @@ class Settings(BaseSettings):
     fundamentals_revenue_history_enabled: bool = True
     fundamentals_financials_enabled: bool = True
     # Trading days of valuation history to fill (0 = only the live window).
-    valuation_backfill_sessions: int = Field(default=250, ge=0, le=1500)
+    valuation_backfill_sessions: int = Field(default=400, ge=0, le=1500)
     revenue_backfill_months: int = Field(default=36, ge=0, le=120)
     financials_backfill_quarters: int = Field(default=12, ge=0, le=40)
     # Valuation days / revenue months fetched per worker tick during a backfill.

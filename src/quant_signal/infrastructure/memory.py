@@ -552,6 +552,22 @@ class MemoryQuantRepository(
             key = (entry.source, entry.dataset, entry.symbol.upper(), entry.period)
             self.fetch_coverage[key] = entry
 
+    async def fetch_coverage_totals(
+        self, feeds: list[tuple[str, str]]
+    ) -> dict[str, tuple[int, datetime | None]]:
+        totals: dict[str, tuple[int, datetime | None]] = {}
+        for source, dataset in feeds:
+            entries = [
+                entry
+                for (entry_source, entry_dataset, symbol, _), entry in self.fetch_coverage.items()
+                if entry_source == source and entry_dataset == dataset and symbol == "*"
+            ]
+            totals[dataset] = (
+                sum(entry.status == "ok" for entry in entries),
+                max((entry.fetched_at for entry in entries), default=None),
+            )
+        return totals
+
     async def enqueue_sync_job(
         self,
         kind: SyncJobKind,

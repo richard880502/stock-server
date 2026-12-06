@@ -1244,7 +1244,8 @@ usable history, and it is `null` for a report computed before this existed, whic
 rerun once). Many metrics do not exist on every sample date: some need
 more price history (120-day returns), some only began to be collected later (P/E, P/B and dividend
 yield, valuation percentiles, the value score, distance from the 52-week high, futures, securities
-lending, day trading, market value, holder distribution).
+lending, day trading, market value, holder distribution). Where the exchange serves past days,
+the missing history is fetched afterwards (see Limits).
 
 The stored history belongs to one factor study report: when the study reruns, the old dates are
 removed, and the lab reports "not ready" (`409`) until a complete set exists. After a new
@@ -1307,9 +1308,20 @@ sample dates (about half a year) were tested, and a failed check means the level
 
 - The history is about a year and a half and mostly a rising market. A `pass` describes that period
   only.
-- At the time of writing 33 of the 90 metrics have less history than the stored history itself and
-  15 more cannot be tested at all yet (market value, holder distribution, foreign holding and
-  others whose collection began recently); this grows as data accumulates.
+- Metrics do not all reach equally far back. Shares outstanding and foreign holding (TWSE
+  MI_QFIIS, TPEx qfii), securities lending, day trading and the official valuation are filled
+  back to the start of the stored price history (`HOLDERS_FOREIGN_BACKFILL_SESSIONS`,
+  `SHORT_DATA_BACKFILL_SESSIONS`, `VALUATION_BACKFILL_SESSIONS`, 400 each): gradually, newest
+  day first, outside the trading session, each day stamped with its own publication time so a
+  snapshot of a past date sees it. Market value, turnover rate, foreign holding and the "% of
+  shares" metrics can therefore be tested on past dates. The factor study runs again by itself
+  once such a feed has gained ten or more days since the last report and has fetched nothing for
+  20 minutes.
+- Three inputs have no historical source and can only be tested once enough of them has
+  accumulated: the weekly holder distribution (the TDCC file holds the latest week only),
+  insider pledges (latest month only) and the ex-dividend schedule (upcoming events only).
+  Metrics that need a long lookback (distance from the 52-week high, one-year valuation
+  percentiles) start later than the price history itself.
 - Every strategy a user tests is tried on the same history; the more are tried, the more likely one
   looks good by chance. Each result states how many different strategies the user had already
   tested.

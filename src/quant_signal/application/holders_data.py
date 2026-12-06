@@ -7,7 +7,11 @@
   this was switched on.
 - ``foreign_holding``: TWSE MI_QFIIS + TPEx qfii for each of the last ``foreign_days``
   weekdays (today only from 17:00); a day is fetched once and recorded in
-  ``fetch_coverage`` (``empty`` for holidays).
+  ``fetch_coverage`` (``empty`` for holidays). Older trading sessions (up to
+  ``foreign_backfill_sessions``) are filled gradually after the live window: newest first,
+  only outside the trading session, ``foreign_backfill_per_tick`` days per tick, under the
+  separate failure key ``foreign_backfill``. The backfill shares the live window's coverage
+  records, so it is resumable and a day is never fetched twice by either path.
 
 Like ``official_events`` a failure is logged, remembered in memory and retried after
 ``retry_after``; nothing here raises into the price sync.
@@ -37,11 +41,18 @@ logger = logging.getLogger(__name__)
 SOURCE = "holders_data"
 TDCC_SHAREHOLDING = "tdcc_shareholding"
 FOREIGN_HOLDING = "foreign_holding"
+FOREIGN_BACKFILL = "foreign_backfill"
 RETRY_AFTER = timedelta(minutes=10)
 MIN_TDCC_ROWS = 1500  # ~1,900 listed + OTC common stocks
 MIN_FOREIGN_ROWS = 400  # TWSE alone has ~1,000 common stocks, TPEx ~800
 FOREIGN_EXCHANGES = ("twse", "tpex")
 FINAL_HOUR = 22  # Taipei: after this a still-empty exchange counts as "not published today"
+
+
+def trading_session_open(now: datetime) -> bool:
+    """Weekdays 08:00-15:00 Taipei: heavy backfills stay out of the way."""
+    local = now.astimezone(TAIPEI)
+    return local.weekday() < 5 and 8 <= local.hour < 15
 
 
 def foreign_dataset(exchange: str) -> str:
@@ -213,6 +224,8 @@ async def refresh_holders_data(
     tdcc_enabled: bool = True,
     foreign_enabled: bool = True,
     foreign_window: int = 5,
+    foreign_backfill_sessions: int = 0,
+    foreign_backfill_per_tick: int = 1,
     retry_after: timedelta = RETRY_AFTER,
     fetch_attempts: int = 3,
     request_interval: float = 0.35,
@@ -252,6 +265,7 @@ async def refresh_holders_data(
                 await _record(repository, TDCC_SHAREHOLDING, slot, parsed, moment)
                 logger.info("tdcc shareholding: %s rows, %s new (%s)", parsed, new, slot)
 
+    live_failed = live_worked = False
     if foreign_enabled and not throttled(FOREIGN_HOLDING):
         local = moment.astimezone(TAIPEI)
         today = local.date()
@@ -311,7 +325,126 @@ async def refresh_holders_data(
             logger.info("foreign holding %s: rows %s, %s new", day, counts, new)
             if failed:
                 last_failure[FOREIGN_HOLDING] = moment
+                live_failed = True
                 break  # retry later; do not keep hitting an exchange that is failing
+        live_worked = worked
         if worked:
             written[FOREIGN_HOLDING] = total
+    # Like the valuation backfill, history waits for a pass in which the live window had
+    # nothing to fetch: the two never ask an exchange back to back.
+    if (
+        foreign_enabled
+        and foreign_backfill_sessions > 0
+        and not live_failed
+        and not live_worked
+        and not trading_session_open(moment)
+        and not throttled(FOREIGN_HOLDING)  # the live window is waiting out a failure
+        and not throttled(FOREIGN_BACKFILL)
+    ):
+        new = await _backfill_foreign(
+            repository,
+            twse,
+            tpex,
+            moment=moment,
+            tracker=tracker,
+            backoff=backoff,
+            last_failure=last_failure,
+            window=set(foreign_days(moment, foreign_window)),
+            sessions=foreign_backfill_sessions,
+            per_tick=foreign_backfill_per_tick,
+            fetch_attempts=fetch_attempts,
+            request_interval=request_interval,
+        )
+        if new is not None:
+            written[FOREIGN_HOLDING] = written.get(FOREIGN_HOLDING, 0) + new
     return written
+
+
+async def _backfill_foreign(
+    repository: Any,
+    twse: _HasClient,
+    tpex: _HasClient,
+    *,
+    moment: datetime,
+    tracker: MissingSources,
+    backoff: Backoff,
+    last_failure: dict[str, datetime],
+    window: set[date],
+    sessions: int,
+    per_tick: int,
+    fetch_attempts: int,
+    request_interval: float,
+) -> int | None:
+    """Fill older trading sessions, newest first; rows written, or None if nothing was due."""
+    today = moment.astimezone(TAIPEI).date()
+    # Today belongs to the live window (from 17:00); days inside it are left to that loop.
+    days = [
+        day
+        for day in await repository.list_market_trading_dates(None, as_of=today, limit=sessions + 1)
+        if day < today
+    ][:sessions]
+    days = [day for day in days if day not in window]
+    keys = [day.isoformat() for day in days]
+    covered = {
+        exchange: await repository.list_fetch_coverage(SOURCE, foreign_dataset(exchange), "*", keys)
+        for exchange in FOREIGN_EXCHANGES
+    }
+    todo: list[tuple[date, tuple[str, ...]]] = []
+    for day in days:  # newest first
+        key = day.isoformat()
+        due = tuple(
+            [
+                exchange
+                for exchange in FOREIGN_EXCHANGES
+                if key not in covered[exchange]
+                and await tracker.due(foreign_dataset(exchange), key, final=True)
+            ]
+        )
+        if due:
+            todo.append((day, due))
+        if len(todo) >= per_tick:
+            break
+    if not todo:
+        # Nothing to fetch (done, or the missing days were already asked today): look again
+        # after ``retry_after`` instead of listing every session on each pass.
+        last_failure[FOREIGN_BACKFILL] = moment
+        return None
+    total = 0
+    for index, (day, due) in enumerate(todo):
+        key = day.isoformat()
+        if index and request_interval:
+            await asyncio.sleep(request_interval)
+        counts, new, failed = await _refresh_foreign_day(
+            repository,
+            twse,
+            tpex,
+            day,
+            exchanges=due,
+            moment=moment,
+            fetch_attempts=fetch_attempts,
+            request_interval=request_interval,
+            backoff=backoff,
+        )
+        total += new
+        day_has_rows = any(counts.values()) or any(
+            key in covered[exchange] and covered[exchange][key].status == "ok"
+            for exchange in FOREIGN_EXCHANGES
+        )
+        for exchange, rows in counts.items():
+            if failed and not rows:
+                continue  # the exchange that failed may be why this one looks empty
+            await tracker.settle(
+                foreign_dataset(exchange),
+                key,
+                key,
+                rows,
+                day_has_rows=day_has_rows,
+                past=True,
+                final=True,
+                expect_data=True,  # the day has prices, so it was a trading day
+            )
+        logger.info("foreign holding backfill %s: rows %s, %s new", day, counts, new)
+        if failed:
+            last_failure[FOREIGN_BACKFILL] = moment
+            break
+    return total

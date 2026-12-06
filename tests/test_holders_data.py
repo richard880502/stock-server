@@ -20,6 +20,7 @@ from quant_signal.application.stocks import StockNotFound
 from quant_signal.domain.models import (
     ForeignHolding,
     MarketIndustry,
+    MarketStockDay,
     ShareholdingDistribution,
 )
 from quant_signal.infrastructure.db.models import Base
@@ -659,3 +660,367 @@ async def test_a_snapshot_for_a_past_date_can_use_foreign_rows_fetched_later() -
     assert (
         await repo.latest_foreign_holdings(datetime(2026, 11, 26, 20, 0, tzinfo=sched.TAIPEI)) == {}
     )
+
+
+# --- foreign holding history backfill --------------------------------------------------------
+
+
+class DatedExchanges(FakeExchanges):
+    """Answers any requested day with that day's rows, except holidays (empty) and, while
+    ``tpex_empty`` is set, TPEx (not published yet). Records the days asked per exchange."""
+
+    def __init__(self, holidays: set[str] | None = None) -> None:
+        super().__init__()
+        self.holidays = holidays or set()
+        self.tpex_empty = False
+        self.twse_days: list[str] = []
+        self.tpex_days: list[str] = []
+
+    def _handle(self, request):
+        url, params = request.url, request.url.params
+        if url.host == "www.twse.com.tw":
+            day = params["date"]
+            self.twse_days.append(day)
+            payload = {**twse_payload(), "date": day}
+            empty = {"stat": "很抱歉，沒有符合條件的資料!"}
+        elif url.host == "www.tpex.org.tw":
+            roc = params["d"]
+            day = f"{int(roc[:3]) + 1911}{roc[4:6]}{roc[7:9]}"
+            self.tpex_days.append(day)
+            table = {**tpex_payload()["tables"][0], "date": roc}
+            payload = {"tables": [table], "stat": "ok"}
+            empty = {"tables": [], "stat": "ok"}
+        else:
+            return super()._handle(request)
+        key = f"{url.host}{url.path}"
+        self.requests[key] += 1
+        if key in self.fail:
+            return httpx.Response(500)
+        if day in self.holidays or (url.host == "www.tpex.org.tw" and self.tpex_empty):
+            return httpx.Response(200, json=empty)
+        return httpx.Response(200, json=payload)
+
+
+def stock_day(day: date) -> MarketStockDay:
+    return MarketStockDay(
+        symbol="2330.TW",
+        name="台積電",
+        market="TW",
+        trading_date=day,
+        open=1,
+        high=1,
+        low=1,
+        close=1,
+        volume=1,
+        turnover_value=1,
+        source="twse_official",
+        available_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+
+async def repo_with_sessions(*days: int) -> MemoryQuantRepository:
+    repo = await seeded_repo()
+    await repo.upsert_market_stock_days([stock_day(date(2026, 11, d)) for d in days])
+    return repo
+
+
+BACKFILL = dict(tdcc_enabled=False, request_interval=0, fetch_attempts=1)
+ONE_DAY_ROWS = 4 + 6  # TWSE fixture keeps 4 common stocks, TPEx fixture 6
+
+
+async def test_foreign_backfill_is_gradual_newest_first_and_resumable() -> None:
+    repo, exchange = await repo_with_sessions(27, 26, 25, 24, 23), DatedExchanges()
+    common = dict(
+        BACKFILL, foreign_window=1, foreign_backfill_sessions=4, foreign_backfill_per_tick=2
+    )
+    saturday, attempts = taipei(28, 9), {}
+    live = await sched.refresh_holders_data(
+        repo, exchange, exchange, now=saturday, attempts=attempts, **common
+    )
+    assert exchange.twse_days == ["20261127"] and live[sched.FOREIGN_HOLDING] == ONE_DAY_ROWS
+    first = await sched.refresh_holders_data(
+        repo, exchange, exchange, now=saturday, attempts=attempts, **common
+    )
+    assert exchange.twse_days[1:] == ["20261126", "20261125"]  # newest first, two per tick
+    assert first[sched.FOREIGN_HOLDING] == 2 * ONE_DAY_ROWS
+    second = await sched.refresh_holders_data(
+        repo, exchange, exchange, now=saturday, attempts=attempts, **common
+    )
+    assert exchange.twse_days[3:] == ["20261124"] and second[sched.FOREIGN_HOLDING] == ONE_DAY_ROWS
+    # four sessions wanted (27, 26, 25, 24): 11-23 is never fetched, nothing is left to do
+    assert (
+        await sched.refresh_holders_data(
+            repo, exchange, exchange, now=saturday, attempts=attempts, **common
+        )
+        == {}
+    )
+    assert exchange.twse_days == ["20261127", "20261126", "20261125", "20261124"]
+    assert exchange.tpex_days == exchange.twse_days
+    assert sched.FOREIGN_HOLDING not in attempts
+
+
+async def test_foreign_backfill_is_off_by_default_and_waits_for_the_session_to_end() -> None:
+    repo, exchange = await repo_with_sessions(27, 26, 25), DatedExchanges()
+    common = dict(BACKFILL, foreign_window=1)
+    await sched.refresh_holders_data(
+        repo, exchange, exchange, now=taipei(28, 9), attempts={}, **common
+    )  # default 0: only the live window
+    assert exchange.twse_days == ["20261127"]
+    on = dict(common, foreign_backfill_sessions=5, foreign_backfill_per_tick=5)
+    await sched.refresh_holders_data(
+        repo, exchange, exchange, now=taipei(30, 10), attempts={}, **on
+    )  # Monday 10:00 is inside the trading session
+    assert exchange.twse_days == ["20261127"]
+    await sched.refresh_holders_data(
+        repo, exchange, exchange, now=taipei(30, 16), attempts={}, **on
+    )
+    assert exchange.twse_days == ["20261127", "20261126", "20261125"]
+    off = await sched.refresh_holders_data(
+        repo,
+        exchange,
+        exchange,
+        now=taipei(30, 16),
+        attempts={},
+        foreign_enabled=False,
+        **dict(on, foreign_backfill_sessions=5),
+    )
+    assert off == {} and len(exchange.twse_days) == 3  # the foreign feed switch wins
+
+
+async def test_foreign_backfill_rows_are_stamped_with_their_own_publication_time() -> None:
+    repo, exchange = await repo_with_sessions(27, 26, 25), DatedExchanges()
+    for _ in range(2):  # the live window first, then the backfill on the next pass
+        await sched.refresh_holders_data(
+            repo,
+            exchange,
+            exchange,
+            now=taipei(30, 16),
+            attempts={},
+            foreign_window=1,
+            foreign_backfill_sessions=3,
+            foreign_backfill_per_tick=3,
+            **BACKFILL,
+        )
+    wed = [r for r in repo.foreign_rows.values() if r.trading_date == date(2026, 11, 25)]
+    assert wed and all(r.available_at == taipei(25, 21) for r in wed)
+    after = await repo.latest_foreign_holdings(taipei(25, 22))
+    assert after and all(h.trading_date == date(2026, 11, 25) for h in after.values())
+    assert await repo.latest_foreign_holdings(taipei(25, 20)) == {}
+
+
+async def test_foreign_backfill_leaves_window_days_to_the_live_loop() -> None:
+    repo, exchange = await repo_with_sessions(27, 26, 25, 24, 23), DatedExchanges()
+    await sched.refresh_holders_data(  # the live loop covers 11-27 on its own first
+        repo, exchange, exchange, now=taipei(28, 9), attempts={}, foreign_window=1, **BACKFILL
+    )
+    wide = dict(
+        BACKFILL, foreign_window=3, foreign_backfill_sessions=5, foreign_backfill_per_tick=5
+    )
+    for _ in range(2):  # 11-25..27 belong to the live loop now; then the backfill takes the rest
+        await sched.refresh_holders_data(
+            repo, exchange, exchange, now=taipei(28, 9), attempts={}, **wide
+        )
+    asked = Counter(exchange.twse_days)
+    assert set(asked) == {f"202611{d}" for d in (27, 26, 25, 24, 23)}
+    assert set(asked.values()) == {1}  # covered days are never fetched twice
+    assert Counter(exchange.tpex_days) == asked
+
+
+async def test_foreign_backfill_waits_for_a_pass_in_which_the_live_window_was_idle() -> None:
+    repo, exchange = await repo_with_sessions(27, 26, 25), DatedExchanges()
+    common = dict(
+        BACKFILL, foreign_window=1, foreign_backfill_sessions=3, foreign_backfill_per_tick=5
+    )
+    attempts, now = {}, taipei(28, 9)
+    await sched.refresh_holders_data(repo, exchange, exchange, now=now, attempts=attempts, **common)
+    assert exchange.twse_days == ["20261127"]  # the live window fetched: no backfill request yet
+    await sched.refresh_holders_data(repo, exchange, exchange, now=now, attempts=attempts, **common)
+    assert exchange.twse_days == ["20261127", "20261126", "20261125"]
+
+
+async def test_foreign_backfill_rests_after_finishing_and_looks_again_later() -> None:
+    repo, exchange = await repo_with_sessions(27, 26), DatedExchanges()
+    common = dict(
+        BACKFILL, foreign_window=1, foreign_backfill_sessions=5, foreign_backfill_per_tick=5
+    )
+    listed = []
+    original = repo.list_market_trading_dates
+
+    async def spy(*args, **kwargs):
+        listed.append(1)
+        return await original(*args, **kwargs)
+
+    repo.list_market_trading_dates = spy
+    attempts, now = {}, taipei(28, 9)
+    for _ in range(2):  # live window, then the backfill of 11-26
+        await sched.refresh_holders_data(
+            repo, exchange, exchange, now=now, attempts=attempts, **common
+        )
+    assert sched.FOREIGN_BACKFILL not in attempts and len(listed) == 1
+    assert (
+        await sched.refresh_holders_data(
+            repo, exchange, exchange, now=now, attempts=attempts, **common
+        )
+        == {}
+    )  # nothing left: the backfill rests
+    assert attempts[sched.FOREIGN_BACKFILL] == now and len(listed) == 2
+    await repo.upsert_market_stock_days([stock_day(date(2026, 11, 25))])
+    exchange.twse_days.clear()
+    soon = now + timedelta(minutes=5)  # within retry_after: no listing, no request
+    await sched.refresh_holders_data(
+        repo, exchange, exchange, now=soon, attempts=attempts, **common
+    )
+    assert exchange.twse_days == [] and len(listed) == 2
+    later = now + timedelta(minutes=11)
+    await sched.refresh_holders_data(
+        repo, exchange, exchange, now=later, attempts=attempts, **common
+    )
+    assert exchange.twse_days == ["20261125"] and len(listed) == 3
+
+
+async def test_foreign_backfill_empty_trading_day_is_given_up_after_a_few_days() -> None:
+    # 11-26 has prices (it is a session) but both exchanges answer empty for it
+    repo, exchange = await repo_with_sessions(27, 26, 25, 24), DatedExchanges({"20261126"})
+    common = dict(
+        BACKFILL, foreign_window=1, foreign_backfill_sessions=4, foreign_backfill_per_tick=1
+    )
+
+    async def run(now: datetime) -> None:
+        await sched.refresh_holders_data(repo, exchange, exchange, now=now, attempts={}, **common)
+
+    async def status(dataset: str) -> str | None:
+        found = await repo.list_fetch_coverage(sched.SOURCE, dataset, "*", ["2026-11-26"])
+        return found["2026-11-26"].status if found else None
+
+    saturday = taipei(28, 9)
+    for _ in range(4):  # live 11-27, then 11-26 (empty), 11-25 and 11-24 are filled meanwhile
+        await run(saturday)
+    assert exchange.twse_days == ["20261127", "20261126", "20261125", "20261124"]
+    assert await status("foreign_holding_twse") is None  # not a holiday at once
+    await run(saturday)  # asked once per calendar day: nothing more today
+    assert exchange.twse_days.count("20261126") == 1
+    await run(taipei(29, 9))
+    assert (
+        exchange.twse_days.count("20261126") == 2 and await status("foreign_holding_twse") is None
+    )
+    await run(taipei(30, 16))  # the third day it is asked: recorded as empty for both
+    assert exchange.twse_days.count("20261126") == 3
+    assert await status("foreign_holding_twse") == "empty"
+    assert await status("foreign_holding_tpex") == "empty"
+    await run(taipei(30, 16) + timedelta(days=1))
+    assert exchange.twse_days.count("20261126") == 3  # given up: not asked again
+    assert not any(r.trading_date == date(2026, 11, 26) for r in repo.foreign_rows.values())
+
+
+async def test_foreign_backfill_failure_uses_its_own_key_and_retries_later() -> None:
+    repo, exchange = await repo_with_sessions(27, 26, 25, 24), DatedExchanges()
+    common = dict(
+        BACKFILL,
+        foreign_window=1,
+        foreign_backfill_sessions=4,
+        foreign_backfill_per_tick=3,
+        retry_after=timedelta(hours=3),
+    )
+    attempts: dict = {}
+    friday = taipei(27, 16)  # the live window is 11-26; today (11-27) is not published yet
+    await sched.refresh_holders_data(
+        repo,
+        exchange,
+        exchange,
+        now=taipei(27, 16),
+        attempts=attempts,
+        **dict(common, foreign_backfill_sessions=0),
+    )
+    exchange.twse_days.clear()
+    exchange.tpex_days.clear()
+    exchange.fail = {TWSE_KEY}
+    await sched.refresh_holders_data(
+        repo, exchange, exchange, now=friday, attempts=attempts, **common
+    )
+    # the newest backfill day failed on TWSE: stop there, do not walk further back
+    assert exchange.twse_days == ["20261125"] and exchange.tpex_days == ["20261125"]
+    assert attempts == {sched.FOREIGN_BACKFILL: friday}
+    # 17:05: the live window moves on to today and still runs; the backfill is throttled
+    exchange.fail = set()
+    exchange.twse_days.clear()
+    exchange.tpex_days.clear()
+    live = await sched.refresh_holders_data(
+        repo, exchange, exchange, now=taipei(27, 17, 5), attempts=attempts, **common
+    )
+    assert exchange.twse_days == ["20261127"] and live[sched.FOREIGN_HOLDING] == ONE_DAY_ROWS
+    # after retry_after only the exchange that failed is asked again, then the next days follow
+    exchange.twse_days.clear()
+    exchange.tpex_days.clear()
+    await sched.refresh_holders_data(
+        repo, exchange, exchange, now=taipei(27, 23, 30), attempts=attempts, **common
+    )
+    assert exchange.twse_days == ["20261125", "20261124"]
+    assert exchange.tpex_days == ["20261124"]
+    assert sched.FOREIGN_HOLDING not in attempts  # the live window never failed
+
+
+async def test_foreign_backfill_is_skipped_when_the_live_window_just_failed() -> None:
+    repo, exchange = await repo_with_sessions(27, 26, 25), DatedExchanges()
+    exchange.fail = {TWSE_KEY}
+    attempts: dict = {}
+    now = taipei(28, 9)
+    await sched.refresh_holders_data(
+        repo,
+        exchange,
+        exchange,
+        now=now,
+        attempts=attempts,
+        foreign_window=1,
+        foreign_backfill_sessions=3,
+        foreign_backfill_per_tick=3,
+        **BACKFILL,
+    )
+    assert attempts == {sched.FOREIGN_HOLDING: now}
+    assert exchange.twse_days == ["20261127"] and exchange.tpex_days == ["20261127"]
+    # while the live window waits out the failure, the backfill does not ask either
+    exchange.fail = set()
+    exchange.twse_days.clear()
+    exchange.tpex_days.clear()
+    await sched.refresh_holders_data(
+        repo,
+        exchange,
+        exchange,
+        now=taipei(28, 9, 5),
+        attempts=attempts,
+        foreign_window=1,
+        foreign_backfill_sessions=3,
+        foreign_backfill_per_tick=3,
+        **BACKFILL,
+    )
+    assert exchange.twse_days == [] and exchange.tpex_days == []
+
+
+async def test_foreign_backfill_day_with_one_exchange_is_not_done_for_the_other() -> None:
+    repo, exchange = await repo_with_sessions(26, 25), DatedExchanges()
+    exchange.tpex_empty = True
+    common = dict(
+        BACKFILL, foreign_window=1, foreign_backfill_sessions=2, foreign_backfill_per_tick=1
+    )
+    day = "2026-11-26"
+
+    async def run(now: datetime) -> None:
+        exchange.twse_days.clear()
+        exchange.tpex_days.clear()
+        await sched.refresh_holders_data(repo, exchange, exchange, now=now, attempts={}, **common)
+
+    await run(taipei(28, 9))  # live window 11-27: TWSE answers, TPEx not yet
+    await run(taipei(28, 9))  # backfill 11-26: same
+    assert exchange.twse_days == ["20261126"] and exchange.tpex_days == ["20261126"]
+    assert await repo.list_fetch_coverage(sched.SOURCE, "foreign_holding_twse", "*", [day])
+    assert not await repo.list_fetch_coverage(sched.SOURCE, "foreign_holding_tpex", "*", [day])
+    assert not any(key[0].endswith(".TWO") for key in repo.foreign_rows)
+    exchange.tpex_empty = False
+    await run(taipei(28, 10))
+    # a day that was already asked today is not asked again the same day: on to 11-25
+    assert exchange.twse_days == ["20261125"] and exchange.tpex_days == ["20261125"]
+    await run(taipei(29, 9))  # next day: the live window asks TPEx about 11-27 first ...
+    assert exchange.twse_days == [] and exchange.tpex_days == ["20261127"]
+    await run(taipei(29, 9))  # ... and the backfill then asks only TPEx about 11-26
+    assert exchange.twse_days == [] and exchange.tpex_days == ["20261126"]
+    assert await repo.list_fetch_coverage(sched.SOURCE, "foreign_holding_tpex", "*", [day])
+    assert any(key[0].endswith(".TWO") for key in repo.foreign_rows)

@@ -21,7 +21,7 @@ from quant_signal.application.factor_study import (
 )
 from quant_signal.application.screener import ScreenerSnapshotService
 from quant_signal.domain.factor_study import FactorStudyReport
-from quant_signal.domain.models import MarketStockDay
+from quant_signal.domain.models import FetchCoverage, MarketStockDay
 from quant_signal.infrastructure.memory import MemoryQuantRepository
 from quant_signal.quant import factor_study as maths
 from quant_signal.quant.screener import VERSION
@@ -400,6 +400,7 @@ async def test_the_study_route_serves_the_current_report_and_the_notes(ranked_ma
         "presets",
         "curves",
         "history",
+        "inputs",
     }
     assert body["notes"][0].startswith("過去表現是用歷史資料回算的結果")
 
@@ -430,6 +431,99 @@ async def test_study_is_due_without_a_report_and_after_five_new_sessions(ranked_
     await ranked_market.save_factor_study(older)
     await ranked_market.save_panel_day(older.id, VERSION, DAYS[-6], b"x", 1, old.computed_at)
     assert await study_due(ranked_market) is True  # five sessions after it
+
+
+def test_inputs_grown_needs_ten_more_days_and_a_backfill_that_has_gone_quiet() -> None:
+    now = datetime(2026, 12, 7, 1, 0, tzinfo=UTC)
+    long_ago, just_now = now - timedelta(hours=3), now - timedelta(minutes=19)
+    grown = study_module.inputs_grown
+    assert grown({"a": 60}, {"a": (69, long_ago)}, now) is False  # nine more days
+    assert grown({"a": 60}, {"a": (70, long_ago)}, now) is True
+    assert grown({"a": 60}, {"a": (70, just_now)}, now) is False  # still being filled
+    assert grown({"a": 60}, {"a": (70, now - timedelta(minutes=20))}, now) is True
+    # another feed fetching right now also means "wait"; a feed the report never saw counts
+    # from zero; a feed with no record at all changes nothing
+    assert grown({"a": 60}, {"a": (70, long_ago), "b": (3, just_now)}, now) is False
+    assert grown({}, {"b": (10, long_ago)}, now) is True
+    assert grown({"a": 60}, {"a": (60, long_ago), "b": (0, None)}, now) is False
+
+
+async def test_the_study_runs_again_after_a_backfill_added_history_to_a_feed(
+    ranked_market,
+) -> None:
+    from quant_signal.application.factor_study import INPUT_FEEDS, study_due
+
+    source, dataset = INPUT_FEEDS[0]
+    fetched = datetime(2026, 12, 7, 1, 0, tzinfo=UTC)
+
+    async def cover(count: int, *, status: str = "ok", at: datetime = fetched) -> None:
+        await ranked_market.record_fetch_coverage(
+            [
+                FetchCoverage(
+                    source=source,
+                    dataset=dataset,
+                    symbol="*",
+                    period=f"{status}-{index}",
+                    status=status,  # type: ignore[arg-type]
+                    row_count=1000 if status == "ok" else 0,
+                    fetched_at=at,
+                )
+                for index in range(count)
+            ]
+        )
+
+    await cover(3)
+    report = await _service(ranked_market).run()
+    assert report is not None
+    assert report.inputs == {name: 3 if name == dataset else 0 for _, name in INPUT_FEEDS}
+    quiet = fetched + timedelta(hours=1)
+    assert await study_due(ranked_market, quiet) is False
+
+    await cover(12)  # nine new days: a normal week or two of live fetches
+    await cover(40, status="empty")  # holidays are not history
+    assert await study_due(ranked_market, quiet) is False
+    await cover(13)
+    assert await study_due(ranked_market, fetched + timedelta(minutes=5)) is False  # at work
+    assert await study_due(ranked_market, quiet) is True
+
+    later = FactorStudyService(  # a later clock: the newest report is the second one
+        ranked_market,
+        ScreenerSnapshotService(ranked_market),
+        clock=lambda: datetime(2027, 1, 2, tzinfo=UTC),
+    )
+    again = await later.run()
+    assert again is not None and again.inputs is not None and again.inputs[dataset] == 13
+    newest = await ranked_market.latest_factor_study(VERSION)
+    assert newest is not None and newest.id == again.id
+    assert await study_due(ranked_market, quiet) is False
+
+
+async def test_a_report_that_recorded_no_inputs_is_measured_from_zero(ranked_market) -> None:
+    from quant_signal.application.factor_study import INPUT_FEEDS, study_due
+
+    report = await _service(ranked_market).run()
+    assert report is not None
+    ranked_market.factor_studies.clear()
+    await ranked_market.save_factor_study(report.model_copy(update={"inputs": None}))
+    now = datetime(2026, 12, 7, 1, 0, tzinfo=UTC)
+    assert await study_due(ranked_market, now) is False  # no feed has any day recorded
+    source, dataset = INPUT_FEEDS[-1]
+    await ranked_market.record_fetch_coverage(
+        [
+            FetchCoverage(
+                source=source,
+                dataset=dataset,
+                symbol="*",
+                period=f"d{index}",
+                status="ok",
+                row_count=1000,
+                fetched_at=now - timedelta(minutes=5 if index == 9 else 600),
+            )
+            for index in range(10)
+        ]
+    )
+    assert await study_due(ranked_market, now) is False  # the backfill is still running
+    assert await study_due(ranked_market, now + timedelta(minutes=15)) is True
 
 
 async def test_the_worker_starts_one_study_when_closed_enabled_and_due(monkeypatch) -> None:
