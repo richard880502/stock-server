@@ -32,6 +32,7 @@ __all__ = [
     "PickDay",
     "SelectionSummary",
     "forward_return",
+    "median_by_date",
     "metric_day",
     "pick_day",
     "sample_indexes",
@@ -281,6 +282,21 @@ def pick_day(
         universe_mean=float(np.mean(universe_values)),
         beat_median_share=float(np.mean([1.0 if value > median else 0.0 for value in pick_values])),
     )
+
+
+def median_by_date(
+    lists: Sequence[Sequence[object]], *, min_values: int = MIN_PICKS
+) -> float | None:
+    """Mean over the sample dates of each date's median figure, or None when no date counts.
+
+    A date is skipped when fewer than ``min_values`` of its values are usable.
+    """
+    medians: list[float] = []
+    for values in lists:
+        usable = [float(value) for value in values if _is_finite(value)]
+        if len(usable) >= min_values:
+            medians.append(float(np.median(usable)))
+    return float(np.mean(medians)) if medians else None
 
 
 def summarize_selection(

@@ -1142,8 +1142,11 @@ holiday week and the partial week, streaks, shares, ranking, REST) and
 
 `GET /api/v1/market/screener` ranks every listed and OTC stock on a daily snapshot of about
 75 metrics, eight 0-100 family scores (`momentum`, `trend`, `flow`, `accumulation`,
-`fundamental`, `value`, `stability`, `potential`), a composite and 13 presets. `potential`
-(法人近 60 日連續買超 + 營收連續年增，三項都要有值) is not part of the composite. The stored
+`fundamental`, `value`, `stability`, `potential`), a composite and 14 presets. `potential`
+(法人近 60 日連續買超 + 營收連續年增，三項都要有值) is not part of the composite. The
+`potential_early` preset (潛力股・近月未漲) is `potential` with one more rule, the 20-session
+return within ±8%, for people who want the list before the price has moved in the last month.
+The stored scores change shape with the version (`screener_v3`); older versions are dropped.
 scores change shape with the version (`screener_v3`); older versions are dropped.
 
 ```bash
@@ -1164,7 +1167,16 @@ the next 5 / 20 / 60 sessions, starting from the close of the session after the 
   a figure over non-overlapping windows net of about 0.585% round-trip cost. It also gives the
   figures on sample dates when the market itself fell (`down_market_dates`,
   `raw_down_market_pct`, `excess_down_market_pct`) and rose (`up_market_dates`,
-  `excess_up_market_pct`).
+  `excess_up_market_pct`). Each preset record also has `entry_ret_20d_pct` and
+  `entry_ret_60d_pct`, the mean over the sample dates of the picks' median return over the
+  20 / 60 sessions before they were picked (how far the list had already risen when it was
+  chosen); `report.universe_entry_ret_pct` (`"20"`, `"60"`) gives the same figure for the whole
+  liquid universe. The page shows them above the record. `report.preset_sizes` holds the same
+  lists cut at 50 and 100 stocks instead of 20 (`key`, `top_n`, `horizon`, `dates`, `avg_count`,
+  `excess_pct`, `win_share`, `excess_early_pct`, `excess_late_pct`): a 20-stock list is small
+  enough for a few stocks to decide its result, so the page shows the longer cuts next to it.
+  A preset with fewer matches than the size lists them all, and `avg_count` says how many
+  that was.
 
 A day only one of the two markets published is not a complete session and is not a sample date,
 but a stock's move on such a day is carried into its next session, so no return is lost. A stock
@@ -1189,14 +1201,56 @@ The preset lists are taken from all stocks under each preset's own filters (thei
 floors differ and can be below NT$20M), while the benchmark is the NT$20M liquid universe;
 small, illiquid names cost more to trade than the figures assume.
 
-The `potential` preset's rules were chosen on 2026-12-05 after looking at this same history, so
-its record up to that date is in-sample and flatters it. Its preset records carry
-`designed_on`, `after_design_dates` and `excess_after_design_pct` (the sample dates after the
-design date, the only fair test); the page says so above the record. Other presets have
-`designed_on: null`.
+`potential` (rules chosen 2026-12-05) and `potential_early` (2026-12-07) were both chosen after
+looking at this same history, so their records up to those dates are in-sample and flatter them.
+Their preset records carry `designed_on`, `after_design_dates` and `excess_after_design_pct`
+(the sample dates after the design date, the only fair test); the page says so above the record.
+Other presets have `designed_on: null`.
 
-The worker runs it when there is no report for the current version or the newest one is at
-least 5 sessions old, at most once per 6 hours (`FACTOR_STUDY_ENABLED`, default on), never
+What was measured on 2026-12-07 on 67 sample dates (2025-07-28 to 2026-12-04):
+
+- the default composite list had already risen about 11% in the 20 sessions before it was picked
+  (the average liquid stock: about 0%), `momentum` about 54%, `potential` about 6%;
+- limiting `potential` to stocks whose 20-session return is within ±8% kept most of the record:
+  +1.9% (20 sessions) and +6.8% (60 sessions) over the average liquid stock, against +3.0% and
+  +7.7% for `potential`; positive in both the early and the late part of the sample; about half
+  of its names are not in the `potential` list;
+- limiting the 60-session return or the distance above the 60-day average instead removed most
+  of the edge (about +1% to +2% at 60 sessions, about zero in the early part), so that was not
+  made a preset;
+- the same rules restricted to small companies (market value up to NT$30bn) showed no edge in
+  this period; the edge came from larger companies.
+
+The history is about a year and a half and mostly a rising market, and many variants were tried,
+so these figures are a description of the past, not a forecast.
+
+**Should the composite weights change?** Checked on 2026-12-07 on the same 67 sample dates, after
+the valuation history was backfilled; the answer was no, and the weights (`COMPOSITE_WEIGHTS`)
+were left as they are.
+
+- As a ranking of the whole liquid universe the composite held up in both parts of the sample:
+  rank correlation with the forward return +0.054 at 20 sessions (early +0.063, late +0.037)
+  and +0.093 at 60 sessions (early +0.117, late +0.025); the top fifth beat the bottom fifth by
+  2.8% and 8.8%.
+- The families behind it took turns. `momentum` and `trend` worked in the early part and were
+  negative in the late part (from 2026-05-27); `value` and `stability` were the opposite;
+  `flow` and `accumulation` were positive in both. The weights that look best on the early
+  part (no `value`, no `stability`: top 20 +17.5% over the average at 60 sessions) lost 3.0% in
+  the late part, and the weights that look best on the late part (no `momentum`, no `trend`:
+  +6.3%) lost 4.9% in the early part. Any re-weighting chosen from this history is a bet on
+  which of the two periods comes next.
+- The weak spot is the size of the list, not the weights: the composite's top 20 beat the
+  average liquid stock by only 0.8% at 60 sessions (56% of sample dates), its top 50 by 3.9%
+  (76%) and its top 100 by 4.5% (85%). A 20-stock list is small enough that this difference
+  is within noise; the same caution applies to every preset's top-20 record.
+- Adding `accumulation` to the composite raised the rank correlation slightly (+0.059 and
+  +0.096) but did not improve the top 20, and its shareholder-distribution inputs have no
+  history to test, so it was not added.
+
+The worker runs it when there is no report for the current version, the newest one is at
+least 5 sessions old, or the presets' rules have changed since it (a fingerprint of every
+preset's filters, order and design date is stored in `report.rules`, so a new or edited preset
+gets its record on the next run), at most once per 6 hours (`FACTOR_STUDY_ENABLED`, default on), never
 between 08:00 and 15:00 Taipei on weekdays; a run that is still going when the session opens
 stops and starts again later, it gives up after 3 hours, and it ends its database read
 transaction between sample dates so it never holds table locks for the whole run. A run takes

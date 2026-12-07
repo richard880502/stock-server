@@ -94,6 +94,33 @@ PRESETS: list[dict[str, Any]] = [
         ],
     },
     {
+        "key": "potential_early",
+        "label": "潛力股・近月未漲",
+        "description": (
+            "潛力股的條件（法人近 60 個交易日持續淨買超、營收連續年增），"
+            "再加上近 20 個交易日漲跌在 ±8% 以內：想在近一個月還沒漲之前先看到名單時用。"
+            "多數入選股票前 60 日仍已有漲幅；連 60 日都沒漲的，過去並沒有比較好。"
+            "這組條件是看過歷史回測後才訂的，過去的成績會偏樂觀，之後的表現見選股頁的「過去表現」。"
+        ),
+        "sort": "potential",
+        "order": "desc",
+        "filters": [
+            {"key": "inst_flow_ratio_60d", "min": 0.0001},
+            {"key": "revenue_yoy_3m_pct", "min": 0.0001},
+            {"key": "ret_20d", "min": -8, "max": 8},
+            _LIQUID_2E7,
+        ],
+        "columns": [
+            "potential",
+            "inst_flow_ratio_60d",
+            "inst_buy_days_60d",
+            "revenue_growth_streak_months",
+            "revenue_yoy_3m_pct",
+            "ret_20d",
+            "ret_60d",
+        ],
+    },
+    {
         "key": "money_flow",
         "label": "資金流入",
         "description": "法人 20 日淨買超佔成交量為正，依資金流向分數排序。",

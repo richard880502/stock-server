@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from copy import deepcopy
 from datetime import UTC, date, datetime, time, timedelta
 from uuid import uuid4
 
@@ -342,6 +344,110 @@ async def test_a_preset_designed_on_this_history_reports_the_dates_after_it(
     assert other.designed_on is None and other.after_design_dates == 0
 
 
+async def test_a_report_says_how_far_each_list_had_risen_when_it_was_chosen(
+    ranked_market,
+) -> None:
+    report = await _service(ranked_market).run()
+    assert report is not None
+    records = [record for record in report.presets if record.key == "balanced"]
+    assert records
+    for record in records:
+        assert isinstance(record.entry_ret_20d_pct, float)
+        assert math.isfinite(record.entry_ret_20d_pct)
+        assert record.entry_ret_20d_pct == records[0].entry_ret_20d_pct
+        assert record.entry_ret_60d_pct == records[0].entry_ret_60d_pct
+    universe = report.universe_entry_ret_pct
+    assert isinstance(universe, dict) and "20" in universe
+    assert set(universe) <= {"20", "60"}
+    assert all(isinstance(value, float) for value in universe.values())
+
+
+async def test_a_report_measures_each_list_at_longer_sizes(ranked_market) -> None:
+    report = await _service(ranked_market).run()
+    assert report is not None
+    assert report.preset_sizes
+    keys = {preset["key"] for preset in study_module.PRESETS}
+    for record in report.preset_sizes:
+        assert record.top_n in study_module.WIDER_SIZES
+        assert record.horizon in maths.HORIZONS
+        assert record.key in keys
+        assert 0 <= record.win_share <= 1
+    # the longer list begins with the main one, so it holds at least as many stocks
+    balanced = {p.horizon: p for p in report.presets if p.key == "balanced"}
+    shared = [s for s in report.preset_sizes if s.key == "balanced" and s.horizon in balanced]
+    assert shared
+    for record in shared:
+        assert balanced[record.horizon].avg_count <= record.avg_count <= record.top_n
+
+
+async def test_a_longer_list_of_the_same_size_repeats_the_main_record(
+    ranked_market, monkeypatch
+) -> None:
+    monkeypatch.setattr(study_module, "WIDER_SIZES", (TOP_N,))
+    report = await _service(ranked_market).run()
+    assert report is not None
+    main = {p.horizon: p for p in report.presets if p.key == "balanced"}
+    sizes = {s.horizon: s for s in report.preset_sizes if s.key == "balanced"}
+    compared = 0
+    for horizon, record in main.items():
+        size = sizes.get(horizon)
+        if size is None:
+            continue
+        assert size.dates == record.dates
+        assert size.avg_count == record.avg_count
+        assert size.excess_pct == record.excess_pct
+        assert size.win_share == record.win_share
+        assert size.excess_early_pct == record.excess_early_pct
+        assert size.excess_late_pct == record.excess_late_pct
+        compared += 1
+    assert compared  # the same list measured twice gave the same record
+
+
+async def test_the_study_runs_again_when_a_presets_rules_change(
+    ranked_market, monkeypatch
+) -> None:
+    from quant_signal.application.factor_study import study_due
+
+    report = await _service(ranked_market).run()
+    assert report is not None
+    assert report.rules == study_module.study_rules()
+    assert await study_due(ranked_market) is False
+    changed = deepcopy(study_module.PRESETS)
+    changed[0]["filters"] = [*changed[0]["filters"], {"key": "ret_20d", "max": 5}]
+    monkeypatch.setattr(study_module, "PRESETS", changed)
+    assert await study_due(ranked_market) is True
+
+
+def test_study_rules_follow_the_filters_the_design_dates_and_the_list_size(monkeypatch) -> None:
+    base = study_module.study_rules()
+    assert isinstance(base, str) and base
+    assert study_module.study_rules() == base
+    with monkeypatch.context() as m:
+        m.setattr(study_module, "TOP_N", TOP_N + 1)
+        assert study_module.study_rules() != base
+    with monkeypatch.context() as m:
+        m.setattr(study_module, "WIDER_SIZES", (30,))
+        assert study_module.study_rules() != base
+    with monkeypatch.context() as m:
+        m.setattr(study_module, "PRESET_DESIGNED_ON", {"balanced": date(2026, 1, 1)})
+        assert study_module.study_rules() != base
+    with monkeypatch.context() as m:
+        changed = deepcopy(study_module.PRESETS)
+        changed[0]["order"] = "asc" if changed[0]["order"] == "desc" else "desc"
+        m.setattr(study_module, "PRESETS", changed)
+        assert study_module.study_rules() != base
+
+
+async def test_a_report_that_recorded_no_rules_is_redone(ranked_market) -> None:
+    from quant_signal.application.factor_study import study_due
+
+    report = await _service(ranked_market).run()
+    assert report is not None
+    ranked_market.factor_studies.clear()
+    await ranked_market.save_factor_study(report.model_copy(update={"rules": None}))
+    assert await study_due(ranked_market) is True
+
+
 async def test_too_few_sessions_gives_no_report() -> None:
     repo = MemoryQuantRepository()
     rows = _series("1000.TW", DAYS[:50], [0.0] * 50) + _series("2000.TWO", DAYS[:50], [0.0] * 50)
@@ -401,6 +507,9 @@ async def test_the_study_route_serves_the_current_report_and_the_notes(ranked_ma
         "curves",
         "history",
         "inputs",
+        "universe_entry_ret_pct",
+        "preset_sizes",
+        "rules",
     }
     assert body["notes"][0].startswith("過去表現是用歷史資料回算的結果")
 

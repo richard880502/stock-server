@@ -611,6 +611,7 @@ async def test_meta_lists_factors_metrics_presets_and_industries(repository) -> 
     assert list(presets) == [
         "balanced",
         "potential",
+        "potential_early",
         "money_flow",
         "quiet_accumulation",
         "big_holder_increase",
@@ -637,6 +638,13 @@ async def test_meta_lists_factors_metrics_presets_and_industries(repository) -> 
     assert presets["potential"]["filters"] == [
         {"key": "inst_flow_ratio_60d", "min": 0.0001},
         {"key": "revenue_yoy_3m_pct", "min": 0.0001},
+        {"key": "avg_turnover_20d", "min": 20000000},
+    ]
+    early = presets["potential_early"]
+    assert early["label"] == "潛力股・近月未漲" and early["sort"] == "potential"
+    assert early["filters"] == [
+        *presets["potential"]["filters"][:2],
+        {"key": "ret_20d", "min": -8, "max": 8},
         {"key": "avg_turnover_20d", "min": 20000000},
     ]
     assert factors["potential"]["label"] == "潛力（法人連續買、營收走高）"

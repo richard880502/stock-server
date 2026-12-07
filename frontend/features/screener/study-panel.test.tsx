@@ -159,6 +159,33 @@ const EMPTY_START_REPORT = {
   curves: [{ ...CURVE, start_excess_pct: [] }],
 } as unknown as ScreenerStudyReport;
 
+/** The same report with the entry-rise figures on both records and a universe comparison. */
+const ENTRY_REPORT = {
+  ...REPORT,
+  universe_entry_ret_pct: { "20": 0.1, "60": 4.8 },
+  presets: REPORT.presets.map((row) => ({ ...row, entry_ret_20d_pct: 11.5, entry_ret_60d_pct: 21.6 })),
+} as unknown as ScreenerStudyReport;
+
+/** The same report with a 20-day entry rise close to the universe figure. */
+const ENTRY_FLAT_REPORT = {
+  ...REPORT,
+  universe_entry_ret_pct: { "20": 0.1, "60": 4.8 },
+  presets: REPORT.presets.map((row) => ({ ...row, entry_ret_20d_pct: 1.3, entry_ret_60d_pct: 11.5 })),
+} as unknown as ScreenerStudyReport;
+
+/** The same report with a 20-day entry rise somewhere in between. */
+const ENTRY_MILD_REPORT = {
+  ...REPORT,
+  universe_entry_ret_pct: { "20": 0.1, "60": 4.8 },
+  presets: REPORT.presets.map((row) => ({ ...row, entry_ret_20d_pct: 6.0, entry_ret_60d_pct: 20.9 })),
+} as unknown as ScreenerStudyReport;
+
+/** The same report with only the 20-day entry figure and no universe comparison. */
+const ENTRY_ONLY_REPORT = {
+  ...REPORT,
+  presets: REPORT.presets.map((row) => ({ ...row, entry_ret_20d_pct: 11.5, entry_ret_60d_pct: null })),
+} as unknown as ScreenerStudyReport;
+
 const html = (node: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(node);
 
 describe("PresetRecord", () => {
@@ -225,6 +252,74 @@ describe("PresetRecord", () => {
     expect(out).toContain("訂下條件後還沒有可計算的取樣日");
     expect(out).not.toContain("訂下條件後的");
     expect(out).toContain("sc-record-insample");
+  });
+  it("leaves the entry-rise line out when the records carry no such figure", () => {
+    const out = html(createElement(PresetRecord, { report: REPORT, presetKey: "money_flow", presetLabel: "資金流入" }));
+    expect(out).not.toContain("sc-record-entry");
+  });
+  it("shows how far the picks had already risen when they were picked", () => {
+    const out = html(
+      createElement(PresetRecord, { report: ENTRY_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(out).toContain("sc-record-entry");
+    expect(out).toContain("+11.5%");
+    expect(out).toContain("+21.6%");
+    expect(out).toContain("+0.1%");
+    expect(out).toContain("+4.8%");
+    expect(out).toContain("屬於已經漲了一段才入選的名單");
+  });
+  it("says the list had not risen much when the gap to the universe is small", () => {
+    const out = html(
+      createElement(PresetRecord, { report: ENTRY_FLAT_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(out).toContain("入選時大多還沒明顯上漲");
+  });
+  it("says the list had risen a little when the gap is in between", () => {
+    const out = html(
+      createElement(PresetRecord, { report: ENTRY_MILD_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(out).toContain("入選時已經小漲");
+  });
+  it("leaves out the 60-day and universe parts when those fields are missing", () => {
+    const out = html(
+      createElement(PresetRecord, { report: ENTRY_ONLY_REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(out).toContain("+11.5%");
+    expect(out).not.toContain("前 60 個交易日");
+    expect(out).not.toContain("同期全體流動股");
+  });
+  it("shows the preset's record at longer list sizes", () => {
+    const sized = {
+      ...REPORT,
+      params: { ...REPORT.params, top_n: 20 },
+      preset_sizes: [
+        { key: "money_flow", horizon: 20, top_n: 50, dates: 96, avg_count: 50, excess_pct: 3.9, win_share: 0.76, excess_early_pct: 1.1, excess_late_pct: 2.1 },
+        { key: "money_flow", horizon: 20, top_n: 100, dates: 96, avg_count: 100, excess_pct: 4.5, win_share: 0.85, excess_early_pct: 1.4, excess_late_pct: 2.6 },
+      ],
+    } as unknown as ScreenerStudyReport;
+    const out = html(createElement(PresetRecord, { report: sized, presetKey: "money_flow", presetLabel: "資金流入" }));
+    expect(out).toContain("sc-record-sizes");
+    expect(out).toContain("名單放寬");
+    expect(out).toContain("+3.90%");
+    expect(out).toContain("76%");
+    expect(out).toContain("+4.50%");
+    expect(out).toContain("85%");
+  });
+  it("says how many stocks were really listed and leaves the line out without preset_sizes", () => {
+    const thin = {
+      ...REPORT,
+      params: { ...REPORT.params, top_n: 20 },
+      preset_sizes: [
+        { key: "money_flow", horizon: 20, top_n: 50, dates: 96, avg_count: 31, excess_pct: 3.9, win_share: 0.76, excess_early_pct: 1.1, excess_late_pct: 2.1 },
+      ],
+    } as unknown as ScreenerStudyReport;
+    const out = html(createElement(PresetRecord, { report: thin, presetKey: "money_flow", presetLabel: "資金流入" }));
+    expect(out).toContain("實際平均");
+    expect(out).toContain("31");
+    const plain = html(
+      createElement(PresetRecord, { report: REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(plain).not.toContain("sc-record-sizes");
   });
 });
 

@@ -5,6 +5,7 @@ import type {
   StudyCurvePoint,
   StudyMetricRecord,
   StudySelectionRecord,
+  StudySizeRecord,
 } from "@/lib/api/types";
 import {
   STUDY_HORIZONS,
@@ -17,6 +18,7 @@ import {
   icInconsistent,
   presetCurve,
   presetRecord,
+  presetSizes,
   selectionVerdict,
   studyRows,
   THIN_SAMPLE_DATES,
@@ -103,6 +105,19 @@ const curve = (overrides: Partial<StudyCurve> = {}): StudyCurve => ({
   ...overrides,
 });
 
+const size = (overrides: Partial<StudySizeRecord> = {}): StudySizeRecord => ({
+  key: "momentum",
+  top_n: 50,
+  horizon: 20,
+  dates: 120,
+  avg_count: 50,
+  excess_pct: 3.9,
+  win_share: 0.76,
+  excess_early_pct: 1.1,
+  excess_late_pct: 2.1,
+  ...overrides,
+});
+
 const report = (overrides: Partial<ScreenerStudyReport> = {}): ScreenerStudyReport => ({
   id: "study-2024-06-28",
   version: "1",
@@ -158,6 +173,42 @@ describe("presetCurve", () => {
     expect(presetCurve(source, "momentum")?.key).toBe("momentum");
     expect(presetCurve(source, "value")?.points).toHaveLength(3);
     expect(presetCurve(source, "value")?.total_return_pct).toBe(50);
+  });
+});
+
+describe("presetSizes", () => {
+  it("is empty without a report, without a preset, or without preset_sizes", () => {
+    expect(presetSizes(null, "momentum", 20)).toEqual([]);
+    expect(presetSizes(report(), null, 20)).toEqual([]);
+    expect(presetSizes(report(), "momentum", 20)).toEqual([]);
+  });
+
+  it("keeps only the selected preset and horizon, sorted by top_n", () => {
+    const source = report({
+      preset_sizes: [
+        size({ key: "momentum", top_n: 100, avg_count: 100 }),
+        size({ key: "momentum", top_n: 50, avg_count: 50 }),
+        size({ key: "value", top_n: 50, avg_count: 50 }),
+        size({ key: "momentum", top_n: 50, horizon: 60, avg_count: 50 }),
+      ],
+    });
+    expect(presetSizes(source, "momentum", 20).map((row) => row.top_n)).toEqual([50, 100]);
+  });
+
+  it("drops a longer list that is not really longer than the one already shown", () => {
+    const thin = report({
+      preset_sizes: [size({ top_n: 50, avg_count: 50 }), size({ top_n: 100, avg_count: 55 })],
+    });
+    expect(presetSizes(thin, "momentum", 20).map((row) => row.top_n)).toEqual([50]);
+    const wide = report({
+      preset_sizes: [size({ top_n: 50, avg_count: 50 }), size({ top_n: 100, avg_count: 100 })],
+    });
+    expect(presetSizes(wide, "momentum", 20).map((row) => row.top_n)).toEqual([50, 100]);
+  });
+
+  it("drops a top 50 row when the preset only has 21 matches", () => {
+    const source = report({ preset_sizes: [size({ top_n: 50, avg_count: 21 })] });
+    expect(presetSizes(source, "momentum", 20)).toEqual([]);
   });
 });
 

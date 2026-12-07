@@ -768,6 +768,10 @@ export type StudySelectionRecord = {
   /** Sample dates after `designed_on` (the only fair test), and the mean excess on them. */
   after_design_dates?: number;
   excess_after_design_pct?: number | null;
+  /** Mean over the sample dates of the picks' median return over the 20 / 60 sessions before
+   *  they were picked, percent: how far the list had already risen when it was chosen. */
+  entry_ret_20d_pct?: number | null;
+  entry_ret_60d_pct?: number | null;
 };
 
 /** A preset's top-N list held and rebalanced over the sample period; both series start at 1. */
@@ -792,6 +796,20 @@ export type StudyCurve = {
   period_win_share: number | null;
 };
 
+/** A preset's list cut at a larger size than the main record's (top 50, top 100). */
+export type StudySizeRecord = {
+  key: string;
+  top_n: number;
+  horizon: number;
+  dates: number;
+  /** Stocks really listed on average; below `top_n` when the preset has fewer matches. */
+  avg_count: number;
+  excess_pct: number;
+  win_share: number;
+  excess_early_pct: number | null;
+  excess_late_pct: number | null;
+};
+
 export type ScreenerStudyReport = {
   id: string;
   version: string;
@@ -803,6 +821,10 @@ export type ScreenerStudyReport = {
   metrics: StudyMetricRecord[];
   presets: StudySelectionRecord[];
   curves?: StudyCurve[];
+  /** The same figure for every liquid stock, keyed by "20" and "60". */
+  universe_entry_ret_pct?: Record<string, number> | null;
+  /** The same preset lists cut at 50 and 100 stocks instead of `params.top_n`. */
+  preset_sizes?: StudySizeRecord[];
 };
 
 export type ScreenerStudyResponse = { report: ScreenerStudyReport | null; notes: string[] };
