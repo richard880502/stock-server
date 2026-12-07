@@ -768,6 +768,10 @@ export type StudySelectionRecord = {
   /** Sample dates after `designed_on` (the only fair test), and the mean excess on them. */
   after_design_dates?: number;
   excess_after_design_pct?: number | null;
+  /** Mean over the sample dates of the picks' median return over the 20 / 60 sessions before
+   *  they were picked, percent: how far the list had already risen when it was chosen. */
+  entry_ret_20d_pct?: number | null;
+  entry_ret_60d_pct?: number | null;
 };
 
 /** A preset's top-N list held and rebalanced over the sample period; both series start at 1. */
@@ -803,6 +807,8 @@ export type ScreenerStudyReport = {
   metrics: StudyMetricRecord[];
   presets: StudySelectionRecord[];
   curves?: StudyCurve[];
+  /** The same figure for every liquid stock, keyed by "20" and "60". */
+  universe_entry_ret_pct?: Record<string, number> | null;
 };
 
 export type ScreenerStudyResponse = { report: ScreenerStudyReport | null; notes: string[] };

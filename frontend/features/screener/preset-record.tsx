@@ -26,6 +26,48 @@ function AfterDesignLine({ record }: { record: StudySelectionRecord }) {
   );
 }
 
+/** How far the picks had already risen on the sessions before they were picked; nothing for old reports. */
+function EntryRiseLine({ record, report }: { record: StudySelectionRecord; report: ScreenerStudyReport }) {
+  const entry20 = record.entry_ret_20d_pct;
+  if (typeof entry20 !== "number") return null;
+  const entry60 = record.entry_ret_60d_pct;
+  const universe = report.universe_entry_ret_pct;
+  const universe20 = universe?.["20"];
+  const universe60 = universe?.["60"];
+  const has60 = typeof entry60 === "number";
+  const hasUniverse = typeof universe20 === "number";
+  const hasUniverse60 = hasUniverse && has60 && typeof universe60 === "number";
+  const gap = entry20 - (typeof universe20 === "number" ? universe20 : 0);
+  const closing =
+    gap >= 10
+      ? "屬於已經漲了一段才入選的名單。"
+      : gap <= 3
+        ? "入選時大多還沒明顯上漲。"
+        : "入選時已經小漲。";
+  return (
+    <p className="note sc-record-entry">
+      選出當下，名單內的股票前 20 個交易日已漲跌 <span className="num">{formatStudyPct(entry20, 1)}</span>
+      {has60 ? (
+        <>
+          、前 60 個交易日 <span className="num">{formatStudyPct(entry60, 1)}</span>
+        </>
+      ) : null}
+      {hasUniverse ? (
+        <>
+          （同期全體流動股 <span className="num">{formatStudyPct(universe20, 1)}</span>
+          {hasUniverse60 ? (
+            <>
+              ／<span className="num">{formatStudyPct(universe60, 1)}</span>
+            </>
+          ) : null}
+          ）
+        </>
+      ) : null}
+      。{closing}
+    </p>
+  );
+}
+
 /** The selected preset's past record at 20 and 60 sessions; nothing until a record exists. */
 export function PresetRecord({
   report,
@@ -62,6 +104,7 @@ export function PresetRecord({
           {`這組條件是 ${designedOn} 看過這段歷史資料後才訂的，所以下面的成績屬於「樣本內」，會偏樂觀；真正的考驗是訂下條件之後的日子。`}
         </p>
       )}
+      <EntryRiseLine record={main} report={report} />
       <dl className="sc-record-grid">
         {records.map((record) => (
           <div className="sc-record-item" key={record.horizon}>
