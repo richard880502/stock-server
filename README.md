@@ -1219,6 +1219,29 @@ What was measured on 2026-12-07 on 67 sample dates (2025-07-28 to 2026-12-04):
 The history is about a year and a half and mostly a rising market, and many variants were tried,
 so these figures are a description of the past, not a forecast.
 
+**Should the composite weights change?** Checked on 2026-12-07 on the same 67 sample dates, after
+the valuation history was backfilled; the answer was no, and the weights (`COMPOSITE_WEIGHTS`)
+were left as they are.
+
+- As a ranking of the whole liquid universe the composite held up in both parts of the sample:
+  rank correlation with the forward return +0.054 at 20 sessions (early +0.063, late +0.037)
+  and +0.093 at 60 sessions (early +0.117, late +0.025); the top fifth beat the bottom fifth by
+  2.8% and 8.8%.
+- The families behind it took turns. `momentum` and `trend` worked in the early part and were
+  negative in the late part (from 2026-05-27); `value` and `stability` were the opposite;
+  `flow` and `accumulation` were positive in both. The weights that look best on the early
+  part (no `value`, no `stability`: top 20 +17.5% over the average at 60 sessions) lost 3.0% in
+  the late part, and the weights that look best on the late part (no `momentum`, no `trend`:
+  +6.3%) lost 4.9% in the early part. Any re-weighting chosen from this history is a bet on
+  which of the two periods comes next.
+- The weak spot is the size of the list, not the weights: the composite's top 20 beat the
+  average liquid stock by only 0.8% at 60 sessions (56% of sample dates), its top 50 by 3.9%
+  (76%) and its top 100 by 4.5% (85%). A 20-stock list is small enough that this difference
+  is within noise; the same caution applies to every preset's top-20 record.
+- Adding `accumulation` to the composite raised the rank correlation slightly (+0.059 and
+  +0.096) but did not improve the top 20, and its shareholder-distribution inputs have no
+  history to test, so it was not added.
+
 The worker runs it when there is no report for the current version, the newest one is at
 least 5 sessions old, or the presets' rules have changed since it (a fingerprint of every
 preset's filters, order and design date is stored in `report.rules`, so a new or edited preset
