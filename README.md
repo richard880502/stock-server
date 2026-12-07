@@ -1171,7 +1171,12 @@ the next 5 / 20 / 60 sessions, starting from the close of the session after the 
   `entry_ret_60d_pct`, the mean over the sample dates of the picks' median return over the
   20 / 60 sessions before they were picked (how far the list had already risen when it was
   chosen); `report.universe_entry_ret_pct` (`"20"`, `"60"`) gives the same figure for the whole
-  liquid universe. The page shows them above the record.
+  liquid universe. The page shows them above the record. `report.preset_sizes` holds the same
+  lists cut at 50 and 100 stocks instead of 20 (`key`, `top_n`, `horizon`, `dates`, `avg_count`,
+  `excess_pct`, `win_share`, `excess_early_pct`, `excess_late_pct`): a 20-stock list is small
+  enough for a few stocks to decide its result, so the page shows the longer cuts next to it.
+  A preset with fewer matches than the size lists them all, and `avg_count` says how many
+  that was.
 
 A day only one of the two markets published is not a complete session and is not a sample date,
 but a stock's move on such a day is carried into its next session, so no return is lost. A stock

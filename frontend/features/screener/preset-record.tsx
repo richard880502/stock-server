@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import type { ScreenerStudyReport, StudySelectionRecord } from "@/lib/api/types";
 import { PresetCurve } from "./preset-curve";
 import {
@@ -5,6 +6,7 @@ import {
   formatStudyPct,
   presetCurve,
   presetRecord,
+  presetSizes,
   selectionVerdict,
   VERDICT_TEXT,
   verdictTone,
@@ -68,6 +70,38 @@ function EntryRiseLine({ record, report }: { record: StudySelectionRecord; repor
   );
 }
 
+/** The preset's record at longer list sizes; nothing when the report has no such rows. */
+function SizesLine({
+  report,
+  presetKey,
+  horizon,
+}: {
+  report: ScreenerStudyReport;
+  presetKey: string;
+  horizon: number;
+}) {
+  const rows = presetSizes(report, presetKey, horizon);
+  if (rows.length === 0) return null;
+  return (
+    <span className="num sc-record-sizes">
+      名單放寬：
+      {rows.map((row, index) => {
+        const tone = row.excess_pct > 0 ? "tone-up" : row.excess_pct < 0 ? "tone-down" : "tone-flat";
+        const label =
+          row.avg_count < row.top_n * 0.9
+            ? `前 ${row.top_n} 檔（實際平均 ${Math.round(row.avg_count)} 檔）`
+            : `前 ${row.top_n} 檔`;
+        return (
+          <Fragment key={row.top_n}>
+            {index > 0 ? "、" : null}
+            {label} <span className={tone}>{formatStudyPct(row.excess_pct)}</span>（勝率 {formatShare(row.win_share)}）
+          </Fragment>
+        );
+      })}
+    </span>
+  );
+}
+
 /** The selected preset's past record at 20 and 60 sessions; nothing until a record exists. */
 export function PresetRecord({
   report,
@@ -122,6 +156,7 @@ export function PresetRecord({
               <span className="num">
                 前段 {formatStudyPct(record.excess_early_pct)} · 後段 {formatStudyPct(record.excess_late_pct)}
               </span>
+              <SizesLine report={report} presetKey={presetKey} horizon={record.horizon} />
               {record.independent_net_excess_pct !== null && (
                 <span className="num">
                   不重疊 {record.independent_dates} 期、扣成本後 {formatStudyPct(record.independent_net_excess_pct)}，勝率{" "}

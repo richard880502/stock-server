@@ -5,6 +5,7 @@ import type {
   StudyCurvePoint,
   StudyMetricRecord,
   StudySelectionRecord,
+  StudySizeRecord,
 } from "@/lib/api/types";
 
 export const STUDY_HORIZONS = [5, 20, 60] as const;
@@ -19,6 +20,26 @@ export function presetRecord(
 ): StudySelectionRecord | null {
   if (!report || !preset) return null;
   return report.presets.find((row) => row.key === preset && row.horizon === horizon) ?? null;
+}
+
+/** The preset's record at longer list sizes (top 50, top 100), sorted by top_n. */
+export function presetSizes(
+  report: ScreenerStudyReport | null,
+  presetKey: string | null,
+  horizon: number,
+): StudySizeRecord[] {
+  if (!report || !presetKey || !report.preset_sizes) return [];
+  let shown = report.params.top_n;
+  const kept: StudySizeRecord[] = [];
+  const rows = report.preset_sizes
+    .filter((row) => row.key === presetKey && row.horizon === horizon)
+    .sort((a, b) => a.top_n - b.top_n);
+  for (const row of rows) {
+    if (row.avg_count < shown * 1.2) continue;
+    kept.push(row);
+    shown = row.avg_count;
+  }
+  return kept;
 }
 
 /** The preset's equity curve, or null (older reports have none). */

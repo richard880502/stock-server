@@ -796,6 +796,20 @@ export type StudyCurve = {
   period_win_share: number | null;
 };
 
+/** A preset's list cut at a larger size than the main record's (top 50, top 100). */
+export type StudySizeRecord = {
+  key: string;
+  top_n: number;
+  horizon: number;
+  dates: number;
+  /** Stocks really listed on average; below `top_n` when the preset has fewer matches. */
+  avg_count: number;
+  excess_pct: number;
+  win_share: number;
+  excess_early_pct: number | null;
+  excess_late_pct: number | null;
+};
+
 export type ScreenerStudyReport = {
   id: string;
   version: string;
@@ -809,6 +823,8 @@ export type ScreenerStudyReport = {
   curves?: StudyCurve[];
   /** The same figure for every liquid stock, keyed by "20" and "60". */
   universe_entry_ret_pct?: Record<string, number> | null;
+  /** The same preset lists cut at 50 and 100 stocks instead of `params.top_n`. */
+  preset_sizes?: StudySizeRecord[];
 };
 
 export type ScreenerStudyResponse = { report: ScreenerStudyReport | null; notes: string[] };

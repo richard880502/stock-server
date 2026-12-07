@@ -288,6 +288,39 @@ describe("PresetRecord", () => {
     expect(out).not.toContain("前 60 個交易日");
     expect(out).not.toContain("同期全體流動股");
   });
+  it("shows the preset's record at longer list sizes", () => {
+    const sized = {
+      ...REPORT,
+      params: { ...REPORT.params, top_n: 20 },
+      preset_sizes: [
+        { key: "money_flow", horizon: 20, top_n: 50, dates: 96, avg_count: 50, excess_pct: 3.9, win_share: 0.76, excess_early_pct: 1.1, excess_late_pct: 2.1 },
+        { key: "money_flow", horizon: 20, top_n: 100, dates: 96, avg_count: 100, excess_pct: 4.5, win_share: 0.85, excess_early_pct: 1.4, excess_late_pct: 2.6 },
+      ],
+    } as unknown as ScreenerStudyReport;
+    const out = html(createElement(PresetRecord, { report: sized, presetKey: "money_flow", presetLabel: "資金流入" }));
+    expect(out).toContain("sc-record-sizes");
+    expect(out).toContain("名單放寬");
+    expect(out).toContain("+3.90%");
+    expect(out).toContain("76%");
+    expect(out).toContain("+4.50%");
+    expect(out).toContain("85%");
+  });
+  it("says how many stocks were really listed and leaves the line out without preset_sizes", () => {
+    const thin = {
+      ...REPORT,
+      params: { ...REPORT.params, top_n: 20 },
+      preset_sizes: [
+        { key: "money_flow", horizon: 20, top_n: 50, dates: 96, avg_count: 31, excess_pct: 3.9, win_share: 0.76, excess_early_pct: 1.1, excess_late_pct: 2.1 },
+      ],
+    } as unknown as ScreenerStudyReport;
+    const out = html(createElement(PresetRecord, { report: thin, presetKey: "money_flow", presetLabel: "資金流入" }));
+    expect(out).toContain("實際平均");
+    expect(out).toContain("31");
+    const plain = html(
+      createElement(PresetRecord, { report: REPORT, presetKey: "money_flow", presetLabel: "資金流入" }),
+    );
+    expect(plain).not.toContain("sc-record-sizes");
+  });
 });
 
 describe("PresetCurve", () => {
