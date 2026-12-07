@@ -12,6 +12,7 @@ from quant_signal.quant.factor_study import (
     MetricDay,
     PickDay,
     forward_return,
+    median_by_date,
     metric_day,
     pick_day,
     sample_indexes,
@@ -376,3 +377,31 @@ def test_summarize_selection_counts_a_flat_universe_as_down() -> None:
     assert summary.down_market_dates == 6
     assert summary.excess_down_market_pct == pytest.approx(2.0)
     assert summary.raw_down_market_pct == pytest.approx(2.0)
+
+
+def test_median_by_date_averages_the_date_medians() -> None:
+    # The medians are 3.0 and 30.0, so the mean of the two medians is 16.5.
+    lists = [[1.0, 2.0, 3.0, 4.0, 5.0], [10.0, 20.0, 30.0, 40.0, 100.0]]
+    assert median_by_date(lists) == pytest.approx(16.5)
+
+
+def test_median_by_date_ignores_unusable_values() -> None:
+    messy = [1.0, 2.0, 3.0, 4.0, 5.0, None, math.nan, math.inf, -math.inf, True, False]
+    assert median_by_date([messy, [10.0, 20.0, 30.0, 40.0, 50.0]]) == pytest.approx(16.5)
+
+
+def test_median_by_date_skips_short_dates() -> None:
+    # The first date has only three usable values, so only the second one counts.
+    lists = [[1.0, 2.0, 3.0], [10.0, 20.0, 30.0, 40.0, 50.0]]
+    assert median_by_date(lists) == pytest.approx(30.0)
+
+
+def test_median_by_date_needs_a_counting_date() -> None:
+    assert median_by_date([[1.0, 2.0], [3.0]]) is None
+    assert median_by_date([]) is None
+
+
+def test_median_by_date_min_values_is_configurable() -> None:
+    lists = [[7.0], [1.0, 2.0, 3.0, 4.0, 5.0]]
+    assert median_by_date(lists, min_values=1) == pytest.approx(5.0)
+    assert median_by_date(lists) == pytest.approx(3.0)

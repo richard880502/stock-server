@@ -1142,8 +1142,11 @@ holiday week and the partial week, streaks, shares, ranking, REST) and
 
 `GET /api/v1/market/screener` ranks every listed and OTC stock on a daily snapshot of about
 75 metrics, eight 0-100 family scores (`momentum`, `trend`, `flow`, `accumulation`,
-`fundamental`, `value`, `stability`, `potential`), a composite and 13 presets. `potential`
-(法人近 60 日連續買超 + 營收連續年增，三項都要有值) is not part of the composite. The stored
+`fundamental`, `value`, `stability`, `potential`), a composite and 14 presets. `potential`
+(法人近 60 日連續買超 + 營收連續年增，三項都要有值) is not part of the composite. The
+`potential_early` preset (潛力股・近月未漲) is `potential` with one more rule, the 20-session
+return within ±8%, for people who want the list before the price has moved in the last month.
+The stored scores change shape with the version (`screener_v3`); older versions are dropped.
 scores change shape with the version (`screener_v3`); older versions are dropped.
 
 ```bash
@@ -1164,7 +1167,11 @@ the next 5 / 20 / 60 sessions, starting from the close of the session after the 
   a figure over non-overlapping windows net of about 0.585% round-trip cost. It also gives the
   figures on sample dates when the market itself fell (`down_market_dates`,
   `raw_down_market_pct`, `excess_down_market_pct`) and rose (`up_market_dates`,
-  `excess_up_market_pct`).
+  `excess_up_market_pct`). Each preset record also has `entry_ret_20d_pct` and
+  `entry_ret_60d_pct`, the mean over the sample dates of the picks' median return over the
+  20 / 60 sessions before they were picked (how far the list had already risen when it was
+  chosen); `report.universe_entry_ret_pct` (`"20"`, `"60"`) gives the same figure for the whole
+  liquid universe. The page shows them above the record.
 
 A day only one of the two markets published is not a complete session and is not a sample date,
 but a stock's move on such a day is carried into its next session, so no return is lost. A stock
@@ -1189,11 +1196,28 @@ The preset lists are taken from all stocks under each preset's own filters (thei
 floors differ and can be below NT$20M), while the benchmark is the NT$20M liquid universe;
 small, illiquid names cost more to trade than the figures assume.
 
-The `potential` preset's rules were chosen on 2026-12-05 after looking at this same history, so
-its record up to that date is in-sample and flatters it. Its preset records carry
-`designed_on`, `after_design_dates` and `excess_after_design_pct` (the sample dates after the
-design date, the only fair test); the page says so above the record. Other presets have
-`designed_on: null`.
+`potential` (rules chosen 2026-12-05) and `potential_early` (2026-12-07) were both chosen after
+looking at this same history, so their records up to those dates are in-sample and flatter them.
+Their preset records carry `designed_on`, `after_design_dates` and `excess_after_design_pct`
+(the sample dates after the design date, the only fair test); the page says so above the record.
+Other presets have `designed_on: null`.
+
+What was measured on 2026-12-07 on 67 sample dates (2025-07-28 to 2026-12-04):
+
+- the default composite list had already risen about 11% in the 20 sessions before it was picked
+  (the average liquid stock: about 0%), `momentum` about 54%, `potential` about 6%;
+- limiting `potential` to stocks whose 20-session return is within ±8% kept most of the record:
+  +1.9% (20 sessions) and +6.8% (60 sessions) over the average liquid stock, against +3.0% and
+  +7.7% for `potential`; positive in both the early and the late part of the sample; about half
+  of its names are not in the `potential` list;
+- limiting the 60-session return or the distance above the 60-day average instead removed most
+  of the edge (about +1% to +2% at 60 sessions, about zero in the early part), so that was not
+  made a preset;
+- the same rules restricted to small companies (market value up to NT$30bn) showed no edge in
+  this period; the edge came from larger companies.
+
+The history is about a year and a half and mostly a rising market, and many variants were tried,
+so these figures are a description of the past, not a forecast.
 
 The worker runs it when there is no report for the current version or the newest one is at
 least 5 sessions old, at most once per 6 hours (`FACTOR_STUDY_ENABLED`, default on), never
