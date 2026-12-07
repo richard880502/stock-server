@@ -146,6 +146,10 @@
   padding-left: 0.6rem;
 }
 
+.sc-record-entry {
+  margin: 0 0 0.75rem;
+}
+
 .sc-curve {
   display: flex;
   flex-direction: column;

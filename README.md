@@ -1219,8 +1219,10 @@ What was measured on 2026-12-07 on 67 sample dates (2025-07-28 to 2026-12-04):
 The history is about a year and a half and mostly a rising market, and many variants were tried,
 so these figures are a description of the past, not a forecast.
 
-The worker runs it when there is no report for the current version or the newest one is at
-least 5 sessions old, at most once per 6 hours (`FACTOR_STUDY_ENABLED`, default on), never
+The worker runs it when there is no report for the current version, the newest one is at
+least 5 sessions old, or the presets' rules have changed since it (a fingerprint of every
+preset's filters, order and design date is stored in `report.rules`, so a new or edited preset
+gets its record on the next run), at most once per 6 hours (`FACTOR_STUDY_ENABLED`, default on), never
 between 08:00 and 15:00 Taipei on weekdays; a run that is still going when the session opens
 stops and starts again later, it gives up after 3 hours, and it ends its database read
 transaction between sample dates so it never holds table locks for the whole run. A run takes
