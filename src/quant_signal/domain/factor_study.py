@@ -81,6 +81,10 @@ class SelectionRecord(BaseModel):
     designed_on: date | None = None
     after_design_dates: int = 0
     excess_after_design_pct: float | None = None
+    # How far the list had already risen when it was chosen: the mean over the sample dates of
+    # the picks' median return over the 20 / 60 sessions before the pick, percent.
+    entry_ret_20d_pct: float | None = None
+    entry_ret_60d_pct: float | None = None
 
 
 class CurvePoint(BaseModel):
@@ -136,3 +140,9 @@ class FactorStudyReport(BaseModel):
     # when the run started; the study runs again once a feed has grown well past this. None
     # for a report computed before this was recorded.
     inputs: dict[str, int] | None = None
+    # The same "already risen" figure as ``SelectionRecord.entry_ret_*`` for the whole liquid
+    # universe, keyed by "20" and "60".
+    universe_entry_ret_pct: dict[str, float] | None = None
+    # A fingerprint of the presets' rules the lists were made with (``study_rules``); the study
+    # runs again when the rules have changed. None for a report computed before this.
+    rules: str | None = None

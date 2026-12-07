@@ -10,6 +10,8 @@ here changes a score or a preset: it is a record of the past, not a prediction.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import math
 import time
@@ -57,7 +59,10 @@ MIN_CURVE_PERIODS = 6  # holding periods a curve needs before it is shown
 
 # Presets whose rules were chosen after looking at the history up to that day: their record up
 # to it is in-sample (it flatters them), only the sample dates after it are a fair test.
-PRESET_DESIGNED_ON = {"potential": date(2026, 12, 5)}
+PRESET_DESIGNED_ON = {"potential": date(2026, 12, 5), "potential_early": date(2026, 12, 7)}
+# The picks' own figures a preset record reports as "already risen when chosen": the horizon
+# they are stored under and the snapshot metric (a return over that many sessions, percent).
+ENTRY_METRICS = ((20, "ret_20d"), (60, "ret_60d"))
 ALL_SESSIONS = 1_000_000  # "every stored session" for the calendar and history reads
 
 _EXCHANGES = ("twse", "tpex")
@@ -125,11 +130,34 @@ def inputs_grown(
     return newest is None or now - newest >= INPUT_QUIET
 
 
+def study_rules() -> str:
+    """A fingerprint of what the study measures for the presets: each one's filters, order and
+    design date, and the list size. A report made under other rules is redone."""
+    spec = {
+        "top_n": TOP_N,
+        "entry": [list(item) for item in ENTRY_METRICS],
+        "presets": [
+            [
+                preset["key"],
+                preset["sort"],
+                preset["order"],
+                preset["filters"],
+                preset["exclude_risk"],
+                str(PRESET_DESIGNED_ON.get(preset["key"], "")),
+            ]
+            for preset in PRESETS
+        ],
+    }
+    text = json.dumps(spec, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
 async def study_due(repository: StudyRepository, now: datetime | None = None) -> bool:
     """True when there is no report for the current screener version, when the newest one has
-    no stored panel days or no record of how far back each metric goes, when at least
-    ``STEP`` complete sessions have passed since the newest report's ``as_of``, or when a
-    backfill has added history to an input feed since the report (see ``inputs_grown``)."""
+    no stored panel days or no record of how far back each metric goes, when the presets'
+    rules have changed since it (``study_rules``), when at least ``STEP`` complete sessions
+    have passed since the newest report's ``as_of``, or when a backfill has added history to
+    an input feed since the report (see ``inputs_grown``)."""
     latest = await repository.latest_factor_study(VERSION)
     if latest is None:
         return True
@@ -137,6 +165,8 @@ async def study_due(repository: StudyRepository, now: datetime | None = None) ->
         return True  # the first run after the strategy lab was added stores the panel
     if latest.history is None:
         return True  # computed before each metric's history was recorded
+    if latest.rules != study_rules():
+        return True  # a preset was added or changed: its record and curve are not there yet
     calendar = await repository.market_session_calendar(date.max, maths.STEP * 4)
     newer = {
         item.trading_date
@@ -338,6 +368,7 @@ class FactorStudyService:
                                 PRESET_DESIGNED_ON.get(preset["key"]),
                                 acc.pick_days.get((preset["key"], horizon), []),
                             ),
+                            **acc.entry_rise(preset["key"]),
                         )
                     )
         curves = await asyncio.to_thread(
@@ -374,6 +405,8 @@ class FactorStudyService:
             curves=curves,
             history=acc.history(used),
             inputs=inputs,
+            universe_entry_ret_pct=acc.universe_entry_rise(),
+            rules=study_rules(),
         )
         await self.repository.save_factor_study(report)
         await self.repository.prune_factor_studies(VERSION, KEEP_REPORTS)
@@ -412,6 +445,10 @@ class _Accumulator:
         # What was held: the universe and every preset's list, per sample date (symbols only).
         self.universe_days: list[tuple[date, tuple[str, ...]]] = []
         self.list_days: dict[str, list[tuple[date, tuple[str, ...]]]] = {}
+        # Per (preset, metric of ENTRY_METRICS) and for the universe per metric: the stocks'
+        # values on each sample date, to say how far a list had risen when it was chosen.
+        self.entry_values: dict[tuple[str, str], list[list[object]]] = {}
+        self.universe_entry: dict[str, list[list[object]]] = {}
         self._score_keys = set(score_keys)
 
     def add_day(
@@ -454,6 +491,14 @@ class _Accumulator:
             self.value_counts[key].append(count)
         for key, picked in lists.items():
             self.list_days.setdefault(key, []).append((day, tuple(row.symbol for row in picked)))
+        for _, metric in ENTRY_METRICS:
+            self.universe_entry.setdefault(metric, []).append(
+                [row.metrics.get(metric) for row in universe]
+            )
+            for key, picked in lists.items():
+                self.entry_values.setdefault((key, metric), []).append(
+                    [row.metrics.get(metric) for row in picked]
+                )
         columns = {key: self._column(key, universe) for key in self.keys}
         for h, horizon in enumerate(maths.HORIZONS):
             known = [None if math.isnan(value) else float(value) for value in grid[:, h]]
@@ -482,6 +527,23 @@ class _Accumulator:
             start = history_start(days, counts)
             if start is not None:
                 found[key] = start
+        return found
+
+    def entry_rise(self, preset: str) -> dict[str, float | None]:
+        """The ``entry_ret_*`` fields of one preset's records (None where no date counts)."""
+        found: dict[str, float | None] = {}
+        for sessions, metric in ENTRY_METRICS:
+            value = maths.median_by_date(self.entry_values.get((preset, metric), []))
+            found[f"entry_ret_{sessions}d_pct"] = None if value is None else round(value, 4)
+        return found
+
+    def universe_entry_rise(self) -> dict[str, float]:
+        """The same figure for the whole universe, keyed by the sessions looked back."""
+        found: dict[str, float] = {}
+        for sessions, metric in ENTRY_METRICS:
+            value = maths.median_by_date(self.universe_entry.get(metric, []))
+            if value is not None:
+                found[str(sessions)] = round(value, 4)
         return found
 
     def _column(self, key: str, universe: list[SnapshotRow]) -> list[float | None]:
