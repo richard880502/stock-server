@@ -87,6 +87,23 @@ class SelectionRecord(BaseModel):
     entry_ret_60d_pct: float | None = None
 
 
+class SizeRecord(BaseModel):
+    """One preset's list cut at a larger size than the main record's, at one horizon: whether
+    the result of the top 20 holds for a longer list (a short list is easily moved by a few
+    stocks). ``avg_count`` is the stocks really listed; a preset with fewer matches than
+    ``top_n`` lists them all."""
+
+    key: str
+    top_n: int
+    horizon: int
+    dates: int
+    avg_count: float
+    excess_pct: float
+    win_share: float
+    excess_early_pct: float | None
+    excess_late_pct: float | None
+
+
 class CurvePoint(BaseModel):
     day: date
     equity: float
@@ -143,6 +160,8 @@ class FactorStudyReport(BaseModel):
     # The same "already risen" figure as ``SelectionRecord.entry_ret_*`` for the whole liquid
     # universe, keyed by "20" and "60".
     universe_entry_ret_pct: dict[str, float] | None = None
+    # The presets' lists at the larger sizes of ``application.factor_study.WIDER_SIZES``.
+    preset_sizes: list[SizeRecord] = []
     # A fingerprint of the presets' rules the lists were made with (``study_rules``); the study
     # runs again when the rules have changed. None for a report computed before this.
     rules: str | None = None

@@ -41,6 +41,7 @@ from quant_signal.domain.factor_study import (
     FactorStudyReport,
     MetricRecord,
     SelectionRecord,
+    SizeRecord,
     StudyCurve,
     StudyParams,
 )
@@ -53,6 +54,9 @@ from quant_signal.quant.strategy_panel import encode_day
 logger = logging.getLogger(__name__)
 
 TOP_N = 20  # the list size measured for every preset
+# Larger cuts of the same lists, measured next to the main record: a 20-stock list is small
+# enough for a few stocks to decide its result, so the page also says what a longer one did.
+WIDER_SIZES = (50, 100)
 KEEP_REPORTS = 8
 HOLD_SESSIONS = 20  # the equity curves rebalance every this many sessions
 MIN_CURVE_PERIODS = 6  # holding periods a curve needs before it is shown
@@ -135,6 +139,7 @@ def study_rules() -> str:
     design date, and the list size. A report made under other rules is redone."""
     spec = {
         "top_n": TOP_N,
+        "wider": list(WIDER_SIZES),
         "entry": [list(item) for item in ENTRY_METRICS],
         "presets": [
             [
@@ -406,6 +411,7 @@ class FactorStudyService:
             history=acc.history(used),
             inputs=inputs,
             universe_entry_ret_pct=acc.universe_entry_rise(),
+            preset_sizes=acc.size_records(split_day),
             rules=study_rules(),
         )
         await self.repository.save_factor_study(report)
@@ -447,6 +453,8 @@ class _Accumulator:
         self.list_days: dict[str, list[tuple[date, tuple[str, ...]]]] = {}
         # Per (preset, metric of ENTRY_METRICS) and for the universe per metric: the stocks'
         # values on each sample date, to say how far a list had risen when it was chosen.
+        # Per (preset, list size of WIDER_SIZES, horizon): the longer list measured per date.
+        self.wider_days: dict[tuple[str, int, int], list[maths.PickDay]] = {}
         self.entry_values: dict[tuple[str, str], list[list[object]]] = {}
         self.universe_entry: dict[str, list[list[object]]] = {}
         self._score_keys = set(score_keys)
@@ -468,7 +476,7 @@ class _Accumulator:
         # Each preset's list is the same on every horizon: select once, per date. A stock the
         # preset cannot rank (no value to sort by) is not a pick, so it never fills the list
         # (the screener page lists such stocks last; a measured list must not).
-        lists = {
+        ranked = {
             preset["key"]: select_rows(
                 rows,
                 filters=preset["filters"],
@@ -478,10 +486,12 @@ class _Accumulator:
                 accept=lambda row, sort=preset["sort"]: (
                     _finite_number(snapshot_value(row, sort)) is not None
                 ),
-                limit=TOP_N,
+                limit=max(TOP_N, *WIDER_SIZES),
             )
             for preset in PRESETS
         }
+        # The rows are sorted before the cut, so every shorter list is the start of this one.
+        lists = {key: picked[:TOP_N] for key, picked in ranked.items()}
         self.universe_days.append((day, tuple(row.symbol for row in universe)))
         # Counted over every stock a list may hold, liquid or not: a date with fewer than
         # MIN_PICKS values cannot give any rule that reads the metric a measurable list.
@@ -518,6 +528,14 @@ class _Accumulator:
                 )
                 if result is not None:
                     self.pick_days.setdefault((key, horizon), []).append(result)
+                for size in WIDER_SIZES:
+                    wider = maths.pick_day(
+                        day,
+                        [known[index_of[row.symbol]] for row in ranked[key][:size]],
+                        universe_fw,
+                    )
+                    if wider is not None:
+                        self.wider_days.setdefault((key, size, horizon), []).append(wider)
 
     def history(self, days: list[date]) -> dict[str, date]:
         """Per key, the first of ``days`` (the dates added, in order) on which enough stocks
@@ -528,6 +546,27 @@ class _Accumulator:
             if start is not None:
                 found[key] = start
         return found
+
+    def size_records(self, split_day: date) -> list[SizeRecord]:
+        """The presets' longer lists, summarized like the main records (fewer fields)."""
+        records: list[SizeRecord] = []
+        for (key, size, horizon), days in self.wider_days.items():
+            summary = maths.summarize_selection(key, horizon, days, split_day=split_day)
+            if summary is not None:
+                records.append(
+                    SizeRecord(
+                        key=key,
+                        top_n=size,
+                        horizon=horizon,
+                        dates=summary.dates,
+                        avg_count=summary.avg_count,
+                        excess_pct=summary.excess_pct,
+                        win_share=summary.win_share,
+                        excess_early_pct=summary.excess_early_pct,
+                        excess_late_pct=summary.excess_late_pct,
+                    )
+                )
+        return records
 
     def entry_rise(self, preset: str) -> dict[str, float | None]:
         """The ``entry_ret_*`` fields of one preset's records (None where no date counts)."""
