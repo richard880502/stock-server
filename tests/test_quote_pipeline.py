@@ -230,10 +230,13 @@ def test_quote_health_probes_distinguish_standby_from_stuck_collector():
     class Redis:
         ok = True
 
-        async def ping(self):
+        lease = "owner"
+        state = "live"
+
+        async def mget(self, *keys):
             if not self.ok:
                 raise ConnectionError
-            return True
+            return [self.lease, self.state]
 
     redis = Redis()
     health = QuoteHealth()
@@ -241,13 +244,25 @@ def test_quote_health_probes_distinguish_standby_from_stuck_collector():
         # Standby replica: alive but not leader, so not ready.
         assert client.get("/livez").status_code == 200
         assert client.get("/readyz").status_code == 503
-        health.leader = health.connected = True
+        health.owner = "owner"
         assert client.get("/health").json() == {"ready": True}
+        redis.lease = "new-owner"
+        assert client.get("/readyz").status_code == 503
+        redis.lease = "owner"
+        redis.state = "connecting"
+        assert client.get("/readyz").status_code == 503
+        redis.state = "live"
         redis.ok = False
         assert client.get("/readyz").status_code == 503
         redis.ok = True
         health.alive = time.monotonic() - 60
         assert client.get("/livez").status_code == 503
+        assert client.get("/readyz").status_code == 503
+        health.alive = time.monotonic()
+        health.threads = 128
+        health.thread_limit_exceeded = True
+        assert client.get("/livez").status_code == 503
+        assert client.get("/livez").json() == {"live": False, "threads": 128}
         assert client.get("/readyz").status_code == 503
 
 

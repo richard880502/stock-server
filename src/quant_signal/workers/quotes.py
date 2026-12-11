@@ -4,12 +4,14 @@ import asyncio
 import json
 import logging
 import signal
+import sys
 import time
 from datetime import datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from quant_signal.application.quote_cache import (
     DEMAND,
@@ -39,14 +41,27 @@ SESSION_REFRESH = ((8, 30), (14, 55))
 # the last login (a provider outage must not turn into a login loop).
 RELOGIN_AFTER_FAILURES = 2
 RELOGIN_MIN_AGE = timedelta(minutes=10)
+ACQUIRE = """
+if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EX', 30) then
+ redis.call('SET', KEYS[2], 'connecting', 'EX', 15)
+ return 1
+end
+return 0
+"""
 RENEW = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
- return redis.call('EXPIRE', KEYS[1], 30)
+ redis.call('EXPIRE', KEYS[1], 30)
+ redis.call('SET', KEYS[2], ARGV[2], 'EX', 15)
+ return 1
 end
 return 0
 """
 RELEASE = """
-if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+ redis.call('DEL', KEYS[1])
+ redis.call('SET', KEYS[2], 'unavailable', 'EX', 15)
+ return 1
+end
 return 0
 """
 # Fence every publish. Never let an expired collector overwrite a new leader.
@@ -209,7 +224,7 @@ def relogin_reason(connected_at, now, query_failures):
     return None
 
 
-async def collect(redis, settings, owner, stop, health=None):
+async def collect(redis, settings, owner, stop):
     from quant_signal.infrastructure.providers.shioaji_budget import ShioajiBudget
     from quant_signal.infrastructure.providers.shioaji_feed import ShioajiFeed
     from quant_signal.workers.market_snapshots import MarketSnapshots, UsageMonitor
@@ -256,12 +271,16 @@ async def collect(redis, settings, owner, stop, health=None):
     try:
         # Renew independently while SDK login blocks in a thread.
         async def heartbeat():
-            while not stop.is_set():
-                if not await redis.eval(RENEW, 1, LOCK, owner):
-                    disconnected.set()
-                    return
-                await redis.set(HEALTH, "live" if connected else "connecting", ex=15)
-                await asyncio.sleep(5)
+            try:
+                while not stop.is_set():
+                    state = "live" if connected else "connecting"
+                    if not await redis.eval(RENEW, 2, LOCK, HEALTH, owner, state):
+                        break
+                    await asyncio.sleep(5)
+            except Exception:
+                log.warning("Shioaji collector could not renew its Redis lease")
+            finally:
+                disconnected.set()
 
         beat = asyncio.create_task(heartbeat())
         # One sequential consumer: history queries never run concurrently.
@@ -270,8 +289,7 @@ async def collect(redis, settings, owner, stop, health=None):
             await asyncio.to_thread(feed.start)
             connected = True
             connected_at = datetime.now(TAIPEI)
-            if health:
-                health.connected = True
+            log.info("Shioaji session connected")
             while not stop.is_set() and not disconnected.is_set():
                 reason = relogin_reason(
                     connected_at, datetime.now(TAIPEI), snapshots.query_failures
@@ -347,6 +365,8 @@ async def collect(redis, settings, owner, stop, health=None):
                     except Exception:
                         log.warning("Minute storage unavailable; retaining bounded backlog")
                     flushed = time.monotonic()
+            if disconnected.is_set() and not stop.is_set():
+                raise RuntimeError("Shioaji collector disconnected")
         finally:
             tasks = [task for task in (beat, history, *seeds) if task]
             for task in tasks:
@@ -354,8 +374,6 @@ async def collect(redis, settings, owner, stop, health=None):
             await asyncio.gather(*tasks, return_exceptions=True)
             await snapshots.close()
     finally:
-        if health:
-            health.connected = False
         try:
             await asyncio.to_thread(feed.close)
         except Exception:
@@ -363,12 +381,88 @@ async def collect(redis, settings, owner, stop, health=None):
             # the minutes below must still be flushed.
             log.warning("Shioaji logout failed; session dropped")
         if await redis.get(LOCK) == owner:
-            await redis.set(HEALTH, "unavailable", ex=15)
             await bars.flush()
 
 
-async def run():
-    from quant_signal.workers.quote_health import QuoteHealth, serve
+def quote_redis(settings):
+    return Redis.from_url(
+        settings.quotes_redis_url.get_secret_value(),
+        decode_responses=True,
+        socket_connect_timeout=3,
+        socket_timeout=3,
+    )
+
+
+async def run_session(owner):
+    """Child process. One SDK login per process, including when login fails."""
+    settings = get_settings()
+    redis = quote_redis(settings)
+    stop = asyncio.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+    try:
+        await collect(redis, settings, owner, stop)
+    except Exception as exc:
+        # SDK exceptions can contain account data.
+        log.warning("Shioaji session ended with an error (%s)", type(exc).__name__)
+        return 1
+    finally:
+        await redis.aclose()
+    return 0
+
+
+async def run_session_process(owner, health):
+    process = await asyncio.create_subprocess_exec(sys.executable, "-m", __name__, owner)
+    health.collector = process
+    log.info("Started Shioaji collector pid=%d", process.pid)
+    try:
+        return await process.wait()
+    finally:
+        if process.returncode is None:
+            try:
+                process.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(process.wait(), timeout=7)
+            except TimeoutError:
+                log.warning("Shioaji collector did not stop; killing pid=%d", process.pid)
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await process.wait()
+        health.collector = None
+
+
+async def supervise_sessions(redis, health):
+    retry_delay = 5
+    while True:
+        owner = str(uuid4())
+        try:
+            if await redis.eval(ACQUIRE, 2, LOCK, HEALTH, owner):
+                health.owner = owner
+                try:
+                    result = await run_session_process(owner, health)
+                finally:
+                    health.owner = None
+                    await redis.eval(RELEASE, 2, LOCK, HEALTH, owner)
+                if result != 0:
+                    retry_delay = min(2 * retry_delay, 60)
+                    log.warning(
+                        "Shioaji collector exited with status %d; retrying in %ds",
+                        result, retry_delay,
+                    )
+                else:
+                    retry_delay = 5
+        except (OSError, TimeoutError, RedisError):
+            retry_delay = min(2 * retry_delay, 60)
+            log.warning("Shioaji collector could not start or release its lease; retrying")
+        await asyncio.sleep(retry_delay)
+
+
+async def run(*, handle_signals: bool = True):
+    from quant_signal.workers.quote_health import QuoteHealth, monitor_threads, serve
 
     settings = get_settings()
     if not settings.quotes_enabled:
@@ -378,53 +472,43 @@ async def run():
         and settings.shioaji_secret_key.get_secret_value()
     ):
         raise RuntimeError("Shioaji credentials are required on the collector")
-    redis = Redis.from_url(
-        settings.quotes_redis_url.get_secret_value(),
-        decode_responses=True,
-        socket_connect_timeout=3,
-        socket_timeout=3,
-    )
-    stop = asyncio.Event()
+    redis = quote_redis(settings)
     health = QuoteHealth()
-    health_server = asyncio.create_task(serve(health, redis))
-
-    async def pulse():
-        while not stop.is_set():
-            health.alive = time.monotonic()
-            await asyncio.sleep(5)
-
-    pulse_task = asyncio.create_task(pulse())
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+    tasks = [
+        asyncio.create_task(serve(health, redis)),
+        asyncio.create_task(monitor_threads(health)),
+        asyncio.create_task(supervise_sessions(redis, health)),
+    ]
+    stopped = None
+    if handle_signals:
+        stop = asyncio.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+        stopped = asyncio.create_task(stop.wait())
+        tasks.append(stopped)
     try:
-        while not stop.is_set():
-            if health_server.done():
-                await health_server
-                raise RuntimeError("Quote health server stopped")
-            owner = str(uuid4())
-            try:
-                if await redis.set(LOCK, owner, nx=True, ex=30):
-                    health.leader = True
-                    try:
-                        await collect(redis, settings, owner, stop, health)
-                    finally:
-                        health.leader = False
-                        await redis.eval(RELEASE, 1, LOCK, owner)
-            except Exception:
-                # SDK exceptions can contain account data. Keep public logs generic.
-                log.warning("Quote collector disconnected; retrying")
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=5)
-            except TimeoutError:
-                pass
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done - {stopped}:
+            await task
+            raise RuntimeError("Quote collector task stopped unexpectedly")
     finally:
-        health.connected = False
-        for task in (health_server, pulse_task):
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(health_server, pulse_task, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         await redis.aclose()
 
 
 def main():
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(
+        level=get_settings().log_level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     asyncio.run(run())
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=get_settings().log_level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    sys.exit(asyncio.run(run_session(sys.argv[1])))

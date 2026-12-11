@@ -17,6 +17,8 @@ services:
       context: .
       dockerfile: deploy/quotes/Dockerfile
     restart: unless-stopped
+    pids_limit: 512
+    stop_grace_period: 20s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/livez', timeout=2)"]
       interval: 15s

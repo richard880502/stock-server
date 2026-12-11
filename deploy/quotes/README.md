@@ -213,16 +213,20 @@ an acceptance check in the deployment environment.
 
 ## Health checks
 
-The collector exposes an internal HTTP server on port 8003:
+Ingest exposes an internal HTTP server on port 8003:
 
-- /livez checks the event loop heartbeat, including when a replica is on standby.
-- /readyz and /health require the leader lease, a logged-in Shioaji connection
-  and a successful Redis ping. They do not require new trades, so a market closure
-  does not make a connected collector unhealthy.
+- `/livez` checks the event loop heartbeat and reports the total thread count for
+  ingest and its Shioaji subprocess. It stays available while a replica is on standby
+  or the subprocess is waiting to retry.
+- `/readyz` and `/health` require the local collector to own the Redis leader lease and
+  report a live Shioaji session. A market closure does not affect readiness.
 
-The container health check uses /livez (not /health) with a 90-second startup
-grace period, so a standby replica or a new container waiting for the leader lease
-during a rolling deploy is not reported unhealthy. Use /readyz for monitoring the
-active leader.
-The port is not published to the Internet. Health responses contain only boolean
-status values and never credentials or account details.
+Each Shioaji login runs in a fresh subprocess. Exiting that subprocess reclaims
+the SDK's native threads, including after a failed login. The ingest process
+continues its other jobs during Shioaji retries.
+
+Ingest logs Python and Linux native thread counts by name. At 128 threads
+`/livez` returns 503 and ingest exits so Docker's restart policy can act. Compose
+also caps the container at 512 tasks. The Docker probe uses `/livez` with a
+90-second startup grace period. Use `/readyz` to monitor the active leader.
+The port is internal and the probes expose no credentials or account details.

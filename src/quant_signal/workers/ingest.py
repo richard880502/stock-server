@@ -1,6 +1,6 @@
 """The ingest service: the only process that writes market data.
 
-Three writers live here, deployed together from the same commit:
+These jobs live here, deployed together from the same commit:
 
 * the official exchange sync (TWSE / TPEx daily bars, institutional flows, the
   whole-market day, industry classification),
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
+import signal
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -71,16 +71,13 @@ async def upkeep_forever() -> None:
 
 async def liveness() -> None:
     """Health endpoint for the container when the collector is off (it serves its own)."""
-    from quant_signal.workers.quote_health import QuoteHealth, serve
+    from quant_signal.workers.quote_health import QuoteHealth, monitor_threads, serve
 
     health = QuoteHealth()
-
-    async def pulse() -> None:
-        while True:
-            health.alive = time.monotonic()
-            await asyncio.sleep(5)
-
-    await asyncio.gather(serve(health, None), pulse())
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(monitor_threads(health))
+        await serve(health, None)
+        raise RuntimeError("Ingest health server stopped unexpectedly")
 
 
 async def run_forever() -> None:
@@ -89,7 +86,11 @@ async def run_forever() -> None:
     from quant_signal.workers import sync as sync_worker
 
     settings = get_settings()
-    jobs = [asyncio.create_task(upkeep_forever(), name="upkeep")]
+    stop = asyncio.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+    stopped = asyncio.create_task(stop.wait(), name="shutdown")
+    jobs = [stopped, asyncio.create_task(upkeep_forever(), name="upkeep")]
     if settings.sync_enabled:
         jobs.append(asyncio.create_task(sync_worker.run_forever(), name="official-sync"))
     if settings.news_sync_enabled:
@@ -108,17 +109,17 @@ async def run_forever() -> None:
 
         jobs.append(asyncio.create_task(paper_worker.run_forever(settings), name="paper-matcher"))
     if quotes_ready(settings):
-        jobs.append(asyncio.create_task(quotes.run(), name="shioaji-collector"))
+        jobs.append(asyncio.create_task(quotes.run(handle_signals=False), name="shioaji-collector"))
     else:
         log.info("Shioaji collector off (QUOTES_ENABLED or credentials missing)")
         jobs.append(asyncio.create_task(liveness(), name="liveness"))
+    log.info("Ingest started with jobs: %s", ", ".join(task.get_name() for task in jobs[1:]))
     try:
-        # The collector returns on SIGTERM; any job ending means the service should stop
-        # (the container restarts it if it crashed).
         done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            if task.exception() is not None:
-                log.error("ingest job %s stopped", task.get_name(), exc_info=task.exception())
+        if stopped not in done:
+            for task in done:
+                await task
+                raise RuntimeError(f"Ingest job {task.get_name()} stopped unexpectedly")
     finally:
         for task in jobs:
             task.cancel()
@@ -126,7 +127,11 @@ async def run_forever() -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=get_settings().log_level)
+    logging.basicConfig(
+        level=get_settings().log_level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        force=True,
+    )
     asyncio.run(run_forever())
 
 
