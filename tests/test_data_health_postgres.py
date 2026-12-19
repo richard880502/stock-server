@@ -3,7 +3,8 @@ Taipei-day bucketing of timestamps, closure detection, and a statement count tha
 grow with the window.
 
 Skipped unless ``QUANT_TEST_DATABASE_URL`` points at a migrated, dedicated database. Rows use
-dates in 2031 and are removed afterwards.
+dates in 2031 (the minute-bar tests: the last few weeks, under a symbol id of their own) and
+are removed afterwards.
 """
 
 from __future__ import annotations
@@ -20,7 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from quant_signal.application.data_health import DataHealthService
 from quant_signal.application.data_health_catalogue import BY_KEY, DATASETS
-from quant_signal.infrastructure.db import PostgresQuantRepository
+from quant_signal.application.data_health_ports import Measure
+from quant_signal.infrastructure.db import PostgresQuantRepository, health_repository
+from quant_signal.infrastructure.db.health_repository import forget_settled_counts
+from quant_signal.infrastructure.db.partitions import create_partition_sql, months_between
 
 DATABASE_URL = os.environ.get("QUANT_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="QUANT_TEST_DATABASE_URL not set")
@@ -349,3 +353,134 @@ async def test_the_report_runs_on_real_rows_and_uses_a_fixed_number_of_statement
     assert len(short.days) == 30 and len(long.days) == 90
     prices = next(d for d in short.datasets if d.key == "market_prices")
     assert prices.latest_date == MON + timedelta(days=1)
+
+
+# --- a table too large to recount: past days are counted once ------------------------------
+
+SETTLING_SYMBOL = 32001
+SETTLING = Measure(
+    "day",
+    table="minute_bars",
+    column="minute",
+    timestamp=True,
+    settles=True,
+    where=(("symbol_id", SETTLING_SYMBOL),),
+)
+
+
+@pytest.fixture
+async def minute_bars(sessions) -> AsyncIterator[None]:
+    today = datetime.now(TAIPEI).date()
+    async with sessions() as session:
+        for month in months_between(today - timedelta(days=40), today):
+            await session.execute(text(create_partition_sql(month)))
+        await session.execute(
+            text("DELETE FROM minute_bars WHERE symbol_id = :s"), {"s": SETTLING_SYMBOL}
+        )
+        await session.commit()
+    forget_settled_counts()
+    yield
+    forget_settled_counts()
+    async with sessions() as session:
+        await session.execute(
+            text("DELETE FROM minute_bars WHERE symbol_id = :s"), {"s": SETTLING_SYMBOL}
+        )
+        await session.commit()
+
+
+async def _add_bars(sessions, day: date, minutes: range) -> None:
+    async with sessions() as session:
+        for minute in minutes:
+            await session.execute(
+                text(
+                    "INSERT INTO minute_bars "
+                    "(minute, open, high, low, close, volume, symbol_id, official) "
+                    "VALUES (:minute, 1, 1, 1, 1, 1, :symbol, true)"
+                ),
+                {
+                    "minute": datetime.combine(day, time(9, minute), TAIPEI),
+                    "symbol": SETTLING_SYMBOL,
+                },
+            )
+        await session.commit()
+
+
+async def _settling_counts(sessions, today: date, read_from: list | None = None):
+    """The counts; ``read_from`` collects the earliest moment each query asked for."""
+
+    def note(conn, cursor, statement, parameters, *args) -> None:
+        moments = [value for value in parameters if isinstance(value, datetime)]
+        if read_from is not None and moments:
+            read_from.append(min(moments))
+
+    async with sessions() as session:
+        engine = session.get_bind()
+        event.listen(engine, "before_cursor_execute", note)
+        try:
+            series = await PostgresQuantRepository(session).health_daily_counts(
+                {"bars": SETTLING}, today - timedelta(days=30), today + timedelta(days=7)
+            )
+        finally:
+            event.remove(engine, "before_cursor_execute", note)
+    return series["bars"].counts
+
+
+async def test_past_days_of_a_settling_table_are_counted_once(sessions, minute_bars) -> None:
+    today = datetime.now(TAIPEI).date()
+    long_ago, recent = today - timedelta(days=20), today - timedelta(days=2)
+    await _add_bars(sessions, long_ago, range(0, 4))
+    await _add_bars(sessions, recent, range(0, 3))
+    await _add_bars(sessions, today, range(0, 2))
+
+    assert await _settling_counts(sessions, today) == {long_ago: 4, recent: 3, today: 2}
+
+    # more rows everywhere: only today is read again, and the query starts at today
+    await _add_bars(sessions, long_ago, range(10, 11))
+    await _add_bars(sessions, recent, range(10, 11))
+    await _add_bars(sessions, today, range(10, 11))
+    read_from: list = []
+    assert await _settling_counts(sessions, today, read_from) == {
+        long_ago: 4,
+        recent: 3,
+        today: 3,
+    }
+    assert read_from == [datetime.combine(today, time.min, TAIPEI)]
+
+
+async def test_recent_days_of_a_settling_table_are_rechecked(
+    sessions, minute_bars, monkeypatch
+) -> None:
+    today = datetime.now(TAIPEI).date()
+    long_ago, recent = today - timedelta(days=20), today - timedelta(days=2)
+    await _add_bars(sessions, long_ago, range(0, 4))
+    await _add_bars(sessions, recent, range(0, 3))
+    assert await _settling_counts(sessions, today) == {long_ago: 4, recent: 3}
+
+    # a late backfill of both days; the recheck is due
+    await _add_bars(sessions, long_ago, range(10, 11))
+    await _add_bars(sessions, recent, range(10, 11))
+    monkeypatch.setattr(health_repository, "SETTLED_RECHECK_SECONDS", 0.0)
+
+    assert await _settling_counts(sessions, today) == {long_ago: 4, recent: 4}
+
+    # after a restart everything is counted afresh
+    forget_settled_counts()
+    assert await _settling_counts(sessions, today) == {long_ago: 5, recent: 4}
+
+
+async def test_a_window_that_is_not_about_today_is_always_counted_in_full(
+    sessions, minute_bars
+) -> None:
+    today = datetime.now(TAIPEI).date()
+    day = today - timedelta(days=10)
+    window = (today - timedelta(days=30), today - timedelta(days=1))
+    await _add_bars(sessions, day, range(0, 2))
+    async with sessions() as session:
+        repository = PostgresQuantRepository(session)
+        first = await repository.health_daily_counts({"bars": SETTLING}, *window)
+    await _add_bars(sessions, day, range(10, 11))
+    async with sessions() as session:
+        repository = PostgresQuantRepository(session)
+        second = await repository.health_daily_counts({"bars": SETTLING}, *window)
+
+    assert (first["bars"].counts, second["bars"].counts) == ({day: 2}, {day: 3})

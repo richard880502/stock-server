@@ -24,6 +24,10 @@ class Measure:
     ``distinct`` counts distinct values of one column instead of rows (tables that keep
     revisions); ``nonzero`` counts only rows where that column is not zero (flows that are
     stored as 0 when the exchange had not published them yet); ``where`` are equality filters.
+
+    ``settles`` marks a table too large to recount in full for every report (minute bars: half
+    a million rows a trading day, kept indefinitely). Its past days are counted once and the
+    counts reused; only today is counted every time. See ``health_repository``.
     """
 
     kind: Literal["day", "period", "coverage"]
@@ -36,6 +40,7 @@ class Measure:
     period_columns: tuple[str, ...] = ()
     coverage: tuple[str, str] | None = None
     statuses: tuple[str, ...] = ("ok",)
+    settles: bool = False
 
 
 @dataclass
