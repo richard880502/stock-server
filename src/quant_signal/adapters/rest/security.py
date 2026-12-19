@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Cookie, Depends, Header, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from quant_signal.application.auth import ApiKeyService
 from quant_signal.application.ports import QuantRepository
@@ -26,6 +27,20 @@ from quant_signal.settings import get_settings
 async def _get_repository() -> AsyncIterator[QuantRepository]:
     async with session_factory() as session:
         yield PostgresQuantRepository(session)
+
+
+async def _unpin(repository: QuantRepository) -> None:
+    """Hand the auth session's connection back to the pool once the lookup is done.
+
+    A read leaves the session inside a transaction, which pins a pooled connection until
+    the request ends. The route then opens its own session, so every signed-in request
+    held one connection while waiting for a second: a burst as large as the pool (one
+    dashboard page sends more requests than that) left each request waiting on the others
+    until the pool timeout, 30 seconds later.
+    """
+    session = getattr(repository, "session", None)
+    if isinstance(session, AsyncSession):
+        await session.rollback()
 
 
 def _extract_raw_key(
@@ -50,7 +65,10 @@ async def require_api_key(
     raw_key = _extract_raw_key(authorization, x_api_key)
     if not raw_key:
         raise HTTPException(status_code=401, detail="missing API key")
-    key = await ApiKeyService(repository).verify(raw_key)
+    try:
+        key = await ApiKeyService(repository).verify(raw_key)
+    finally:
+        await _unpin(repository)
     if key is None:
         raise HTTPException(status_code=401, detail="invalid or revoked API key")
     return key
@@ -80,16 +98,19 @@ async def require_principal(
 ) -> Principal:
     settings = get_settings()
     raw_key = _extract_raw_key(authorization, x_api_key)
-    if raw_key:
-        key = await ApiKeyService(repository).verify(raw_key)
-        if key is not None:
-            return Principal("api_key", api_key=key)
-        if settings.api_auth_enabled:
-            raise HTTPException(status_code=401, detail="invalid or revoked API key")
-    if session_token:
-        user = await repository.get_user_by_session(hash_token(session_token), now=utcnow())
-        if user is not None:
-            return Principal("user", user=user)
+    try:
+        if raw_key:
+            key = await ApiKeyService(repository).verify(raw_key)
+            if key is not None:
+                return Principal("api_key", api_key=key)
+            if settings.api_auth_enabled:
+                raise HTTPException(status_code=401, detail="invalid or revoked API key")
+        if session_token:
+            user = await repository.get_user_by_session(hash_token(session_token), now=utcnow())
+            if user is not None:
+                return Principal("user", user=user)
+    finally:
+        await _unpin(repository)
     if settings.api_auth_enabled:
         raise HTTPException(status_code=401, detail="請先登入")
     return Principal("anonymous")
