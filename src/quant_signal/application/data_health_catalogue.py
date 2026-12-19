@@ -536,7 +536,7 @@ _SPECS: tuple[DatasetSpec, ...] = (
         "券商即時報價",
         "daily",
         f"{EVENING}收盤後 14:30 後",
-        _day("minute_bars", "minute", timestamp=True),
+        _day("minute_bars", "minute", timestamp=True, settles=True),
         _tw(time(14, 30)),
     ),
 )

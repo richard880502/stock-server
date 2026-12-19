@@ -2,10 +2,17 @@
 
 Every table is read with ONE grouped query for the whole window (never per day or per
 symbol). Helpers are prefixed ``_health_``.
+
+The exception is a measure marked ``settles`` (minute bars). Counting that table over the
+whole window reads every row in it, which took four seconds in production with two months
+stored and grows with every month kept. Its past days are therefore counted once per process
+and remembered (``_SETTLED``); a report then counts only today, which the block-range index on
+``minute`` narrows to today's rows.
 """
 
 from __future__ import annotations
 
+import time as clock
 from collections.abc import Collection, Mapping
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -49,6 +56,22 @@ CLOSURE_EVIDENCE = (
     ("tpex_official", MARKET_STOCK_DAY),
     ("taifex_derivatives", "futures_institutional"),
 )
+
+# Past days of a ``settles`` measure: {measure: {day: (rows, counted at, monotonic seconds)}}.
+# A day with no rows is remembered as 0, so it is not counted again either.
+_SETTLED: dict[Measure, dict[date, tuple[int, float]]] = {}
+# A late backfill can still add rows to a recent day, so the last few days are recounted now
+# and then; older days keep their count until the process restarts.
+SETTLED_RECHECK_DAYS = 7
+SETTLED_RECHECK_SECONDS = 6 * 3600.0
+
+
+def forget_settled_counts() -> None:
+    _SETTLED.clear()
+
+
+def _health_span(first: date, last: date) -> list[date]:
+    return [first + timedelta(days=offset) for offset in range((last - first).days + 1)]
 
 
 def _health_midnight(day: date) -> datetime:
@@ -98,22 +121,12 @@ class HealthRepositoryMixin:
         table = Base.metadata.tables[measure.table or ""]
         column = table.c[measure.column or ""]
         filters = _health_filters(table, measure)
-        if measure.timestamp:
-            day = _health_day(column)
-            bounds = [
-                column >= _health_midnight(start),
-                column < _health_midnight(end + timedelta(days=1)),
-            ]
+        today = datetime.now(TAIPEI).date()
+        if measure.settles and start < today <= end:
+            counts = await self._health_settling_counts(measure, start, end, today)
         else:
-            day = column
-            bounds = [column >= start, column <= end]
-        statement = (
-            select(day.label("day"), _health_count(table, measure).label("n"))
-            .where(*bounds, *filters)
-            .group_by(day)
-        )
-        rows = (await self.session.execute(statement)).all()
-        series = DailySeries(counts={row.day: int(row.n) for row in rows})
+            counts = await self._health_range_counts(measure, start, end)
+        series = DailySeries(counts=counts)
         if not series.counts:
             # Nothing in the window: is the table empty, or did it stop long ago? Plain min /
             # max of the raw column (no cast inside the aggregate); a timestamp is turned into
@@ -129,6 +142,59 @@ class HealthRepositoryMixin:
                 else (edges[0], edges[1])
             )
         return series
+
+    async def _health_range_counts(
+        self, measure: Measure, start: date, end: date
+    ) -> dict[date, int]:
+        """Rows per day from ``start`` to ``end``; days without rows are absent."""
+        table = Base.metadata.tables[measure.table or ""]
+        column = table.c[measure.column or ""]
+        if measure.timestamp:
+            day = _health_day(column)
+            bounds = [
+                column >= _health_midnight(start),
+                column < _health_midnight(end + timedelta(days=1)),
+            ]
+        else:
+            day = column
+            bounds = [column >= start, column <= end]
+        statement = (
+            select(day.label("day"), _health_count(table, measure).label("n"))
+            .where(*bounds, *_health_filters(table, measure))
+            .group_by(day)
+        )
+        rows = (await self.session.execute(statement)).all()
+        return {row.day: int(row.n) for row in rows}
+
+    async def _health_settling_counts(
+        self, measure: Measure, start: date, end: date, today: date
+    ) -> dict[date, int]:
+        """The same counts as ``_health_range_counts``, reading only what may have changed.
+
+        Still one query: it starts at the oldest past day whose count is missing or due a
+        recheck, which is the whole window right after a restart, the last few days every
+        few hours, and otherwise today alone.
+        """
+        known = _SETTLED.setdefault(measure, {})
+        for day in [day for day in known if day < start]:
+            del known[day]
+        now = clock.monotonic()
+        recheck_from = today - timedelta(days=SETTLED_RECHECK_DAYS)
+
+        def due(day: date) -> bool:
+            entry = known.get(day)
+            if entry is None:
+                return True
+            return day >= recheck_from and now - entry[1] >= SETTLED_RECHECK_SECONDS
+
+        past = _health_span(start, today - timedelta(days=1))
+        first = next((day for day in past if due(day)), today)
+        counted = await self._health_range_counts(measure, first, end)
+        for day in _health_span(first, today - timedelta(days=1)):
+            known[day] = (counted.get(day, 0), now)
+        counts = {day: known[day][0] for day in past if known[day][0]}
+        counts.update({day: rows for day, rows in counted.items() if day >= today})
+        return counts
 
     async def _health_coverage_series(
         self, measures: Mapping[str, Measure], start: date, end: date

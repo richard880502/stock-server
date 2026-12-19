@@ -49,6 +49,15 @@ class MinuteBarRow(Base):
     """
 
     __tablename__ = "minute_bars"
+    __table_args__ = (
+        # Finds one day's bars for every symbol (migration 0036); the primary key cannot.
+        Index(
+            "ix_minute_bars_minute_brin",
+            "minute",
+            postgresql_using="brin",
+            postgresql_with={"pages_per_range": 32, "autosummarize": "on"},
+        ),
+    )
     minute: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
     open: Mapped[int] = mapped_column(Integer, nullable=False)
     high: Mapped[int] = mapped_column(Integer, nullable=False)
