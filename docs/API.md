@@ -362,6 +362,11 @@ date's list is bought, and the next change is on the starting week's usual date.
 and sale pays its fee and tax. The test starts no earlier than the first sample date the average
 can be worked out. The `horizons` table only reads the filter on the day of purchase.
 
+`market_filter.otherwise` (optional) is a defensive list held instead of cash while the filter
+fails: `{filters, sort, order, top_n, universe}`, checked like the main rule. It is renewed on
+the usual dates while the filter stays off; its metrics count towards the history the test
+needs. `result.latest_defensive_picks` is its list on the newest sample date.
+
 If the user already has a `done` run with the same rules (the fingerprint ignores name and
 rationale) computed on the current stored history, that run is returned instead of a new one.
 

@@ -19,7 +19,22 @@ export type StrategyFilter = {
 export type StrategyUniverse = "all" | "tech" | "non_tech";
 
 /** Hold the list only while the market closed above its `window`-session average `confirm` days running. */
-export type MarketFilter = { kind: "index_above_ma"; window: number; confirm: number };
+export type MarketFilter = {
+  kind: "index_above_ma";
+  window: number;
+  confirm: number;
+  /** The list held while the filter is off; missing or null means cash. */
+  otherwise?: DefensiveRule | null;
+};
+
+export type DefensiveRule = {
+  filters: StrategyFilter[];
+  sort: string;
+  sort_label: string;
+  order: "desc" | "asc";
+  top_n: number;
+  universe: StrategyUniverse;
+};
 
 export type StrategySpec = {
   name: string;
@@ -114,6 +129,8 @@ export type StrategyResult = {
   market_timing?: MarketTiming | null;
   /** Every starting week on its own; `curve` and `phases` are their average. */
   offsets?: OffsetResult[];
+  /** The defensive list on the newest sample date (empty without a defensive rule). */
+  latest_defensive_picks?: StrategyPick[];
 };
 
 export type VerdictCheck = { code: string; ok: boolean; text: string };

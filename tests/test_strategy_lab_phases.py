@@ -23,6 +23,7 @@ from quant_signal.application.strategy_lab import (
     StrategyBacktest,
     StrategyLab,
     parse_spec,
+    spec_keys,
     spec_out,
 )
 from quant_signal.domain.models import MarketIndustry
@@ -189,6 +190,60 @@ async def test_the_headline_and_the_phases_average_every_starting_week(market) -
     assert StrategyResult.model_validate(old).market_timing.cash_periods == 4
 
 
+# Financials only, the smallest mover first: the reverse of the main list's universe.
+DEFENCE = {"universe": "non_tech", "sort": "composite", "order": "asc", "top_n": 10}
+
+
+async def test_a_defensive_list_is_held_while_the_filter_is_off(market) -> None:
+    repo, _report = market
+    changes = {"universe": "tech", "hold_sessions": 5}
+    cash = spec_of(**changes, market_filter=TIMING)
+    defended = spec_of(**changes, market_filter={**TIMING, "otherwise": DEFENCE})
+    plain = (await StrategyBacktest(repo).run(cash)).result
+    result = (await StrategyBacktest(repo).run(defended)).result
+    assert result.market_timing.cash_share == 0 < plain.market_timing.cash_share
+    assert result.market_timing.exits == plain.market_timing.exits
+    assert len(result.latest_defensive_picks) == 10
+    assert all(int(p.symbol[:4]) % 2 == 1 for p in result.latest_defensive_picks)
+    assert all(int(p.symbol[:4]) % 2 == 0 for p in result.latest_picks)
+    fall = next(p for p in result.phases if p.direction == "down")
+    assert fall.strategy_return_pct < 0  # still invested while the market falls
+    held = {h.horizon: h.raw_return_pct for h in result.horizons}
+    assert held != {h.horizon: h.raw_return_pct for h in plain.horizons}
+    assert any("防守名單" in note for note in result.notes)
+
+
+def test_the_defensive_list_is_checked_fingerprinted_and_shown() -> None:
+    rule = {**TIMING, "otherwise": {**DEFENCE, "filters": [{"key": "volatility_60d", "max": 30}]}}
+    spec = spec_of(market_filter=rule)
+    assert spec.fingerprint() != spec_of(market_filter=TIMING).fingerprint()
+    assert spec_of(**spec.canonical()) == spec
+    assert "volatility_60d" in spec_keys(spec)
+    shown = spec_out(spec).market_filter.otherwise
+    assert (shown.universe, shown.sort_label, shown.filters[0].label) == (
+        "non_tech",
+        "綜合評分",
+        "60 日波動率",
+    )
+
+
+@pytest.mark.parametrize(
+    ("otherwise", "message"),
+    [
+        ("cash", "otherwise 必須是物件"),
+        ({}, "otherwise：缺少 sort"),
+        ({"sort": "no_such_metric"}, "otherwise：sort 不在"),
+        ({**DEFENCE, "top_n": 2}, "otherwise：top_n"),
+        ({**DEFENCE, "universe": "banks"}, "otherwise：universe"),
+        ({**DEFENCE, "hold_sessions": 5}, "otherwise：不認得的欄位"),
+    ],
+)
+def test_an_invalid_defensive_list_is_refused(otherwise, message) -> None:
+    spec, errors = parse_spec({**GOOD_SPEC, "market_filter": {**TIMING, "otherwise": otherwise}})
+    assert spec is None
+    assert any(message in error for error in errors), errors
+
+
 def test_the_new_fields_are_part_of_the_fingerprint_only_when_used() -> None:
     plain = spec_of()
     assert spec_of(universe="all").fingerprint() == plain.fingerprint()
@@ -223,7 +278,7 @@ def test_the_new_fields_are_part_of_the_fingerprint_only_when_used() -> None:
         ({"market_filter": {**TIMING, "window": 60.5}}, "window"),
         ({"market_filter": {**TIMING, "confirm": True}}, "confirm"),
         ({"market_filter": {**TIMING, "confirm": 11}}, "confirm"),
-        ({"market_filter": {**TIMING, "otherwise": {}}}, "不認得的欄位：otherwise"),
+        ({"market_filter": {**TIMING, "else": {}}}, "不認得的欄位：else"),
     ],
 )
 def test_invalid_values_are_refused_in_chinese(changes, message) -> None:

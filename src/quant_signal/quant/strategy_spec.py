@@ -23,6 +23,7 @@ __all__ = [
     "CONFIRM_RANGE",
     "DEFAULT_CONFIRM",
     "DEFAULT_WINDOW",
+    "DefensiveRule",
     "MARKET_FILTER_KINDS",
     "UNIVERSES",
     "WINDOW_RANGE",
@@ -75,13 +76,25 @@ class SpecFilter:
 
 
 @dataclass(frozen=True)
+class DefensiveRule:
+    """The second list held while the market filter is off."""
+
+    filters: tuple[SpecFilter, ...]
+    sort: str
+    order: str
+    top_n: int
+    universe: str = DEFAULT_UNIVERSE
+
+
+@dataclass(frozen=True)
 class MarketFilter:
-    """Hold the list only while the market has closed above its moving average; otherwise the
-    period is held in cash (a later "otherwise" rule would be another field here)."""
+    """Hold the list only while the market has closed above its moving average; otherwise hold
+    ``otherwise``'s list, or cash when there is none."""
 
     kind: str
     window: int
     confirm: int
+    otherwise: DefensiveRule | None = None
 
 
 @dataclass(frozen=True)
@@ -100,16 +113,7 @@ class StrategySpec:
 
     def canonical(self) -> dict[str, object]:
         """A plain JSON-able dict: filters sorted by key, empty fields left out."""
-        filters: list[dict[str, object]] = []
-        for item in sorted(self.filters, key=lambda entry: entry.key):
-            one: dict[str, object] = {"key": item.key}
-            if item.min is not None:
-                one["min"] = item.min
-            if item.max is not None:
-                one["max"] = item.max
-            if item.equals is not None:
-                one["equals"] = item.equals
-            filters.append(one)
+        filters = _canonical_filters(self.filters)
         body: dict[str, object] = {
             "name": self.name,
             "filters": filters,
@@ -129,6 +133,17 @@ class StrategySpec:
                 "window": self.market_filter.window,
                 "confirm": self.market_filter.confirm,
             }
+            other = self.market_filter.otherwise
+            if other is not None:
+                second: dict[str, object] = {
+                    "filters": _canonical_filters(other.filters),
+                    "sort": other.sort,
+                    "order": other.order,
+                    "top_n": other.top_n,
+                }
+                if other.universe != DEFAULT_UNIVERSE:
+                    second["universe"] = other.universe
+                body["market_filter"]["otherwise"] = second  # type: ignore[index]
         return body
 
     def fingerprint(self) -> str:
@@ -138,6 +153,20 @@ class StrategySpec:
         body.pop("rationale")
         payload = json.dumps(body, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _canonical_filters(items: tuple[SpecFilter, ...]) -> list[dict[str, object]]:
+    filters: list[dict[str, object]] = []
+    for item in sorted(items, key=lambda entry: entry.key):
+        one: dict[str, object] = {"key": item.key}
+        if item.min is not None:
+            one["min"] = item.min
+        if item.max is not None:
+            one["max"] = item.max
+        if item.equals is not None:
+            one["equals"] = item.equals
+        filters.append(one)
+    return filters
 
 
 def parse_strategy(
@@ -168,7 +197,9 @@ def parse_strategy(
     hold = _parse_hold(raw.get("hold_sessions"), errors)
     rationale = _parse_rationale(raw.get("rationale"), errors)
     universe = _parse_universe(raw.get("universe"), errors)
-    market_filter = _parse_market_filter(raw.get("market_filter"), errors)
+    market_filter = _parse_market_filter(
+        raw.get("market_filter"), numeric_keys, bool_keys, sort_keys, errors
+    )
 
     if errors:
         return None, errors
@@ -273,7 +304,13 @@ def _parse_universe(value: object, errors: list[str]) -> str:
     return value.strip()
 
 
-def _parse_market_filter(value: object, errors: list[str]) -> MarketFilter | None:
+def _parse_market_filter(
+    value: object,
+    numeric_keys: frozenset[str],
+    bool_keys: frozenset[str],
+    sort_keys: frozenset[str],
+    errors: list[str],
+) -> MarketFilter | None:
     """The market-timing rule, or None when the strategy is always invested."""
     if value is None:
         return None
@@ -281,7 +318,7 @@ def _parse_market_filter(value: object, errors: list[str]) -> MarketFilter | Non
         errors.append("market_filter 必須是物件，不需要擇時就省略")
         return None
     for field in value:
-        if field not in ("kind", "window", "confirm"):
+        if field not in ("kind", "window", "confirm", "otherwise"):
             errors.append(f"market_filter 有不認得的欄位：{field}")
     kind = value.get("kind")
     if not isinstance(kind, str) or kind.strip() not in MARKET_FILTER_KINDS:
@@ -292,7 +329,40 @@ def _parse_market_filter(value: object, errors: list[str]) -> MarketFilter | Non
     confirm = _parse_range(
         value.get("confirm"), "confirm（連續天數）", CONFIRM_RANGE, DEFAULT_CONFIRM, errors
     )
-    return MarketFilter(kind="index_above_ma", window=window, confirm=confirm)
+    otherwise = _parse_otherwise(
+        value.get("otherwise"), numeric_keys, bool_keys, sort_keys, errors
+    )
+    return MarketFilter(
+        kind="index_above_ma", window=window, confirm=confirm, otherwise=otherwise
+    )
+
+
+def _parse_otherwise(
+    value: object,
+    numeric_keys: frozenset[str],
+    bool_keys: frozenset[str],
+    sort_keys: frozenset[str],
+    errors: list[str],
+) -> DefensiveRule | None:
+    """The defensive list, checked like the main one; None means cash."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        errors.append("market_filter 的 otherwise 必須是物件，要持有現金就省略")
+        return None
+    problems: list[str] = []
+    for field in value:
+        if field not in ("filters", "sort", "order", "top_n", "universe"):
+            problems.append(f"不認得的欄位：{field}")
+    rule = DefensiveRule(
+        filters=_parse_filters(value.get("filters"), numeric_keys, bool_keys, problems),
+        sort=_parse_sort(value.get("sort"), "sort" in value, sort_keys, problems),
+        order=_parse_order(value.get("order"), problems),
+        top_n=_parse_top(value.get("top_n"), problems),
+        universe=_parse_universe(value.get("universe"), problems),
+    )
+    errors.extend(f"market_filter 的 otherwise：{problem}" for problem in problems)
+    return rule
 
 
 def _parse_range(

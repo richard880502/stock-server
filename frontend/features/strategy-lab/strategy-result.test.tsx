@@ -474,4 +474,33 @@ describe("market phases, universe and timing", () => {
     expect(plain).toContain("選股範圍：全市場");
     expect(plain).toContain("不使用");
   });
+
+  it("shows the defensive list and when it is the one to hold", () => {
+    const rules = renderToStaticMarkup(
+      createElement(StrategyRules, {
+        spec: {
+          ...SPEC,
+          market_filter: {
+            kind: "index_above_ma",
+            window: 60,
+            confirm: 3,
+            otherwise: {
+              filters: [],
+              sort: "volatility_60d",
+              sort_label: "60 日波動率",
+              order: "asc",
+              top_n: 10,
+              universe: "non_tech",
+            },
+          },
+        },
+      }),
+    );
+    expect(rules).toContain("否則改持防守名單");
+    expect(rules).toContain("防守名單：非科技股；沒有篩選條件；依「60 日波動率」由低到高排序，取前 10 檔");
+    const html = render({ ...timed, latest_defensive_picks: [{ symbol: "2412.TW", name: "中華電" }] });
+    expect(html).toContain("應持有下面的防守名單");
+    expect(html).toContain("中華電（2412）");
+    expect(html).not.toContain("持有現金的時間占");
+  });
 });

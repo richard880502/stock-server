@@ -33,10 +33,22 @@ class StrategyFilterOut(BaseModel):
     equals: bool | None = None
 
 
+class DefensiveRuleOut(BaseModel):
+    """The list held while the market filter is off, in display form."""
+
+    filters: list[StrategyFilterOut]
+    sort: str
+    sort_label: str
+    order: Literal["desc", "asc"]
+    top_n: int
+    universe: Literal["all", "tech", "non_tech"] = "all"
+
+
 class MarketFilterOut(BaseModel):
     kind: Literal["index_above_ma"]
     window: int
     confirm: int
+    otherwise: DefensiveRuleOut | None = None  # None: cash
 
 
 class StrategySpecOut(BaseModel):
@@ -155,6 +167,8 @@ class StrategyResult(BaseModel):
     # Every starting week on its own; ``curve`` and ``phases`` are their average. Empty for
     # runs stored before this.
     offsets: list[OffsetResult] = Field(default_factory=list)
+    # The defensive list on the newest sample date (empty without a defensive rule).
+    latest_defensive_picks: list[StrategyPick] = Field(default_factory=list)
 
 
 class VerdictCheck(BaseModel):

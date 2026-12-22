@@ -37,6 +37,7 @@ from quant_signal.application.screener import SnapshotRow, select_rows, snapshot
 from quant_signal.application.strategy_lab_ports import StrategyLabRepository, StrategyRunRecord
 from quant_signal.domain.factor_study import CurvePoint, StudyCurve
 from quant_signal.domain.strategy_lab import (
+    DefensiveRuleOut,
     LabMeta,
     LabMetric,
     LabPanel,
@@ -85,6 +86,8 @@ from quant_signal.quant.strategy_spec import (
     MAX_TOP,
     MIN_TOP,
     WINDOW_RANGE,
+    DefensiveRule,
+    SpecFilter,
     StrategySpec,
     parse_strategy,
 )
@@ -237,9 +240,8 @@ def spec_out(spec: StrategySpec) -> StrategySpecOut:
     def label(key: str) -> str:
         return by_key[key].label if key in by_key else key
 
-    return StrategySpecOut(
-        name=spec.name,
-        filters=[
+    def filters(items: Sequence[SpecFilter]) -> list[StrategyFilterOut]:
+        return [
             StrategyFilterOut(
                 key=item.key,
                 label=label(item.key),
@@ -248,8 +250,30 @@ def spec_out(spec: StrategySpec) -> StrategySpecOut:
                 max=item.max,
                 equals=item.equals,
             )
-            for item in sorted(spec.filters, key=lambda entry: entry.key)
-        ],
+            for item in sorted(items, key=lambda entry: entry.key)
+        ]
+
+    rule, other = spec.market_filter, _defensive(spec)
+    market_filter = None
+    if rule is not None:
+        market_filter = MarketFilterOut(
+            kind="index_above_ma",
+            window=rule.window,
+            confirm=rule.confirm,
+            otherwise=None
+            if other is None
+            else DefensiveRuleOut(
+                filters=filters(other.filters),
+                sort=other.sort,
+                sort_label=label(other.sort),
+                order=other.order,  # type: ignore[arg-type]
+                top_n=other.top_n,
+                universe=other.universe,  # type: ignore[arg-type]
+            ),
+        )
+    return StrategySpecOut(
+        name=spec.name,
+        filters=filters(spec.filters),
         sort=spec.sort,
         sort_label=label(spec.sort),
         order=spec.order,  # type: ignore[arg-type]
@@ -258,15 +282,7 @@ def spec_out(spec: StrategySpec) -> StrategySpecOut:
         rationale=spec.rationale,
         fingerprint=spec.fingerprint(),
         universe=spec.universe,  # type: ignore[arg-type]
-        market_filter=(
-            None
-            if spec.market_filter is None
-            else MarketFilterOut(
-                kind="index_above_ma",
-                window=spec.market_filter.window,
-                confirm=spec.market_filter.confirm,
-            )
-        ),
+        market_filter=market_filter,
     )
 
 
@@ -308,8 +324,16 @@ async def panel_history(repository: Any, state: PanelState) -> PanelHistory | No
 
 
 def spec_keys(spec: StrategySpec) -> list[str]:
-    """Every metric the rules read: the filters and the sort."""
-    return sorted({item.key for item in spec.filters} | {spec.sort})
+    """Every metric the rules read: the filters and the sort, of both lists."""
+    keys = {item.key for item in spec.filters} | {spec.sort}
+    other = _defensive(spec)
+    if other is not None:
+        keys |= {item.key for item in other.filters} | {other.sort}
+    return sorted(keys)
+
+
+def _defensive(spec: StrategySpec) -> DefensiveRule | None:
+    return None if spec.market_filter is None else spec.market_filter.otherwise
 
 
 def hold_minimum(hold_sessions: int) -> int:
@@ -367,6 +391,9 @@ class _DayMeasure:
     picks: tuple[tuple[str, str], ...]  # (symbol, name)
     pick_days: dict[int, maths.PickDay | None]
     caps: tuple[float | None, ...] = ()  # market value per ``universe`` symbol
+    # The same two for the defensive list, when the strategy has one.
+    other_picks: tuple[tuple[str, str], ...] = ()
+    other_days: dict[int, maths.PickDay | None] = field(default_factory=dict)
 
 
 def _caps(universe: Sequence[Any]) -> tuple[float | None, ...]:
@@ -374,9 +401,9 @@ def _caps(universe: Sequence[Any]) -> tuple[float | None, ...]:
     return tuple(float(value) if _finite(value) else None for value in values)
 
 
-def _filter_dicts(spec: StrategySpec) -> list[dict[str, Any]]:
+def _filter_dicts(filters: Sequence[SpecFilter]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for item in spec.filters:
+    for item in filters:
         entry: dict[str, Any] = {"key": item.key}
         if item.equals is not None:
             entry["equals"] = item.equals
@@ -393,6 +420,32 @@ def _finite(value: object) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
 
 
+def _pick(
+    rows: Sequence[PanelRow | SnapshotRow],
+    rule: StrategySpec | DefensiveRule,
+    allowed: frozenset[str] | None,
+) -> list[Any]:
+    """One rule's list on one date."""
+    must_be_false = [item.key for item in rule.filters if item.equals is False]
+
+    def accept(row: Any) -> bool:
+        if allowed is not None and row.symbol not in allowed:
+            return False
+        if not _finite(snapshot_value(row, rule.sort)):
+            return False
+        return all(snapshot_value(row, key) is False for key in must_be_false)
+
+    return select_rows(
+        rows,
+        filters=_filter_dicts(rule.filters),
+        sort=rule.sort,
+        order=rule.order,
+        exclude_risk=True,
+        accept=accept,
+        limit=rule.top_n,
+    )
+
+
 def measure_day(
     day: date,
     rows: Sequence[PanelRow | SnapshotRow],
@@ -400,32 +453,15 @@ def measure_day(
     forwards: dict[str, np.ndarray],
     spec: StrategySpec,
     allowed: frozenset[str] | None = None,
+    other_allowed: frozenset[str] | None = None,
 ) -> _DayMeasure:
     """One sample date: the strategy's list and what it earned against the liquid universe.
 
     Mirrors ``_Accumulator.add_day`` of the factor study, so the same rules measured here and
     there give the same numbers. Only symbols and numbers are returned, never the rows.
-    ``allowed`` narrows the stocks the list is picked from, never the universe it is compared
-    with.
+    ``allowed`` narrows the stocks the list is picked from (``other_allowed`` the defensive
+    list's), never the universe it is compared with.
     """
-    must_be_false = [item.key for item in spec.filters if item.equals is False]
-
-    def accept(row: Any) -> bool:
-        if allowed is not None and row.symbol not in allowed:
-            return False
-        if not _finite(snapshot_value(row, spec.sort)):
-            return False
-        return all(snapshot_value(row, key) is False for key in must_be_false)
-
-    picked = select_rows(
-        rows,
-        filters=_filter_dicts(spec),
-        sort=spec.sort,
-        order=spec.order,
-        exclude_risk=True,
-        accept=accept,
-        limit=spec.top_n,
-    )
     no_forward = np.full(len(maths.HORIZONS), np.nan)
 
     def known(row: Any, h: int) -> float | None:
@@ -434,19 +470,26 @@ def measure_day(
         return None if math.isnan(value) else float(value)
 
     universe = [row for row in rows if _in_universe(row)]
-    pick_days: dict[int, maths.PickDay | None] = {}
-    for h, horizon in enumerate(maths.HORIZONS):
-        pick_days[horizon] = maths.pick_day(
-            day,
-            [known(row, h) for row in picked],
-            [known(row, h) for row in universe],
-        )
+
+    def measured(picked: list[Any]) -> dict[int, maths.PickDay | None]:
+        return {
+            horizon: maths.pick_day(
+                day, [known(row, h) for row in picked], [known(row, h) for row in universe]
+            )
+            for h, horizon in enumerate(maths.HORIZONS)
+        }
+
+    picked = _pick(rows, spec, allowed)
+    other = _defensive(spec)
+    second = [] if other is None else _pick(rows, other, other_allowed)
     return _DayMeasure(
         day=day,
         universe=tuple(row.symbol for row in universe),
         picks=tuple((row.symbol, row.name) for row in picked),
-        pick_days=pick_days,
+        pick_days=measured(picked),
         caps=_caps(universe),
+        other_picks=tuple((row.symbol, row.name) for row in second),
+        other_days={} if other is None else measured(second),
     )
 
 
@@ -613,7 +656,9 @@ class StrategyBacktest:
                     )
                 ]
 
-        allowed = await self._allowed(spec)
+        allowed = await self._allowed(spec.universe)
+        other = _defensive(spec)
+        other_allowed = None if other is None else await self._allowed(other.universe)
         measures: list[_DayMeasure] = []
         for sample, day in enumerate(days):
             known = market.universe.get(day)
@@ -627,7 +672,14 @@ class StrategyBacktest:
                 measure = _empty_measure(day, *await asyncio.to_thread(_universe_of, payload))
             else:
                 measure = await asyncio.to_thread(
-                    self._measure, day, payload, sample, market.forwards, spec, allowed
+                    self._measure,
+                    day,
+                    payload,
+                    sample,
+                    market.forwards,
+                    spec,
+                    allowed,
+                    other_allowed,
                 )
             market.universe[day] = (measure.universe, measure.caps)
             measures.append(measure)
@@ -660,15 +712,15 @@ class StrategyBacktest:
         )
         return BacktestOutcome(result=outcome[0], verdict=outcome[1], batch=batch)
 
-    async def _allowed(self, spec: StrategySpec) -> frozenset[str] | None:
+    async def _allowed(self, universe: str) -> frozenset[str] | None:
         """The stocks the universe lets the list pick from (None: all of them). The stored
         history has no industry, so today's classification is used for every date."""
-        if spec.universe == "all":
+        if universe == "all":
             return None
         industries = await self.repository.list_market_industries()
         if not industries:
             raise PanelUnavailable("目前沒有產業分類資料，無法限定科技股或非科技股")
-        tech = spec.universe == "tech"
+        tech = universe == "tech"
         return frozenset(
             item.symbol for item in industries if (item.industry_name in TECH_INDUSTRIES) is tech
         )
@@ -681,8 +733,10 @@ class StrategyBacktest:
         forwards: dict[str, np.ndarray],
         spec: StrategySpec,
         allowed: frozenset[str] | None,
+        other_allowed: frozenset[str] | None,
     ) -> _DayMeasure:
-        return measure_day(day, decode_day(payload), sample, forwards, spec, allowed)
+        rows = decode_day(payload)
+        return measure_day(day, rows, sample, forwards, spec, allowed, other_allowed)
 
     @staticmethod
     def _summarize(
@@ -712,7 +766,7 @@ class StrategyBacktest:
                 STRATEGY_KEY,
                 horizon,
                 [
-                    _held(m.pick_days[horizon], m.day in cash_days)
+                    _held(m.pick_days[horizon], m.day in cash_days, m.other_days.get(horizon))
                     for m in measures
                     if m.pick_days[horizon] is not None
                 ],
@@ -753,6 +807,9 @@ class StrategyBacktest:
             min_picks=maths.MIN_PICKS,
             min_periods=MIN_CURVE_PERIODS,
             benchmarks=benchmarks,
+            fallback=None
+            if _defensive(spec) is None
+            else {m.day: tuple(symbol for symbol, _ in m.other_picks) for m in measures},
         )
         curve: StudyCurve | None = None
         phases: list[MarketPhase] = []
@@ -780,6 +837,9 @@ class StrategyBacktest:
             curve=curve,
             latest_picks=[StrategyPick(symbol=s, name=n) for s, n in measures[-1].picks],
             offsets=offsets,
+            latest_defensive_picks=[
+                StrategyPick(symbol=s, name=n) for s, n in measures[-1].other_picks
+            ],
             notes=STRATEGY_NOTES + _extra_notes(spec, weighting, bool(phases)),
             phases=phases,
             market_weighting=weighting if phases else None,
@@ -829,10 +889,13 @@ def _cash_days(
     )
 
 
-def _held(pick_day: maths.PickDay, cash: bool) -> maths.PickDay:
-    """A date held in cash returns nothing, whatever the universe did."""
-    if not cash:
+def _held(pick_day: maths.PickDay, off: bool, other: maths.PickDay | None) -> maths.PickDay:
+    """What was held on a date: the list, or while the market filter is off the defensive
+    list, or cash (which returns nothing, whatever the universe did)."""
+    if not off:
         return pick_day
+    if other is not None:
+        return other
     return replace(pick_day, mean_return=0.0, beat_median_share=0.0)
 
 
@@ -928,7 +991,8 @@ def _timing(runs: Offsets, latest_invested: bool) -> MarketTiming:
 
 def _extra_notes(spec: StrategySpec, weighting: str, phased: bool) -> list[str]:
     notes: list[str] = []
-    if spec.universe != "all":
+    other = _defensive(spec)
+    if spec.universe != "all" or (other is not None and other.universe != "all"):
         notes.append(
             "選股範圍依目前的產業分類（歷史快照沒有保存當時的分類）；對照的全體平均仍是"
             "全部流動股，沒有跟著限定範圍。"
@@ -941,9 +1005,12 @@ def _extra_notes(spec: StrategySpec, weighting: str, phased: bool) -> list[str]:
         )
     if spec.market_filter is not None:
         rule = spec.market_filter
+        instead = "持有現金"
+        if rule.otherwise is not None:
+            instead = "改持防守名單（不符合期間照原換股日更新）"
         notes.append(
             f"大盤擇時：每個取樣日（約每週）收盤時檢查，大盤序列（{weights}）須連續 "
-            f"{rule.confirm} 天收在 {rule.window} 日均線之上才持股；一轉為不符合就賣出持有現金，"
+            f"{rule.confirm} 天收在 {rule.window} 日均線之上才持股；一轉為不符合就賣出並{instead}，"
             "恢復符合時買進當天的名單，之後回到原本的換股日。每次買賣的手續費與證交稅照算。"
             "「不同持有天數」的表格只看買進當天的訊號。"
         )
