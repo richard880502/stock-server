@@ -128,7 +128,8 @@ STRATEGY_NOTES = [
     "大盤下跌時，超額為正仍可能是虧損。",
     "買進以訊號隔一個交易日的收盤價計算；只有資金曲線扣除了每次買賣的手續費與證交稅，"
     "未計滑價。持有期間停止交易或下市的股票，停止後以報酬 0 計算，實際結果可能更差。",
-    "資金曲線是把名單等權重買進、依持有天數換股，對照的是同一天全體流動股票等權重持有、"
+    "取樣日是每週最後一個交易日：持有 5、20、60 個交易日的資金曲線實際是每 1、4、12 週"
+    "換股（遇連假交易日較少）。名單等權重買進，對照的是同一天全體流動股票等權重持有、"
     "同樣日期調整、不計成本。",
 ]
 
@@ -492,9 +493,9 @@ class Market:
 
 
 class MarketCache:
-    """Keeps the newest history's ``Market`` in memory (about 10 MB) so that only the first
-    backtest after a new study, or after a restart, reads every price again. A history never
-    changes once it is published, so the batch id is the whole key."""
+    """Keeps the newest history's ``Market`` in memory (about 60-70 MB at full history) so that
+    only the first backtest after a new study, or after a restart, reads every price again. A
+    history never changes once it is published, so the batch id is the whole key."""
 
     def __init__(self) -> None:
         self._held: Market | None = None
@@ -705,6 +706,7 @@ class StrategyBacktest:
         weighting = choose_weighting(baskets)
         levels = market_series(sessions, daily, baskets, weighting=weighting)
         cash_days = _cash_days(spec, days[first:], sessions, levels)
+        position = {day: index for index, day in enumerate(sessions)}
         horizons: list[StrategyHorizon] = []
         for horizon in maths.HORIZONS:
             summary = maths.summarize_selection(
@@ -716,6 +718,7 @@ class StrategyBacktest:
                     if m.pick_days[horizon] is not None
                 ],
                 split_day=split_day,
+                positions=position,
             )
             if summary is not None:
                 horizons.append(

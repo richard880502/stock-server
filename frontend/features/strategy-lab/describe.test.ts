@@ -96,12 +96,12 @@ describe("describeFilter", () => {
 
 describe("describeRanking", () => {
   it("reads a descending ranking", () => {
-    expect(describeRanking(spec({}))).toBe("依「法人 60 日買超」由高到低排序，取前 20 檔，每 20 個交易日換股一次");
+    expect(describeRanking(spec({}))).toBe("依「法人 60 日買超」由高到低排序，取前 20 檔，每 4 週換股一次");
   });
 
   it("reads an ascending ranking", () => {
     expect(describeRanking(spec({ order: "asc", top_n: 10, hold_sessions: 5 }))).toBe(
-      "依「法人 60 日買超」由低到高排序，取前 10 檔，每 5 個交易日換股一次",
+      "依「法人 60 日買超」由低到高排序，取前 10 檔，每 1 週換股一次",
     );
   });
 });

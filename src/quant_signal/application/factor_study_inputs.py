@@ -16,11 +16,13 @@ import hashlib
 import json
 from bisect import bisect_right
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from itertools import accumulate
-from typing import Any
+from typing import Protocol
 
 from quant_signal.application import fundamentals_data, holders_data, short_data
+from quant_signal.application.data_sync import TAIPEI
+from quant_signal.application.factor_study_ports import FactorStudyRepository
 from quant_signal.application.market_sync import MARKET_STOCK_DATASET
 from quant_signal.application.official_queries import as_of_cutoff
 from quant_signal.application.ports import QuantRepository
@@ -36,7 +38,7 @@ from quant_signal.quant.strategy_panel import PANEL_FORMAT
 
 # Bump when a date's snapshot would come out differently from the same stored data and the
 # screener ``VERSION`` does not change (a fix in how a metric is read, say).
-SNAPSHOT_REVISION = 1
+SNAPSHOT_REVISION = 2
 
 _EXCHANGES = ("twse", "tpex")
 # Input feeds whose past days are filled in gradually after they are switched on (their
@@ -56,9 +58,23 @@ INPUT_FEEDS: tuple[tuple[str, str], ...] = (
         for exchange in _EXCHANGES
     ),
 )
-# How far back the history of monthly revenue and financial statements is counted.
-_REVENUE_MONTHS = 40
-_QUARTERS = 16
+# Append-only inputs a snapshot reads that no feed fingerprint covers, and how many days of
+# newly visible rows can still change what a date shows. Revenue trends read 40 months and the
+# earnings summary several years of quarters; the others only look at recent rows.
+INPUT_LOOKBACK_DAYS = {
+    "risk_flags": 400,
+    "insider": 400,
+    "dividends": 400,
+    "revenue": 1250,
+    "financials": 1600,
+}
+# A date's data keeps arriving through the evening (margin balances, lending, late reports):
+# a snapshot built before this time on the next day is never kept.
+SETTLED_AT = time(8, 0)
+
+
+def settled_time(day: date) -> datetime:
+    return datetime.combine(day + timedelta(days=1), SETTLED_AT, TAIPEI)
 
 
 def snapshot_definition() -> str:
@@ -106,45 +122,62 @@ def gained_full_history(stored: str, current: Fingerprint) -> bool:
     return depth < HISTORY_SESSIONS <= current.depth
 
 
+class StudyRepository(QuantRepository, FactorStudyRepository, Protocol):
+    """What the study needs: the market reads plus its own store."""
+
+
 async def input_fingerprints(
-    repository: QuantRepository,
+    repository: StudyRepository,
     calendar: dict[str, list[MarketSession]],
     days: list[date],
 ) -> dict[date, Fingerprint]:
     """The fingerprint of each of ``days`` (ascending); ``calendar`` is the whole stored
-    market calendar. Reads each source once, whatever the number of days."""
+    market calendar. Reads each source once, whatever the number of days.
+
+    It sees: per market the price rows, institutional reports, margin balances and newest
+    publication time of the look-back; per feed the days and rows of the look-back and the
+    recent publication times; per append-only input the rows that became visible.
+
+    It does not see: a value corrected in place that keeps its publication time and row
+    count (beyond what ``feed_signature`` covers for recent feed days), a restatement older
+    than ``INPUT_LOOKBACK_DAYS``, or changes to the stock list and industry names. Bump
+    ``SNAPSHOT_REVISION`` after repairing stored data that way.
+    """
     if not days:
         return {}
-    by_day: dict[date, list[int]] = {}
-    for items in calendar.values():
-        for item in items:
-            total = by_day.setdefault(item.trading_date, [0, 0])
-            total[0] += item.rows
-            total[1] += int(item.reported)
-    sessions = sorted(by_day)
-    rows_before = list(accumulate((by_day[day][0] for day in sessions), initial=0))
-    reported_before = list(accumulate((by_day[day][1] for day in sessions), initial=0))
+    extra = await repository.study_input_stats()
+    by_market = {
+        market: {item.trading_date: item for item in items} for market, items in calendar.items()
+    }
+    sessions = sorted({day for items in by_market.values() for day in items})
+    published: dict[str, tuple[list[date], list[int]]] = {}
+    for name in INPUT_LOOKBACK_DAYS:
+        counts = extra.published.get(name, {})
+        order = sorted(counts)
+        published[name] = (order, list(accumulate((counts[day] for day in order), initial=0)))
 
     stats = await repository.feed_day_stats(date(1990, 1, 1), days[-1])
     stat_days = {name: [item.trading_date for item in items] for name, items in stats.items()}
-    revenue = await _covered(
-        repository, fundamentals_data.REVENUE_HISTORY, _months_before(days[0], days[-1])
-    )
-    quarters: list[str] = []
-    for market in ("sii", "otc"):
-        quarters += await _covered(
-            repository,
-            fundamentals_data.history_dataset(market),
-            _quarters_before(days[0], days[-1]),
-        )
 
     found: dict[date, Fingerprint] = {}
     for day in days:
         end = bisect_right(sessions, day)
-        start = max(end - HISTORY_SESSIONS, 0)
+        window = sessions[max(end - HISTORY_SESSIONS, 0) : end]
+        prices = []
+        for market in sorted(by_market):
+            held = [by_market[market][d] for d in window if d in by_market[market]]
+            prices.append(
+                [
+                    market,
+                    sum(item.rows for item in held),
+                    sum(item.reported for item in held),
+                    sum(extra.margin.get((market, item.trading_date), 0) for item in held),
+                    max((item.available_at for item in held), default=day).isoformat(),
+                ]
+            )
         cutoff = as_of_cutoff(day)
         recent: dict[str, list] = {}
-        depths: list[tuple[str, int]] = []
+        depths: list[tuple[str, int, int]] = []
         for name, items in stats.items():
             upto = bisect_right(stat_days[name], day)
             recent[name] = [
@@ -152,48 +185,20 @@ async def input_fingerprints(
                 for item in items[max(upto - FEED_RECENT_DATES - FEED_LOOKBACK_DAYS, 0) : upto]
                 if item.trading_date >= day - timedelta(days=FEED_LOOKBACK_DAYS)
             ]
-            seen = 0
+            seen = rows = 0
             for index in range(upto - 1, -1, -1):
                 if items[index].first_available_at <= cutoff:
                     seen += 1
+                    rows += items[index].rows
                     if seen == HISTORY_SESSIONS:
                         break
-            depths.append((name, seen))
-        # Only the periods just before the date, whatever range was asked for.
-        months = set(_months_before(day, day))
-        recent_quarters = set(_quarters_before(day, day))
-        spec = [
-            rows_before[end] - rows_before[start],
-            reported_before[end] - reported_before[start],
-            feed_signature(recent, day),
-            depths,
-            sum(1 for period in revenue if period in months),
-            sum(1 for period in quarters if period in recent_quarters),
-        ]
+            depths.append((name, seen, rows))
+        visible = []
+        for name, lookback in INPUT_LOOKBACK_DAYS.items():
+            order, totals = published[name]
+            low = bisect_right(order, day - timedelta(days=lookback))
+            visible.append((name, totals[bisect_right(order, day)] - totals[low]))
+        spec = [prices, feed_signature(recent, day), depths, visible]
         digest = hashlib.sha256(json.dumps(spec).encode("utf-8")).hexdigest()[:16]
-        found[day] = Fingerprint(depth=end - start, digest=digest)
+        found[day] = Fingerprint(depth=len(window), digest=digest)
     return found
-
-
-async def _covered(repository: Any, dataset: str, periods: list[str]) -> list[str]:
-    """The ``periods`` of a fundamentals history that have been fetched with rows."""
-    entries = await repository.list_fetch_coverage(fundamentals_data.SOURCE, dataset, "*", periods)
-    return [period for period, entry in entries.items() if entry.status == "ok"]
-
-
-def _months_before(first: date, last: date) -> list[str]:
-    """Every month a date from ``first`` to ``last`` looks back on, its own not included."""
-    low = first.year * 12 + first.month - 1 - _REVENUE_MONTHS
-    high = last.year * 12 + last.month - 1
-    return [f"{index // 12:04d}-{index % 12 + 1:02d}" for index in range(low, high)]
-
-
-def _quarter(year: int, number: int) -> str:
-    return f"{year}Q{number}"  # the form financial history is recorded in
-
-
-def _quarters_before(first: date, last: date) -> list[str]:
-    """Like ``_months_before``, in quarters."""
-    low = first.year * 4 + (first.month - 1) // 3 - _QUARTERS
-    high = last.year * 4 + (last.month - 1) // 3
-    return [_quarter(index // 4, index % 4 + 1) for index in range(low, high)]

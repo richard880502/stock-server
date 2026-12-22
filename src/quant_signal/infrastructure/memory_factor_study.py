@@ -5,8 +5,13 @@ Every method runs without awaiting inside its body, so on one event loop each is
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import date
 from uuid import UUID
 
+from quant_signal.application.data_sync import TAIPEI
+from quant_signal.application.factor_study_ports import InputStats
 from quant_signal.domain.factor_study import FactorStudyReport
 from quant_signal.infrastructure.db.factor_study_models import FactorStudyReportRow
 
@@ -54,3 +59,37 @@ class MemoryFactorStudyMixin:
         for report_id in doomed:
             del self.factor_studies[report_id]
         return len(doomed)
+
+    @asynccontextmanager
+    async def study_lock(self) -> AsyncIterator[bool]:
+        if self.__dict__.get("_study_running"):
+            yield False
+            return
+        self.__dict__["_study_running"] = True
+        try:
+            yield True
+        finally:
+            self.__dict__["_study_running"] = False
+
+    async def study_input_stats(self) -> InputStats:
+        margin: dict[tuple[str, date], set[str]] = {}
+        for row in getattr(self, "market_stock_days", {}).values():
+            if row.margin_balance is not None:
+                margin.setdefault((row.market, row.trading_date), set()).add(row.symbol)
+        short = getattr(self, "sd_store", {})
+        sources = {
+            "risk_flags": getattr(self, "risk_flags", []),
+            "insider": short.get("insider", []),
+            "dividends": short.get("dividend", []),
+            "revenue": getattr(self, "revenue_rows", []),
+            "financials": getattr(self, "financial_rows", []),
+        }
+        published: dict[str, dict[date, int]] = {}
+        for name, rows in sources.items():
+            counts = published.setdefault(name, {})
+            for row in rows:
+                day = row.available_at.astimezone(TAIPEI).date()
+                counts[day] = counts.get(day, 0) + 1
+        return InputStats(
+            margin={key: len(symbols) for key, symbols in margin.items()}, published=published
+        )

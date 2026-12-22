@@ -55,7 +55,10 @@ class MemoryStrategyLabMixin:
         # the smallest batch id among equals)
         found.sort(key=lambda item: item[1], reverse=True)
         found.sort(key=lambda item: item[0])
-        return {key[1]: StoredSnapshot(key[0], inputs or "") for _, _, key, inputs in found}
+        return {
+            key[1]: StoredSnapshot(key[0], inputs or "", computed_at)
+            for computed_at, _, key, inputs in found
+        }
 
     async def copy_panel_days(self, batch: UUID, sources: dict[date, UUID]) -> None:
         for day, source in sources.items():

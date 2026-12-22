@@ -12,13 +12,15 @@ from uuid import UUID
 from sqlalchemy import delete, func, literal, select, update
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from quant_signal.application.factor_study_ports import StoredSnapshot
+from quant_signal.application.factor_study_ports import StoredSnapshot, StudyPostponed
 from quant_signal.application.strategy_lab_ports import StrategyRunRecord
 from quant_signal.infrastructure.db.strategy_lab_models import ScreenerPanelDayRow, StrategyRunRow
 
 STALE_RUN_ERROR = "回測執行逾時，沒有完成，請重新送出"
+_UNDEFINED_COLUMN = "42703"
 _FIELDS = tuple(StrategyRunRecord.model_fields)
 
 
@@ -73,13 +75,24 @@ class StrategyLabRepositoryMixin:
     async def stored_snapshots(self, definition: str) -> dict[date, StoredSnapshot]:
         cls = ScreenerPanelDayRow
         statement = (
-            select(cls.trading_date, cls.batch, cls.inputs)
+            select(cls.trading_date, cls.batch, cls.inputs, cls.computed_at)
             .where(cls.definition == definition)
             .distinct(cls.trading_date)
             .order_by(cls.trading_date, cls.computed_at.desc(), cls.batch)
         )
-        rows = await self.session.execute(statement)
-        return {day: StoredSnapshot(batch, inputs or "") for day, batch, inputs in rows.all()}
+        try:
+            rows = await self.session.execute(statement)
+        except ProgrammingError as exc:
+            await self.session.rollback()
+            if getattr(exc.orig, "sqlstate", None) != _UNDEFINED_COLUMN:
+                raise
+            raise StudyPostponed(
+                "screener_panel_days lacks its columns: migration 0038 is not applied yet"
+            ) from exc
+        return {
+            day: StoredSnapshot(batch, inputs or "", computed_at)
+            for day, batch, inputs, computed_at in rows.all()
+        }
 
     async def copy_panel_days(self, batch: UUID, sources: dict[date, UUID]) -> None:
         cls = ScreenerPanelDayRow

@@ -26,6 +26,8 @@ from strategy_lab_support import (
 
 from quant_signal.application import factor_study as study_module
 from quant_signal.application import strategy_lab as lab_module
+from quant_signal.application.factor_study_inputs import INPUT_LOOKBACK_DAYS
+from quant_signal.application.factor_study_ports import StudyPostponed
 from quant_signal.application.strategy_lab import STALE_AFTER, StrategyLab, run_next_strategy
 from quant_signal.application.strategy_lab_ports import StrategyRunRecord
 from quant_signal.infrastructure.db import PostgresQuantRepository
@@ -142,6 +144,34 @@ async def test_stored_snapshots_are_found_by_definition_and_copied_between_batch
             assert await repo.load_panel_day(target, days[1]) == b"new"
             assert await repo.load_panel_day(old, days[1]) == b"old"  # copied, not moved
             assert (await repo.stored_snapshots(definition))[days[0]].inputs == "1:a"
+
+
+async def test_the_study_lock_is_exclusive_and_released_with_its_holder(sessions) -> None:
+    async with sessions() as one, sessions() as two:
+        first, second = PostgresQuantRepository(one), PostgresQuantRepository(two)
+        async with first.study_lock() as held:
+            assert held
+            await one.rollback()  # what a run does between dates keeps the lock
+            async with second.study_lock() as other:
+                assert not other
+        async with second.study_lock() as again:
+            assert again
+
+
+async def test_an_unmigrated_store_postpones_the_study(sessions) -> None:
+    async with sessions() as session:
+        repo = PostgresQuantRepository(session)
+        # DDL is transactional: the rollback the repository does puts the column back
+        await session.execute(text("ALTER TABLE screener_panel_days DROP COLUMN inputs"))
+        with pytest.raises(StudyPostponed, match="0038"):
+            await repo.stored_snapshots("zz")
+        assert await repo.stored_snapshots("zz") == {}
+
+
+async def test_the_input_stats_read_every_append_only_table(sessions) -> None:
+    async with sessions() as session:
+        stats = await PostgresQuantRepository(session).study_input_stats()
+        assert set(stats.published) == set(INPUT_LOOKBACK_DAYS)
 
 
 async def test_a_panel_snapshot_survives_the_database_byte_for_byte(sessions) -> None:

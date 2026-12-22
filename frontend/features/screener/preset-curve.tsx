@@ -1,3 +1,4 @@
+import { rebalanceEvery } from "@/features/strategy-lab/describe";
 import type { StudyCurve } from "@/lib/api/types";
 import { curveGeometry, formatStudyPct } from "./study-model";
 
@@ -24,7 +25,7 @@ export function PresetCurve({ curve, label }: { curve: StudyCurve; label: string
         viewBox={`0 0 ${g.width} ${g.height}`}
         className="sc-curve-svg"
         role="img"
-        aria-label={`${label}：每 ${curve.hold_sessions} 個交易日換股一次，期間報酬 ${formatStudyPct(
+        aria-label={`${label}：${rebalanceEvery(curve.hold_sessions)}，期間報酬 ${formatStudyPct(
           curve.total_return_pct,
         )}，同期全體流動股平均 ${formatStudyPct(curve.benchmark_return_pct)}`}
       >

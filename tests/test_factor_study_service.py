@@ -531,6 +531,7 @@ async def test_study_is_due_without_a_report_and_after_five_new_sessions(ranked_
             "id": uuid4(),
             "as_of": DAYS[-5],
             "computed_at": report.computed_at + timedelta(days=1),
+            "params": report.params.model_copy(update={"sample_dates": 1}),
         }
     )
     ranked_market.factor_studies.clear()

@@ -1250,9 +1250,11 @@ were left as they are.
 The study covers the whole stored history (`FACTOR_STUDY_MAX_SESSIONS` limits it to the newest
 sessions; unset means all). Building a date's snapshot is the slow part, so each one is stored as
 soon as it is built, with how it was built (`snapshot_definition`: screener version, snapshot
-format, metric list) and what its date could see (price rows, feed rows, revenue and statement
-periods). A later run builds only the dates that are missing or no longer hold, so an interrupted
-run continues where it stopped and a new week adds one date. Changing a preset only measures the
+format, metric list) and what its date could see (price rows, institutional reports, margin
+balances, feed rows, and risk flag, insider, dividend, revenue and statement rows). A snapshot built
+before 08:00 Taipei on the day after its date is built again. A later run builds only the
+dates that are missing or no longer hold, so an interrupted run continues
+where it stopped and a new week adds one date. Changing a preset only measures the
 stored snapshots again. While data is still being fetched, an outdated snapshot is kept
 (`report.stale_dates`) until the fetching has rested for 20 minutes, unless its date has just
 gained its full 260-session look-back. A report is published only when its stored days are
@@ -1302,7 +1304,8 @@ Rebuilding a whole-market snapshot for every sample date takes a long time, so t
 the previous section) stores each sample date's snapshot in the table `screener_panel_days`
 (zlib-compressed JSON, about 0.5 MB per date, one date per week of history). A strategy backtest
 only reads these. The worker keeps the prices of the current stored history in memory (sessions,
-daily and forward returns, each date's universe, the benchmark per holding length: about 10 MB), so
+daily and forward returns, each date's universe, the benchmark per holding length: about 60-70 MB at
+full history), so
 only the first backtest after a new study or a restart reads every price, and it loads them ahead of
 time when idle. One backtest then takes about 2 seconds on the developer machine (about 13 seconds
 before, and less for a strategy that starts late).

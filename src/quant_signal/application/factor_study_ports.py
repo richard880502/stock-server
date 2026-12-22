@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
@@ -10,12 +11,26 @@ from uuid import UUID
 from quant_signal.domain.factor_study import FactorStudyReport
 
 
+class StudyPostponed(Exception):
+    """A study run cannot go ahead now and should be tried again soon."""
+
+
+@dataclass(frozen=True)
+class InputStats:
+    """What the input fingerprints need and no other read gives."""
+
+    margin: dict[tuple[str, date], int]  # (market, trading date) -> stocks with a margin balance
+    # per append-only input, the Taipei date its rows became visible -> how many
+    published: dict[str, dict[date, int]]
+
+
 @dataclass(frozen=True)
 class StoredSnapshot:
     """A sample date's stored snapshot: where it is and what it was built from."""
 
     batch: UUID
     inputs: str  # ``factor_study_inputs.Fingerprint.text``
+    computed_at: datetime
 
 
 class FactorStudyRepository(Protocol):
@@ -49,8 +64,15 @@ class FactorStudyRepository(Protocol):
         ...
 
     async def stored_snapshots(self, definition: str) -> dict[date, StoredSnapshot]:
-        """Per date, the newest stored snapshot of any batch made with ``definition``."""
+        """Per date, the newest stored snapshot of any batch made with ``definition``;
+        ``StudyPostponed`` when the store is not migrated for it yet."""
         ...
+
+    def study_lock(self) -> AbstractAsyncContextManager[bool]:
+        """Held for a whole run; yields False when another run holds it."""
+        ...
+
+    async def study_input_stats(self) -> InputStats: ...
 
     async def load_panel_day(self, batch: UUID, day: date) -> bytes | None: ...
 

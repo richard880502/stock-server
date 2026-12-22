@@ -26,7 +26,6 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 from statistics import median
-from typing import Protocol
 from uuid import UUID
 
 import numpy as np
@@ -39,12 +38,18 @@ from quant_signal.application.factor_study_benchmark import (
     etf_forwards,
 )
 from quant_signal.application.factor_study_inputs import (
+    StudyRepository,
     gained_full_history,
     input_fingerprints,
     input_totals,
+    settled_time,
     snapshot_definition,
 )
-from quant_signal.application.factor_study_ports import FactorStudyRepository
+from quant_signal.application.factor_study_ports import (
+    FactorStudyRepository,
+    StoredSnapshot,
+    StudyPostponed,
+)
 from quant_signal.application.ports import QuantRepository
 from quant_signal.application.screener import (
     MARKETS,
@@ -111,15 +116,12 @@ STUDY_NOTES = [
     "名單照選股頁的條件取前 20 檔，各策略的成交值門檻不同，可能含成交值低於 2,000 萬元的"
     "股票，實際買賣的價差會比大型股大。持有期間停止交易或下市的股票，停止後以報酬 0 計算，"
     "實際結果可能更差。",
-    "資金曲線是把名單前 20 檔等權重買進、每 20 個交易日換股一次，並扣除每次買賣的手續費與"
-    "證交稅；對照的是同一天全體流動股票等權重持有、同樣日期調整、不計成本。",
+    "取樣日是每週最後一個交易日。資金曲線是把名單前 20 檔等權重買進、每 4 週換股一次"
+    "（約 20 個交易日，遇連假較少），並扣除每次買賣的手續費與證交稅；對照的是同一天全體"
+    "流動股票等權重持有、同樣日期調整、不計成本。",
     "樣本期間有限，數字會隨資料累積而改變。",
 ]
 SHORT_SAMPLE_YEARS = 3  # a shorter sample is said to cover few kinds of market
-
-
-class StudyRepository(QuantRepository, FactorStudyRepository, Protocol):
-    """What the study needs: the market reads plus the report store."""
 
 
 def _finite_number(value: object) -> float | None:
@@ -199,8 +201,9 @@ async def study_due(repository: StudyRepository, now: datetime | None = None) ->
     latest = await repository.latest_factor_study(VERSION)
     if latest is None:
         return True
-    if await repository.panel_day_count(latest.id) == 0:
-        return True  # the first run after the strategy lab was added stores the panel
+    if await repository.panel_day_count(latest.id) != latest.params.sample_dates:
+        # none: stored before the strategy lab existed; some: a publish went wrong
+        return True
     if latest.history is None:
         return True  # computed before each metric's history was recorded
     if latest.rules != study_rules():
@@ -390,17 +393,23 @@ class FactorStudyService:
         return await forward_returns(self.repository, sessions, entries)
 
     async def _plan(
-        self, calendar: dict[str, list[MarketSession]], days: list[date], quiet: bool
+        self,
+        calendar: dict[str, list[MarketSession]],
+        days: list[date],
+        quiet: bool,
+        definition: str,
+        stored: dict[date, StoredSnapshot],
     ) -> _Plan:
         """Which of ``days`` need a snapshot built. While data is still being fetched, an
         outdated one is kept (rebuilding it would be undone by the next fetch), except when
-        its date has just gained the full price look-back."""
-        definition = snapshot_definition()
+        its date has just gained the full price look-back. One built before its date's data
+        had settled (``settled_time``) is never kept."""
         prints = await input_fingerprints(self.repository, calendar, days)
-        stored = await self.repository.stored_snapshots(definition)
         plan = _Plan(definition, {day: prints[day].text for day in days}, {}, [], 0)
         for day in days:
             held = stored.get(day)
+            if held is not None and held.computed_at < settled_time(day):
+                held = None
             if held is not None and held.inputs != plan.inputs[day]:
                 if quiet or gained_full_history(held.inputs, prints[day]):
                     held = None
@@ -445,9 +454,21 @@ class FactorStudyService:
         )
 
     async def run(self) -> FactorStudyReport | None:
-        """Bring the stored snapshots up to date, then measure all of them and publish."""
+        """Bring the stored snapshots up to date, then measure all of them and publish.
+
+        ``StudyPostponed`` when it cannot start now. Only one run goes at a time: each run
+        deletes the stored days of the others when it publishes."""
+        async with self.repository.study_lock() as held:
+            if not held:
+                raise StudyPostponed("another factor study run is still going")
+            return await self._run()
+
+    async def _run(self) -> FactorStudyReport | None:
         started = time.monotonic()
         report_id = uuid.uuid4()  # also the batch the stored snapshots of this report belong to
+        # First, so that a database that is not ready for it fails before the slow reads.
+        definition = snapshot_definition()
+        stored = await self.repository.stored_snapshots(definition)
         # Read before any snapshot is built: days fetched while the run is under way are not
         # counted as seen, so they still make the next run due.
         totals = await input_totals(self.repository)
@@ -465,7 +486,11 @@ class FactorStudyService:
             )
             return None
         plan = await self._plan(
-            calendar, [sessions[i] for i in indexes], inputs_quiet(totals, self._clock())
+            calendar,
+            [sessions[i] for i in indexes],
+            inputs_quiet(totals, self._clock()),
+            definition,
+            stored,
         )
         del calendar
         logger.info(
@@ -523,7 +548,11 @@ class FactorStudyService:
             kind = "score" if key in score_keys else "metric"
             for horizon in horizons:
                 summary = maths.summarize_metric(
-                    key, horizon, acc.metric_days.get((key, horizon), []), split_day=split_day
+                    key,
+                    horizon,
+                    acc.metric_days.get((key, horizon), []),
+                    split_day=split_day,
+                    positions=position,
                 )
                 if summary is not None:
                     metrics.append(
@@ -543,6 +572,7 @@ class FactorStudyService:
                     horizon,
                     acc.pick_days.get((preset["key"], horizon), []),
                     split_day=split_day,
+                    positions=position,
                 )
                 if selection is not None:
                     presets.append(
@@ -565,7 +595,8 @@ class FactorStudyService:
             as_of=used[-1],
             computed_at=self._clock(),
             params=StudyParams(
-                step=maths.STEP,
+                # sessions between two sample dates, as it came out (holiday weeks are shorter)
+                step=round(median(b - a for a, b in pairwise(entries))),
                 lag=maths.LAG,
                 horizons=list(horizons),
                 buckets=maths.BUCKETS,
@@ -600,6 +631,15 @@ class FactorStudyService:
         # The batch is complete before the report that points at it exists: readers never
         # see a report with only part of its dates.
         await self.repository.copy_panel_days(report_id, plan.kept)
+        copied = await self.repository.panel_day_count(report_id)
+        if copied != len(used):
+            # a source was deleted under us: keep the previous report and its days
+            logger.error(
+                "factor study: %d of %d snapshots in the new batch, nothing published",
+                copied,
+                len(used),
+            )
+            return None
         await self.repository.save_factor_study(report)
         await self.repository.prune_factor_studies(VERSION, KEEP_REPORTS)
         # Only the published batch is kept; it holds everything a later run can reuse.

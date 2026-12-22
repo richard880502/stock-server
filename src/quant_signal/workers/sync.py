@@ -8,6 +8,7 @@ from uuid import UUID
 
 from quant_signal.application.derivatives_data import refresh_derivatives_data
 from quant_signal.application.factor_study import FactorStudyService, study_due
+from quant_signal.application.factor_study_ports import StudyPostponed
 from quant_signal.application.fundamentals_data import (
     refresh_fundamentals_data,
     trading_session_open,
@@ -396,7 +397,8 @@ async def _run_study() -> None:
     The session's read transaction is ended between sample dates (a run reads most market
     tables, and an open transaction would hold their locks against a migration for the whole
     run). The run gives up when the trading session opens or after ``STUDY_TIMEOUT``; the
-    next attempt starts from the beginning.
+    snapshots it built are stored, and the next attempt goes on from there. A run that could
+    not start (``StudyPostponed``) is tried again at the next check.
     """
     try:
         async with repository_scope() as repository:
@@ -408,6 +410,9 @@ async def _run_study() -> None:
                 max_sessions=get_settings().factor_study_max_sessions,
             )
             await asyncio.wait_for(service.run(), timeout=STUDY_TIMEOUT.total_seconds())
+    except StudyPostponed as exc:
+        _study_attempt["at"] = datetime.min.replace(tzinfo=UTC)
+        logger.warning("factor study postponed: %s", exc)
     except TimeoutError:
         logger.warning("factor study gave up after %s", STUDY_TIMEOUT)
     except Exception:

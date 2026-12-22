@@ -42,7 +42,7 @@ async def test_a_run_that_stops_midway_publishes_nothing_and_is_cleaned_up_later
 ) -> None:
     repo, first = await studied_market()
     # snapshots are built another way now, so none of the stored ones can be kept
-    monkeypatch.setattr(factor_study_inputs, "SNAPSHOT_REVISION", 2)
+    monkeypatch.setattr(factor_study_inputs, "SNAPSHOT_REVISION", 99)
     stops = iter([False, False, True])
     stopped = FactorStudyService(
         repo,
