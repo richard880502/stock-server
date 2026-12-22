@@ -20,6 +20,13 @@ __all__ = [
     "MAX_RATIONALE",
     "MAX_TOP",
     "MIN_TOP",
+    "CONFIRM_RANGE",
+    "DEFAULT_CONFIRM",
+    "DEFAULT_WINDOW",
+    "MARKET_FILTER_KINDS",
+    "UNIVERSES",
+    "WINDOW_RANGE",
+    "MarketFilter",
     "SpecFilter",
     "StrategySpec",
     "parse_strategy",
@@ -34,8 +41,26 @@ DEFAULT_TOP = 20
 DEFAULT_HOLD = 20
 DEFAULT_ORDER = "desc"
 ORDERS = ("desc", "asc")
+# Which stocks the list is picked from; "tech" is defined by industry in the application layer.
+UNIVERSES = ("all", "tech", "non_tech")
+DEFAULT_UNIVERSE = "all"
+MARKET_FILTER_KINDS = ("index_above_ma",)
+WINDOW_RANGE = (20, 120)
+CONFIRM_RANGE = (1, 10)
+DEFAULT_WINDOW = 60
+DEFAULT_CONFIRM = 3
 TOP_LEVEL_KEYS = frozenset(
-    {"name", "filters", "sort", "order", "top_n", "hold_sessions", "rationale"}
+    {
+        "name",
+        "filters",
+        "sort",
+        "order",
+        "top_n",
+        "hold_sessions",
+        "rationale",
+        "universe",
+        "market_filter",
+    }
 )
 
 
@@ -50,6 +75,16 @@ class SpecFilter:
 
 
 @dataclass(frozen=True)
+class MarketFilter:
+    """Hold the list only while the market has closed above its moving average; otherwise the
+    period is held in cash (a later "otherwise" rule would be another field here)."""
+
+    kind: str
+    window: int
+    confirm: int
+
+
+@dataclass(frozen=True)
 class StrategySpec:
     """A checked strategy, ready to be turned into a fingerprint and handed to the backtest."""
 
@@ -60,6 +95,8 @@ class StrategySpec:
     top_n: int
     hold_sessions: int
     rationale: str
+    universe: str = DEFAULT_UNIVERSE
+    market_filter: MarketFilter | None = None
 
     def canonical(self) -> dict[str, object]:
         """A plain JSON-able dict: filters sorted by key, empty fields left out."""
@@ -73,7 +110,7 @@ class StrategySpec:
             if item.equals is not None:
                 one["equals"] = item.equals
             filters.append(one)
-        return {
+        body: dict[str, object] = {
             "name": self.name,
             "filters": filters,
             "sort": self.sort,
@@ -82,6 +119,17 @@ class StrategySpec:
             "hold_sessions": self.hold_sessions,
             "rationale": self.rationale,
         }
+        # Left out at their defaults, so strategies stored before these fields existed keep
+        # their fingerprints.
+        if self.universe != DEFAULT_UNIVERSE:
+            body["universe"] = self.universe
+        if self.market_filter is not None:
+            body["market_filter"] = {
+                "kind": self.market_filter.kind,
+                "window": self.market_filter.window,
+                "confirm": self.market_filter.confirm,
+            }
+        return body
 
     def fingerprint(self) -> str:
         """sha256 of the rules only: the same conditions always give the same fingerprint."""
@@ -119,6 +167,8 @@ def parse_strategy(
     top_n = _parse_top(raw.get("top_n"), errors)
     hold = _parse_hold(raw.get("hold_sessions"), errors)
     rationale = _parse_rationale(raw.get("rationale"), errors)
+    universe = _parse_universe(raw.get("universe"), errors)
+    market_filter = _parse_market_filter(raw.get("market_filter"), errors)
 
     if errors:
         return None, errors
@@ -130,6 +180,8 @@ def parse_strategy(
         top_n=top_n,
         hold_sessions=hold,
         rationale=rationale,
+        universe=universe,
+        market_filter=market_filter,
     )
     return spec, []
 
@@ -209,6 +261,51 @@ def _parse_rationale(value: object, errors: list[str]) -> str:
         errors.append("rationale 必須是文字")
         return ""
     return value.strip()[:MAX_RATIONALE]
+
+
+def _parse_universe(value: object, errors: list[str]) -> str:
+    """Which stocks to pick from; the whole market by default."""
+    if value is None:
+        return DEFAULT_UNIVERSE
+    if not isinstance(value, str) or value.strip() not in UNIVERSES:
+        errors.append("universe 只能是 all（全市場）、tech（科技股）或 non_tech（非科技股）")
+        return DEFAULT_UNIVERSE
+    return value.strip()
+
+
+def _parse_market_filter(value: object, errors: list[str]) -> MarketFilter | None:
+    """The market-timing rule, or None when the strategy is always invested."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        errors.append("market_filter 必須是物件，不需要擇時就省略")
+        return None
+    for field in value:
+        if field not in ("kind", "window", "confirm"):
+            errors.append(f"market_filter 有不認得的欄位：{field}")
+    kind = value.get("kind")
+    if not isinstance(kind, str) or kind.strip() not in MARKET_FILTER_KINDS:
+        errors.append("market_filter 的 kind 只能是 index_above_ma（大盤站上均線才持股）")
+    window = _parse_range(
+        value.get("window"), "window（均線天數）", WINDOW_RANGE, DEFAULT_WINDOW, errors
+    )
+    confirm = _parse_range(
+        value.get("confirm"), "confirm（連續天數）", CONFIRM_RANGE, DEFAULT_CONFIRM, errors
+    )
+    return MarketFilter(kind="index_above_ma", window=window, confirm=confirm)
+
+
+def _parse_range(
+    value: object, name: str, limits: tuple[int, int], default: int, errors: list[str]
+) -> int:
+    """A plain integer inside ``limits`` (``default`` when left out)."""
+    if value is None:
+        return default
+    low, high = limits
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        errors.append(f"market_filter 的 {name} 必須是 {low} 到 {high} 的整數")
+        return default
+    return value
 
 
 def _parse_filters(
