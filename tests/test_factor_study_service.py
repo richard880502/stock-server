@@ -688,3 +688,34 @@ async def test_a_failing_study_run_is_logged_and_never_raised(monkeypatch) -> No
 
     monkeypatch.setattr(worker, "repository_scope", lambda: Boom())
     await worker._run_study()  # does not raise
+
+
+async def test_the_study_looks_only_at_its_newest_sessions(ranked_market) -> None:
+    """However much history is stored, a run covers ``max_sessions`` of it and reads no more
+    of the prices than that (a run has to fit in one night)."""
+    asked: list[int] = []
+    original = ranked_market.iter_market_histories
+
+    def counted(end, sessions):
+        asked.append(sessions)
+        return original(end, sessions)
+
+    ranked_market.iter_market_histories = counted  # type: ignore[method-assign]
+    service = FactorStudyService(
+        ranked_market,
+        ScreenerSnapshotService(ranked_market),
+        clock=lambda: datetime(2027, 1, 1, tzinfo=UTC),
+        max_sessions=100,
+    )
+    report = await service.run()
+    assert report is not None
+    window = DAYS[-100:]
+    assert report.params.first_day == window[maths.sample_indexes(100)[0]]
+    assert report.params.last_day == DAYS[-1]
+    assert report.params.sample_dates == len(maths.sample_indexes(100))
+    assert asked[0] == 100  # the returns read; the 30 older sessions are left out
+
+    whole = await _service(ranked_market).run()
+    assert whole is not None
+    assert whole.params.sample_dates == len(maths.sample_indexes(SESSIONS))
+    assert whole.params.first_day < report.params.first_day

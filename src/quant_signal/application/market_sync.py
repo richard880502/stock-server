@@ -68,6 +68,19 @@ class EtfSnapshotProvider(Protocol):
     async def fetch_market_etf_day(self, trading_date: date) -> list[EtfDay]: ...
 
 
+class IncompleteMarketDay(Exception):
+    """Stock rows came back without the institutional or the credit report."""
+
+
+def _missing_report(rows: list[MarketStockDay]) -> str | None:
+    """Which companion report a day's rows lack entirely, or ``None``."""
+    if all(row.foreign_net is None for row in rows):
+        return "institutional"
+    if all(row.margin_balance is None for row in rows):
+        return "credit"
+    return None
+
+
 class MarketSnapshotSyncService:
     """Fetches only the weekdays not yet stored after they ended.
 
@@ -106,7 +119,14 @@ class MarketSnapshotSyncService:
         end: date,
         on_progress: Callable[[], Awaitable[None]] | None = None,
         progress_every: int = 40,
+        backfill_etfs: bool = True,
+        record_empty: bool = True,
+        require_complete: bool = False,
     ) -> DataSyncReport:
+        """``record_empty=False``: a day answered without rows stores and records nothing
+        (see ``record_empty_day``). ``require_complete=True``: rows without any flows or
+        any credit balance raise ``IncompleteMarketDay`` before anything is written.
+        """
         started_at = self._clock()
         weekdays = [
             start + timedelta(days=offset)
@@ -126,27 +146,29 @@ class MarketSnapshotSyncService:
         # Newest first: if the run is cut short, the most useful days exist.
         for index, day in enumerate(sorted(pending, reverse=True), start=1):
             etfs: list[EtfDay] | None = None
+            held: list[InstitutionalFlow] = []
             if self._etf_provider is not None:
                 # The same T86 / dailyTrade download also yields every stock's gross flows.
+                # A day that may be rejected holds its flows back until it is accepted.
+                async def hold(flows: list[InstitutionalFlow], into=held) -> None:
+                    into.extend(flows)
+
                 rows, etfs = await self._etf_provider.fetch_market_day_rows(
-                    day, flow_sink=self.repository.upsert_institutional_flows
+                    day,
+                    flow_sink=hold
+                    if require_complete
+                    else self.repository.upsert_institutional_flows,
                 )
             else:
                 rows = await self.provider.fetch_market_stock_day(day)
+            if not rows and not record_empty:
+                continue
+            if require_complete and rows and (missing := _missing_report(rows)):
+                raise IncompleteMarketDay(f"{self.market} {day}: no {missing} data")
+            if held:
+                await self.repository.upsert_institutional_flows(held)
             stored += await self.repository.upsert_market_stock_days(rows)
-            await self.repository.record_fetch_coverage(
-                [
-                    FetchCoverage(
-                        source=self.source,
-                        dataset=MARKET_STOCK_DATASET,
-                        symbol=self.market,
-                        period=day.isoformat(),
-                        status="ok" if rows else "empty",
-                        row_count=len(rows),
-                        fetched_at=self._clock(),
-                    )
-                ]
-            )
+            await self._record_stock_day(day, len(rows))
             if etfs is not None:
                 etf_stored += await self._store_etfs(day, etfs)
             if on_progress is not None and index % progress_every == 0 and index < len(pending):
@@ -160,7 +182,10 @@ class MarketSnapshotSyncService:
                     len(pending),
                     day,
                 )
-        backfilled = await self._backfill_etfs(end=end, now=started_at)
+        # ``backfill_etfs=False``: only the pending days' own downloads are requested.
+        backfilled = (
+            await self._backfill_etfs(end=end, now=started_at) if backfill_etfs else (0, 0)
+        )
         notes = ["Whole-market official quotes, institutional flows and credit balances."]
         if self._etf_provider is not None:
             notes.append(
@@ -179,6 +204,27 @@ class MarketSnapshotSyncService:
             periods_fetched=len(pending),
             periods_skipped=len(weekdays) - len(pending),
             notes=notes,
+        )
+
+    async def record_empty_day(self, day: date) -> None:
+        """Record ``day`` as a holiday, with the coverage ``sync`` writes for one."""
+        await self._record_stock_day(day, 0)
+        if self._etf_provider is not None:
+            await self._store_etfs(day, [])
+
+    async def _record_stock_day(self, day: date, row_count: int) -> None:
+        await self.repository.record_fetch_coverage(
+            [
+                FetchCoverage(
+                    source=self.source,
+                    dataset=MARKET_STOCK_DATASET,
+                    symbol=self.market,
+                    period=day.isoformat(),
+                    status="ok" if row_count else "empty",
+                    row_count=row_count,
+                    fetched_at=self._clock(),
+                )
+            ]
         )
 
     # --- ETFs ----------------------------------------------------------------------

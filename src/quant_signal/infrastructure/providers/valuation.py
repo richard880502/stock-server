@@ -12,7 +12,8 @@ uses; a holiday / future date answers "no data"):
   ``{"tables": [{"date": "115/11/27", "totalCount": 895, "fields": [股票代號, 公司名稱,
   本益比, 每股股利, 股利年度, 殖利率(%), 股價淨值比, 財報年/季], "data": [[...]]}]}``;
   P/E ``"N/A"`` for losses, names padded with spaces, 財報年/季 ``"115Q3"``; a holiday has
-  ``totalCount`` 0 and no rows.
+  ``totalCount`` 0 and no rows. Older TPEx days (seen on 2019-01-02 and 2022-01-04) have no
+  財報年/季 column; their ``fiscal_period`` is None.
 
 Both publish P/E from the trailing four quarters of after-tax profit; the yield is cash
 dividend of the 股利年度 over the close. A yield of 0.00 means no dividend (a real zero),
@@ -88,8 +89,9 @@ def _rows(
     pb_i = _index(fields, "股價淨值比")
     yield_i = _index(fields, "殖利率(%)")
     year_i = _index(fields, "股利年度")
-    period_i = _index(fields, "財報年/季")
-    width = max(code_i, pe_i, pb_i, yield_i, year_i, period_i) + 1
+    # TPEx added 財報年/季 later: its older days have no such column.
+    period_i = fields.index("財報年/季") if "財報年/季" in fields else None
+    width = max(code_i, pe_i, pb_i, yield_i, year_i, -1 if period_i is None else period_i) + 1
     rows: dict[str, ValuationDay] = {}
     for item in data:
         if not isinstance(item, list) or len(item) < width:
@@ -109,7 +111,7 @@ def _rows(
             pb_ratio=pb if pb is not None and pb > 0 else None,
             dividend_yield_pct=dividend_yield if dividend_yield is not None else None,
             dividend_year=_dividend_year(item[year_i]),
-            fiscal_period=parse_fiscal_period(item[period_i]),
+            fiscal_period=None if period_i is None else parse_fiscal_period(item[period_i]),
             available_at=available_at,
         )
     return list(rows.values())

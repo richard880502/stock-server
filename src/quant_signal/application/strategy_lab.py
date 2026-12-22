@@ -449,9 +449,17 @@ async def load_market(repository: Any, report: Any, days: Sequence[date]) -> Mar
     # Only the sessions the study itself had: prices published after the newest sample date
     # would hold the last list for however long the study has not rerun, and the same rules
     # would give different numbers from one day to the next.
-    sessions = [day for day in await complete_sessions(repository) if day <= report.as_of]
+    if not days:
+        raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
+    # Nothing before the first sample date is used, and the stored history can be several
+    # times longer than what the study covered.
+    sessions = [
+        day
+        for day in await complete_sessions(repository, first_day=min(days))
+        if day <= report.as_of
+    ]
     position = {day: index for index, day in enumerate(sessions)}
-    if not days or any(day not in position for day in days):
+    if any(day not in position for day in days):
         raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
     entries = [position[day] + maths.LAG for day in days]
     forwards, daily = await forward_returns(repository, sessions, entries)

@@ -26,6 +26,7 @@ from quant_signal.application.strategy_lab import (
     StrategyBacktest,
     StrategyLab,
     lab_catalogue,
+    load_market,
     parse_spec,
     run_next_strategy,
     warm_market,
@@ -420,3 +421,16 @@ def test_a_stored_row_is_read_as_written_and_a_row_of_the_wrong_shape_is_corrupt
     assert row.composite == 55.0 and isinstance(row.composite, float)
     with pytest.raises(ValueError, match="corrupt panel data"):
         decode_day(packed([1, 2, 3]))
+
+
+async def test_the_prices_are_loaded_from_the_first_sample_date_on() -> None:
+    """Sessions before the study's first sample date are never used by a backtest, so they
+    are not loaded either: the stored history can be several times longer than the study."""
+    repo, report = await studied_market()
+    days = await repo.panel_days(report.id)
+    reads = counting(repo, "iter_market_histories")
+    market = await load_market(repo, report, days)
+    assert market.sessions[0] == min(days)
+    assert market.sessions[-1] == report.as_of
+    assert reads == [len(market.sessions)]
+    assert all(len(values) == len(market.sessions) for values in market.daily.values())

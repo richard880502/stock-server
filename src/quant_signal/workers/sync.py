@@ -14,6 +14,7 @@ from quant_signal.application.fundamentals_data import (
 )
 from quant_signal.application.holders_data import refresh_holders_data
 from quant_signal.application.international_data import refresh_international_data
+from quant_signal.application.market_history import backfill_market_history
 from quant_signal.application.market_industry import refresh_industries
 from quant_signal.application.official_events import refresh_official_data
 from quant_signal.application.ports import QuantRepository
@@ -103,6 +104,7 @@ _fundamentals_attempts: dict[str, datetime] = {}
 _derivatives_attempts: dict[str, datetime] = {}
 _derivatives_specs: dict[str, object] = {}
 _international_attempts: dict[str, datetime] = {}
+_market_history_attempts: dict[str, datetime] = {}
 
 
 async def _rollback_quietly(repository: QuantRepository) -> None:
@@ -137,6 +139,7 @@ async def _run_feed(
     except Exception:
         # Side feeds never stall the price sync.
         logger.exception("%s refresh failed", name)
+        await _rollback_quietly(repository)
 
 
 async def run_side_feeds(
@@ -269,6 +272,24 @@ async def run_side_feeds(
                 retry_after=timedelta(minutes=settings.international_retry_minutes),
             ),
         )
+    history_start = settings.market_history_start
+    if settings.sync_enabled and history_start is not None:
+        await _run_feed(
+            "market history",
+            repository,
+            budget,
+            lambda: backfill_market_history(
+                repository,  # type: ignore[arg-type]
+                twse,
+                tpex,
+                now=now,
+                attempts=_market_history_attempts,
+                history_start=history_start,
+                lookback_days=settings.sync_market_lookback_days,
+                days_per_tick=settings.market_history_days_per_tick,
+                retry_after=timedelta(minutes=settings.market_history_retry_minutes),
+            ),
+        )
 
 
 async def tick(
@@ -384,6 +405,7 @@ async def _run_study() -> None:
                 ScreenerSnapshotService(repository),
                 release=repository.session.rollback,
                 should_stop=lambda: trading_session_open(datetime.now(UTC)),
+                max_sessions=get_settings().factor_study_max_sessions,
             )
             await asyncio.wait_for(service.run(), timeout=STUDY_TIMEOUT.total_seconds())
     except TimeoutError:

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import Date, DateTime, bindparam, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from quant_signal.domain.models import (
     ForeignHolding,
@@ -21,6 +21,28 @@ from quant_signal.infrastructure.db.models import ForeignHoldingRow, Shareholdin
 from quant_signal.quant.holders import PAIR_WINDOW, pair_snapshots
 
 CHUNK = 500
+TAIPEI = ZoneInfo("Asia/Taipei")
+
+_LATEST_FOREIGN = text(
+    f"""
+    WITH RECURSIVE syms(symbol) AS (
+        (SELECT min(symbol) FROM foreign_holding_daily)
+        UNION ALL
+        SELECT (SELECT min(f.symbol) FROM foreign_holding_daily f WHERE f.symbol > s.symbol)
+        FROM syms s WHERE s.symbol IS NOT NULL
+    )
+    SELECT n.*
+    FROM syms s
+    CROSS JOIN LATERAL (
+        SELECT {", ".join(ForeignHolding.model_fields)}
+        FROM foreign_holding_daily f
+        WHERE f.symbol = s.symbol AND f.trading_date <= :day AND f.available_at <= :as_of
+        ORDER BY f.trading_date DESC, f.available_at DESC
+        LIMIT 1
+    ) n
+    ORDER BY s.symbol
+    """
+)
 
 
 class HoldersRepositoryMixin:
@@ -71,26 +93,20 @@ class HoldersRepositoryMixin:
         return {symbol: pair for symbol, pair in sorted(pairs.items()) if pair is not None}
 
     async def latest_foreign_holdings(self, as_of: datetime) -> dict[str, ForeignHolding]:
-        """Newest visible foreign-holding row per symbol (latest trading date)."""
-        cls = ForeignHoldingRow
-        ranked = (
-            select(
-                cls,
-                func.row_number()
-                .over(
-                    partition_by=cls.symbol,
-                    order_by=[cls.trading_date.desc(), cls.available_at.desc()],
-                )
-                .label("rn"),
-            )
-            .where(cls.available_at <= as_of)
-            .subquery()
+        """Newest visible foreign-holding row per symbol (latest trading date).
+
+        An index skip-scan over the symbols and one backward primary-key probe each, so the
+        cost does not grow with the stored history. A day's report cannot be known before
+        the day, so rows dated after ``as_of`` (Taipei) are skipped without reading them.
+        """
+        statement = _LATEST_FOREIGN.bindparams(
+            bindparam("as_of", as_of, type_=DateTime(timezone=True)),
+            bindparam("day", as_of.astimezone(TAIPEI).date(), type_=Date),
         )
-        row = aliased(cls, ranked)
-        statement = select(row).where(ranked.c.rn == 1).order_by(row.symbol)
+        records = await self.session.execute(statement)
         return {
-            item.symbol: _foreign(item)
-            for item in (await self.session.execute(statement)).scalars()
+            record.symbol: ForeignHolding.model_validate(record, from_attributes=True)
+            for record in records
         }
 
     async def latest_foreign_holding(self, symbol: str, as_of: datetime) -> ForeignHolding | None:

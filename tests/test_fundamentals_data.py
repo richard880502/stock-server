@@ -93,6 +93,28 @@ def test_tpex_valuation_parser_pads_and_na() -> None:
     assert val.parse_tpex_valuation(load("tpex_pera_holiday.json"), available_at=FETCHED) == []
 
 
+def test_tpex_valuation_parses_old_days_without_the_fiscal_period_column() -> None:
+    rows = {
+        r.symbol: r
+        for r in val.parse_tpex_valuation(load("tpex_pera_old.json"), available_at=FETCHED)
+    }
+    assert set(rows) == {"1240.TWO", "1264.TWO", "1333.TWO", "1336.TWO"}
+    first = rows["1240.TWO"]
+    assert first.trading_date == date(2019, 1, 2) and first.fiscal_period is None
+    assert (first.pe_ratio, first.pb_ratio, first.dividend_yield_pct) == (14.68, 1.04, 6.76)
+    assert first.dividend_year == 2018
+    assert rows["1333.TWO"].pe_ratio is None and rows["1333.TWO"].dividend_yield_pct == 0.0
+
+
+@pytest.mark.parametrize("column", ["股票代號", "本益比", "股價淨值比", "殖利率(%)", "股利年度"])
+def test_tpex_valuation_still_rejects_a_missing_required_column(column: str) -> None:
+    payload = load("tpex_pera_old.json")
+    fields = payload["tables"][0]["fields"]
+    fields[fields.index(column)] = "?"
+    with pytest.raises(ValueError, match="unexpected valuation columns"):
+        val.parse_tpex_valuation(payload, available_at=FETCHED)
+
+
 def test_fiscal_period_and_params() -> None:
     assert val.parse_fiscal_period("115/3") == "2026Q3"
     assert val.parse_fiscal_period("115Q3") == "2026Q3"
