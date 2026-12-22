@@ -378,6 +378,35 @@ async def test_a_postponed_run_is_tried_again_at_the_next_check(monkeypatch) -> 
     assert worker._study_attempt["at"] == datetime.min.replace(tzinfo=UTC)
 
 
+async def test_a_run_that_ran_out_of_time_goes_on_at_the_next_check(monkeypatch) -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from quant_signal.workers import sync as worker
+
+    repo = await ranked_market()
+
+    @asynccontextmanager
+    async def scope():
+        repo.session = SimpleNamespace(rollback=None)
+        yield repo
+
+    class Slow:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def run(self) -> None:
+            await asyncio.sleep(60)
+
+    monkeypatch.setattr(worker, "repository_scope", scope)
+    monkeypatch.setattr(worker, "FactorStudyService", Slow)
+    monkeypatch.setattr(worker, "STUDY_TIMEOUT", timedelta(seconds=0.01))
+    monkeypatch.setattr(worker, "_study_attempt", {"at": START})
+    await worker._run_study()
+    assert worker._study_attempt["at"] == datetime.min.replace(tzinfo=UTC)
+
+
 async def test_a_snapshot_built_before_its_data_settled_is_built_once_more() -> None:
     repo = await ranked_market()
     newest = DAYS[-1]

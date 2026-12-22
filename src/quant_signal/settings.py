@@ -201,7 +201,9 @@ class Settings(BaseSettings):
     fundamentals_financials_enabled: bool = True
     # Trading days of valuation history to fill (0 = only the live window).
     valuation_backfill_sessions: int = Field(default=2000, ge=0, le=3000)
-    revenue_backfill_months: int = Field(default=36, ge=0, le=120)
+    # Back to 2018, so a year-over-year figure exists for every month the daily history
+    # (from 2019) covers; each month is two MOPS pages, stamped with its filing deadline.
+    revenue_backfill_months: int = Field(default=108, ge=0, le=120)
     financials_backfill_quarters: int = Field(default=12, ge=0, le=40)
     # Valuation days / revenue months fetched per worker tick during a backfill.
     fundamentals_backfill_per_tick: int = Field(default=3, ge=1, le=20)
