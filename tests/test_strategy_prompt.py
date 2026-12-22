@@ -109,6 +109,8 @@ def test_build_payload_keys_without_errors() -> None:
         "top_n",
         "hold_sessions",
         "rationale",
+        "universe",
+        "market_filter",
     }
 
 
@@ -146,6 +148,12 @@ def test_payload_limits_match_strategy_spec() -> None:
         "hold_sessions": list(strategy_spec.HOLD_CHOICES),
         "max_name": strategy_spec.MAX_NAME,
         "max_rationale": strategy_spec.MAX_RATIONALE,
+        "universe": list(strategy_spec.UNIVERSES),
+        "market_filter_kind": list(strategy_spec.MARKET_FILTER_KINDS),
+        "window_min": strategy_spec.WINDOW_RANGE[0],
+        "window_max": strategy_spec.WINDOW_RANGE[1],
+        "confirm_min": strategy_spec.CONFIRM_RANGE[0],
+        "confirm_max": strategy_spec.CONFIRM_RANGE[1],
     }
 
 
@@ -210,3 +218,8 @@ def test_build_payload_with_history_is_json_able() -> None:
 def test_system_prompt_mentions_the_history_fields() -> None:
     assert "history_dates" in SYSTEM_PROMPT
     assert "min_history_dates" in SYSTEM_PROMPT
+
+
+def test_the_prompt_tells_the_model_about_the_universe_and_the_market_filter() -> None:
+    for text in ('universe', '"tech"', 'non_tech', 'market_filter', 'index_above_ma'):
+        assert text in SYSTEM_PROMPT
