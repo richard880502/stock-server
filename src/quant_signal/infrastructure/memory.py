@@ -104,6 +104,7 @@ class MemoryQuantRepository(
         self.news_items: dict[str, list[NewsItem]] = {}
         self.fetch_coverage: dict[tuple[str, str, str, str], FetchCoverage] = {}
         self.sync_jobs: dict[UUID, SyncJob] = {}
+        self.corporate_action_reports: dict[tuple[str, int], dict[str, Any]] = {}
         self.market_stock_days: dict[tuple[str, date, str], MarketStockDay] = {}
         self.market_industries: dict[str, MarketIndustry] = {}
         self.intraday_snapshots: dict[tuple[str, datetime], IntradaySnapshot] = {}
@@ -551,6 +552,16 @@ class MemoryQuantRepository(
             )
             key = (entry.source, entry.dataset, entry.symbol.upper(), entry.period)
             self.fetch_coverage[key] = entry
+
+    async def load_corporate_action_report(
+        self, source: str, year: int
+    ) -> dict[str, Any] | None:
+        return self.corporate_action_reports.get((source, year))
+
+    async def save_corporate_action_report(
+        self, source: str, year: int, payload: dict[str, Any]
+    ) -> None:
+        self.corporate_action_reports.setdefault((source, year), payload)
 
     async def fetch_coverage_totals(
         self, feeds: list[tuple[str, str]]

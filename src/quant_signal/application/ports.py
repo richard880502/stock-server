@@ -174,6 +174,14 @@ class QuantRepository(Protocol):
 
     async def record_fetch_coverage(self, entries: list[FetchCoverage]) -> None: ...
 
+    async def load_corporate_action_report(
+        self, source: str, year: int
+    ) -> dict[str, Any] | None: ...
+
+    async def save_corporate_action_report(
+        self, source: str, year: int, payload: dict[str, Any]
+    ) -> None: ...
+
     async def fetch_coverage_totals(
         self, feeds: list[tuple[str, str]]
     ) -> dict[str, tuple[int, datetime | None]]:

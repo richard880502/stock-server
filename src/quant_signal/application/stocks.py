@@ -32,6 +32,7 @@ from quant_signal.quant.point_in_time import select_latest_records
 OVERVIEW_SESSIONS = 360  # about 17 months of trading days
 MINIMUM_BARS = 60
 LOOKUP_SESSIONS = 20  # a stock halted today is still found by its latest quote
+PROVISIONAL_SESSIONS = 750  # about three years, the longest range the chart asks for
 WATCHLIST_SESSIONS = 21  # 20 sessions of sparkline plus the base close for the 20-day change
 
 
@@ -176,7 +177,7 @@ class PriceSeriesService:
             bars = [bar for bar in bars if bar.available_at <= cutoff]
         bars = select_latest_records(bars, as_of=as_of)
         if not bars:
-            raise PriceSeriesNotFound(symbol)
+            return await self._provisional(symbol, as_of=as_of, start=start)
         anchor = bars[-1].adjustment_factor
         candles = []
         for bar in bars:
@@ -192,6 +193,42 @@ class PriceSeriesService:
                 )
             )
         return PriceSeries(symbol=symbol, adjust=adjust, as_of=as_of, bars=candles)
+
+    async def _provisional(
+        self, symbol: str, *, as_of: date | None, start: date | None
+    ) -> PriceSeries:
+        """Raw snapshot candles for a listed stock whose history sync has not landed yet."""
+        # Bars that exist but fall outside ``as_of``/``start`` are a real "no data".
+        if is_etf_symbol(symbol) or await self.repository.list_bars(symbol):
+            raise PriceSeriesNotFound(symbol)
+        dates = await self.repository.list_market_trading_dates(
+            None, as_of=as_of, limit=PROVISIONAL_SESSIONS
+        )
+        rows = await self.repository.list_market_stock_rows([symbol], dates)
+        cutoff = (
+            datetime.combine(as_of, time.max, ZoneInfo("Asia/Taipei")) if as_of else None
+        )
+        candles = [
+            PriceBar(
+                trading_date=row.trading_date,
+                open=row.open,
+                high=row.high,
+                low=row.low,
+                close=row.close,
+                volume=row.volume,
+            )
+            for row in sorted(rows, key=lambda item: item.trading_date)
+            if (start is None or row.trading_date >= start)
+            and (cutoff is None or row.available_at <= cutoff)
+        ]
+        if not candles:
+            raise PriceSeriesNotFound(symbol)
+        # The chart says the adjusted series is on its way, so make sure it is.
+        if not await _recently_synced(self.repository, symbol):
+            await request_symbol_sync(self.repository, symbol)
+        return PriceSeries(
+            symbol=symbol, adjust="none", as_of=as_of, bars=candles, provisional=True
+        )
 
 
 class StockOverviewService:

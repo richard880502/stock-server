@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, time
 
+import httpx
 from fakes import FakeProvider, _weekdays
 
 from quant_signal.application.data_sync import TwseDataSyncService
 from quant_signal.domain.models import Bar, CorporateAction
 from quant_signal.infrastructure.memory import MemoryQuantRepository
+from quant_signal.infrastructure.providers.twse import TwseProvider
 
 SYMBOL = "2330.TW"
 
@@ -264,3 +266,45 @@ async def test_legacy_bars_without_coverage_are_rebuilt_on_one_basis() -> None:
     clock.set(_at(date(2026, 5, 16)))
     await service.sync_symbol(SYMBOL, start=date(2026, 4, 1), end=date(2026, 5, 16))
     assert provider.bar_calls == [(date(2026, 5, 1), date(2026, 5, 16))]
+
+
+async def test_a_new_symbol_after_a_restart_downloads_no_finished_year_again() -> None:
+    action_requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if request.url.path.endswith("TWT49U"):
+            year = int(params["startDate"][:4])
+            action_requests.append(params["startDate"])
+            rows = [
+                [f"{year - 1911}年03月02日", code, "n", "100.00", "95.00", "5", "息"]
+                for code in ("2330", "2383")
+            ]
+            return httpx.Response(200, json={"stat": "OK", "data": rows})
+        roc = int(params["date"][:4]) - 1911
+        row = [f"{roc}/{params['date'][4:6]}/10", "1,000", "0", "100", "101", "99", "100"]
+        return httpx.Response(200, json={"stat": "OK", "data": [row]})
+
+    repository = MemoryQuantRepository()
+
+    async def sync(symbol: str) -> list[float | None]:
+        # A fresh provider each time, as after a process restart.
+        client = httpx.AsyncClient(
+            base_url="https://exchange.test", transport=httpx.MockTransport(handler)
+        )
+        clock = _clock(_at(date(2026, 7, 15)))
+        provider = TwseProvider(client=client, request_interval_seconds=0, clock=clock)
+        service = TwseDataSyncService(repository, provider, clock=clock)
+        await service.sync_symbol(symbol, start=date(2026, 5, 1), end=date(2026, 7, 15))
+        return [bar.adjusted_close for bar in await repository.list_bars(symbol)]
+
+    first = await sync("2330.TW")
+    assert len(action_requests) == 2026 - 2003 + 1
+    action_requests.clear()
+
+    await sync("2383.TW")
+    assert action_requests == ["20260101"] or action_requests == ["20260501"]
+
+    repository.bars.clear()
+    repository.fetch_coverage.clear()
+    assert await sync("2330.TW") == first

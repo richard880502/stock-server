@@ -53,7 +53,7 @@ class FakeProvider:
         return await self.fetch_symbol_bars("^TWII", start=start, end=end)
 
     async def fetch_corporate_actions(
-        self, symbol: str, *, start: date, end: date
+        self, symbol: str, *, start: date, end: date, store: object | None = None
     ) -> list[CorporateAction]:
         self.action_calls.append((start, end))
         return [a for a in self.actions if start <= a.ex_date <= end]
