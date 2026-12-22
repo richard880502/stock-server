@@ -93,6 +93,28 @@ def test_tpex_valuation_parser_pads_and_na() -> None:
     assert val.parse_tpex_valuation(load("tpex_pera_holiday.json"), available_at=FETCHED) == []
 
 
+def test_tpex_valuation_parses_old_days_without_the_fiscal_period_column() -> None:
+    rows = {
+        r.symbol: r
+        for r in val.parse_tpex_valuation(load("tpex_pera_old.json"), available_at=FETCHED)
+    }
+    assert set(rows) == {"1240.TWO", "1264.TWO", "1333.TWO", "1336.TWO"}
+    first = rows["1240.TWO"]
+    assert first.trading_date == date(2019, 1, 2) and first.fiscal_period is None
+    assert (first.pe_ratio, first.pb_ratio, first.dividend_yield_pct) == (14.68, 1.04, 6.76)
+    assert first.dividend_year == 2018
+    assert rows["1333.TWO"].pe_ratio is None and rows["1333.TWO"].dividend_yield_pct == 0.0
+
+
+@pytest.mark.parametrize("column", ["股票代號", "本益比", "股價淨值比", "殖利率(%)", "股利年度"])
+def test_tpex_valuation_still_rejects_a_missing_required_column(column: str) -> None:
+    payload = load("tpex_pera_old.json")
+    fields = payload["tables"][0]["fields"]
+    fields[fields.index(column)] = "?"
+    with pytest.raises(ValueError, match="unexpected valuation columns"):
+        val.parse_tpex_valuation(payload, available_at=FETCHED)
+
+
 def test_fiscal_period_and_params() -> None:
     assert val.parse_fiscal_period("115/3") == "2026Q3"
     assert val.parse_fiscal_period("115Q3") == "2026Q3"
@@ -1481,3 +1503,45 @@ async def test_quarter_statements_one_market_without_data_is_retried_and_other_k
     assert exchange.count("ajax_t163sb04") == asked + 1  # one OTC income page, sii is done
     assert await repo.list_fetch_coverage(sched.SOURCE, "financials_history_otc", "*", ["2026Q3"])
     assert await repo.quarterly_financials("2880.TWO", FAR)
+
+
+async def test_valuation_backfill_rests_when_nothing_is_left_and_looks_again_later() -> None:
+    """Once every wanted session is covered, the sessions are not listed on each pass."""
+    repo, exchange = MemoryQuantRepository(), FakeExchanges()
+    await repo.upsert_market_stock_days([stock_day(date(2026, 11, 4))])
+    listed: list[int] = []
+    original = repo.list_market_trading_dates
+
+    async def spy(*args, **kwargs):
+        listed.append(1)
+        return await original(*args, **kwargs)
+
+    repo.list_market_trading_dates = spy  # type: ignore[method-assign]
+    common = dict(
+        request_interval=0,
+        revenue_history_enabled=False,
+        financials_enabled=False,
+        valuation_window=1,
+        valuation_backfill_sessions=3,
+        backfill_per_tick=2,
+    )
+    attempts: dict = {}
+    now = taipei(28, 9)
+
+    async def run(moment: datetime) -> dict:
+        return await sched.refresh_fundamentals_data(
+            repo, exchange, exchange, now=moment, attempts=attempts, **common
+        )
+
+    await run(now)  # the live window
+    await run(now)  # the backfill of 11-04
+    assert sched.VALUATION_BACKFILL not in attempts
+    assert await run(now) == {}  # nothing left: the backfill rests
+    assert attempts[sched.VALUATION_BACKFILL] == now
+    seen = len(listed)
+    await repo.upsert_market_stock_days([stock_day(date(2026, 11, 3))])
+    exchange.valuation_days.clear()
+    assert await run(now + timedelta(minutes=5)) == {}  # resting: no listing, no request
+    assert len(listed) == seen and exchange.valuation_days == []
+    later = await run(now + timedelta(minutes=11))
+    assert later[sched.VALUATION_DAILY] == 12 and exchange.valuation_days == ["20261103"]

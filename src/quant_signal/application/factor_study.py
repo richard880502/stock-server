@@ -68,6 +68,9 @@ PRESET_DESIGNED_ON = {"potential": date(2026, 12, 5), "potential_early": date(20
 # they are stored under and the snapshot metric (a return over that many sessions, percent).
 ENTRY_METRICS = ((20, "ret_20d"), (60, "ret_60d"))
 ALL_SESSIONS = 1_000_000  # "every stored session" for the calendar and history reads
+# Extra dates read before a bounded calendar: days only one market published are in the
+# calendar but are not sessions, and the oldest session is compared with the one before it.
+CALENDAR_MARGIN = 10
 
 _EXCHANGES = ("twse", "tpex")
 # Input feeds whose past days are filled in gradually after they are switched on (their
@@ -197,15 +200,39 @@ async def latest_study(repository: FactorStudyRepository) -> ScreenerStudyRespon
     )
 
 
-async def complete_sessions(repository: QuantRepository) -> list[date]:
+def _weekdays(first: date, last: date) -> int:
+    """Weekdays from ``first`` to ``last``: at least the stored sessions in that span, since
+    only weekdays are ever fetched."""
+    return int(np.busday_count(first, last + timedelta(days=1))) if last >= first else 0
+
+
+async def complete_sessions(
+    repository: QuantRepository,
+    first_day: date | None = None,
+    last_day: date | None = None,
+    newest: int | None = None,
+) -> list[date]:
     """Every stored session both markets published completely, oldest first.
 
     TW and TWO each report their own rows; ``market_day_complete`` needs both, so a
-    session in this list exists for every stock whatever its market.
+    session in this list exists for every stock whatever its market. ``first_day`` and
+    ``last_day`` bound the list, ``newest`` keeps only that many of the latest sessions;
+    with ``newest`` or with both bounds only that part of the calendar is read (the stored
+    history can be several times longer).
     """
-    calendar = await repository.market_session_calendar(date.max, ALL_SESSIONS)
+    limit = ALL_SESSIONS
+    if newest is not None:
+        limit = newest + CALENDAR_MARGIN
+    elif first_day is not None and last_day is not None:
+        limit = _weekdays(first_day, last_day) + CALENDAR_MARGIN
+    calendar = await repository.market_session_calendar(last_day or date.max, limit)
     days = sorted({item.trading_date for items in calendar.values() for item in items})
-    return [day for day in days if market_day_complete(calendar, day)]
+    found = [
+        day
+        for day in days
+        if (first_day is None or day >= first_day) and market_day_complete(calendar, day)
+    ]
+    return found if newest is None else found[-newest:]
 
 
 async def forward_returns(
@@ -221,8 +248,10 @@ async def forward_returns(
     position = {day: index for index, day in enumerate(sessions)}
     result: dict[str, np.ndarray] = {}
     daily_by_symbol: dict[str, np.ndarray] = {}
+    # Rows before the first session are never used, so they are not read either (the stored
+    # history can be several times longer than what a study covers).
     async for symbol, _name, _market, rows in repository.iter_market_histories(
-        sessions[-1], ALL_SESSIONS
+        sessions[-1], _weekdays(sessions[0], sessions[-1])
     ):
         close = np.array([np.nan if row[1] is None else row[1] for row in rows], dtype=float)
         change = np.array([np.nan if row[2] is None else row[2] for row in rows], dtype=float)
@@ -259,13 +288,17 @@ class FactorStudyService:
         clock: Callable[[], datetime] | None = None,
         release: Callable[[], Awaitable[None]] | None = None,
         should_stop: Callable[[], bool] | None = None,
+        max_sessions: int | None = None,
     ) -> None:
         """``release`` is awaited between sample dates so that a long run does not keep one
         database transaction (and its table locks) open; ``should_stop`` is asked at the same
         points and ends the run without a report (the worker passes "the market has opened").
+        ``max_sessions`` limits the study to that many of the newest sessions (``None``:
+        everything stored): a run costs time per sample date and has to fit in one night.
         """
         self.repository = repository
         self.screener = screener
+        self.max_sessions = max_sessions
         self._clock = clock or (lambda: datetime.now(UTC))
         self._release = release
         self._should_stop = should_stop or (lambda: False)
@@ -279,7 +312,7 @@ class FactorStudyService:
 
     async def complete_sessions(self) -> list[date]:
         """Every stored session both markets published completely, oldest first."""
-        return await complete_sessions(self.repository)
+        return await complete_sessions(self.repository, newest=self.max_sessions)
 
     async def forward_returns(
         self, sessions: list[date], entries: list[int]

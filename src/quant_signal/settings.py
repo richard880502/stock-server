@@ -1,7 +1,8 @@
+from datetime import date
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LLMProvider = Literal["openai_compatible", "anthropic"]
@@ -51,6 +52,19 @@ class Settings(BaseSettings):
     news_anthropic_model: str | None = "claude-haiku-5-5"
     # How far back the whole-market snapshot is filled on first run.
     sync_market_lookback_days: int = Field(default=520, ge=30)
+    # Oldest day the whole-market history is filled back to, gradually and off-session
+    # (MARKET_HISTORY_START=off disables; a blank variable means the default).
+    market_history_start: date | None = date(2019, 1, 1)
+    market_history_days_per_tick: int = Field(default=1, ge=1, le=10)
+    market_history_retry_minutes: float = Field(default=10.0, gt=0)
+
+    @field_validator("market_history_start", mode="before")
+    @classmethod
+    def _history_off(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip().lower() in {"", "off", "none"}:
+            return None
+        return value
+
     # Official TWSE/TPEx events, risk flags and monthly revenue (run by the sync worker).
     official_events_enabled: bool = True
     official_events_material_minutes: int = Field(default=30, ge=5, le=240)
@@ -62,6 +76,10 @@ class Settings(BaseSettings):
     # Factor study (因子成效): the sync worker's slow batch that measures every screener metric
     # and preset against later returns. Runs outside the trading session, a few times a week.
     factor_study_enabled: bool = True
+    # The study looks at this many of the newest sessions. A run costs time per sample date
+    # and starts over when interrupted, so it has to fit in one night however much history
+    # is stored.
+    factor_study_max_sessions: int = Field(default=520, ge=60)
     # Whole-market holder data: TDCC weekly shareholding distribution (大戶/散戶持股) and
     # TWSE/TPEx shares outstanding + foreign holding (also run by the sync worker).
     holders_tdcc_enabled: bool = True
@@ -70,7 +88,7 @@ class Settings(BaseSettings):
     holders_foreign_days: int = Field(default=5, ge=1, le=30)
     # Trading days of shares-outstanding / foreign-holding history to fill (0 = only the live
     # window); market cap, turnover rate and "% of shares" metrics need it for past dates.
-    holders_foreign_backfill_sessions: int = Field(default=400, ge=0, le=1500)
+    holders_foreign_backfill_sessions: int = Field(default=2000, ge=0, le=3000)
     holders_foreign_backfill_per_tick: int = Field(default=1, ge=1, le=10)
     holders_retry_minutes: float = Field(default=10.0, gt=0)
     kronos_url: str | None = None
@@ -100,7 +118,7 @@ class Settings(BaseSettings):
     # LLM_MODEL / LLM_TEMPERATURE / LLM_MAX_TOKENS settings do not apply to Claude:
     # current Claude models take no temperature, and max_tokens also covers thinking.
     anthropic_api_key: SecretStr = SecretStr("")
-    anthropic_model: str = "claude-opus-5-5"
+    anthropic_model: str = "claude-opus-5-6"
     judge_anthropic_model: str | None = None  # defaults to anthropic_model
     anthropic_effort: AnthropicEffort = "medium"
     anthropic_max_tokens: int = Field(default=16000, gt=0)
@@ -161,7 +179,7 @@ class Settings(BaseSettings):
     short_data_insider_enabled: bool = True
     short_data_dividend_enabled: bool = True
     # Past sessions filled gradually (off-session) before the recent window.
-    short_data_backfill_sessions: int = Field(default=400, ge=0, le=500)
+    short_data_backfill_sessions: int = Field(default=2100, ge=0, le=3000)
     short_data_backfill_per_tick: int = Field(default=2, ge=1, le=10)
     short_data_retry_minutes: float = Field(default=10.0, gt=0)
     # Official valuation (P/E, P/B, dividend yield), monthly-revenue history and quarterly
@@ -170,7 +188,7 @@ class Settings(BaseSettings):
     fundamentals_revenue_history_enabled: bool = True
     fundamentals_financials_enabled: bool = True
     # Trading days of valuation history to fill (0 = only the live window).
-    valuation_backfill_sessions: int = Field(default=400, ge=0, le=1500)
+    valuation_backfill_sessions: int = Field(default=2000, ge=0, le=3000)
     revenue_backfill_months: int = Field(default=36, ge=0, le=120)
     financials_backfill_quarters: int = Field(default=12, ge=0, le=40)
     # Valuation days / revenue months fetched per worker tick during a backfill.

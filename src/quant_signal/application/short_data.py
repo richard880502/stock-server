@@ -48,6 +48,7 @@ DAYTRADE = "daytrade"
 INSIDER = "insider"
 DIVIDEND = "dividend"
 RETRY_AFTER = timedelta(minutes=10)
+BACKFILL_IDLE = "backfill_idle"  # when the backfill last found nothing to fetch
 RECENT_SESSIONS = 3
 MIN_TWSE_SBL_ROWS = 500  # ~1,000 TWSE common stocks have a row
 MIN_TPEX_SBL_ROWS = 300  # ~800 OTC common stocks
@@ -365,6 +366,9 @@ async def _refresh_daily(
     # 2) gradual, off-session backfill of older sessions
     if backfill_sessions <= 0 or not backfill_allowed(moment):
         return
+    rested_at = last_failure.get(BACKFILL_IDLE)
+    if rested_at is not None and moment - rested_at < retry_after:
+        return
     older = backfill_days(moment, backfill_sessions)
     sources = [
         (name, exchange)
@@ -391,6 +395,11 @@ async def _refresh_daily(
             todo.append((day, period, due))
         if len(todo) >= backfill_per_tick:
             break
+    if not todo:
+        # Nothing to fetch (done, or the missing days were already asked): look again after
+        # ``retry_after`` instead of listing every past weekday on each pass.
+        last_failure[BACKFILL_IDLE] = moment
+        return
     for index, (day, period, due) in enumerate(todo):
         if index and request_interval:
             await asyncio.sleep(request_interval)

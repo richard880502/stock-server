@@ -74,7 +74,7 @@ class _FakeAnthropic:
 def _client(fake: _FakeAnthropic, **overrides) -> AnthropicClient:
     options = {
         "api_key": "unused",
-        "model": "claude-opus-5-5",
+        "model": "claude-opus-5-6",
         "effort": "medium",
         "max_tokens": 16000,
         "timeout_seconds": 600,
@@ -91,7 +91,7 @@ async def test_complete_json_sends_a_current_claude_request_and_parses_the_answe
 
     assert result == {"headline": "偏多", "stance": "bullish"}
     request = fake.requests[0]
-    assert request["model"] == "claude-opus-5-5"
+    assert request["model"] == "claude-opus-5-6"
     assert request["system"] == "系統提示"
     assert request["messages"] == [{"role": "user", "content": '{"symbol": "2330.TW"}'}]
     assert request["thinking"] == {"type": "adaptive"}
@@ -160,8 +160,8 @@ def test_anthropic_provider_needs_only_an_api_key() -> None:
     assert ready.llm_errors() == []
     client = create_llm_client(ready)
     assert isinstance(client, AnthropicClient)
-    assert client.model_name == "claude-opus-5-5"
-    assert llm_model_name(ready) == "claude-opus-5-5"
+    assert client.model_name == "claude-opus-5-6"
+    assert llm_model_name(ready) == "claude-opus-5-6"
 
 
 def test_openai_compatible_provider_is_unchanged() -> None:

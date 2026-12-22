@@ -15,6 +15,7 @@ from quant_signal.infrastructure.db.models import MarketFactorDailyRow, MarketSt
 
 CHUNK = 400
 STREAM_BATCH = 5000
+MARKETS = ("TW", "TWO")  # the values ``MarketStockDay.market`` can take
 
 HISTORY_COLUMNS = (
     MarketStockDayRow.trading_date,
@@ -40,14 +41,24 @@ class FactorDataRepositoryMixin:
 
     async def market_flow_through(self, end: date) -> dict[str, date]:
         """Per market, the newest session ≤ ``end`` with a published institutional report."""
-        statement = (
-            select(MarketStockDayRow.market, func.max(MarketStockDayRow.trading_date))
-            .where(
-                MarketStockDayRow.foreign_net.is_not(None), MarketStockDayRow.trading_date <= end
+        # One backward index probe per market: it stops at the newest reported row, where a
+        # grouped ``max`` would read the whole history.
+        out: dict[str, date] = {}
+        for market in MARKETS:
+            statement = (
+                select(MarketStockDayRow.trading_date)
+                .where(
+                    MarketStockDayRow.market == market,
+                    MarketStockDayRow.foreign_net.is_not(None),
+                    MarketStockDayRow.trading_date <= end,
+                )
+                .order_by(MarketStockDayRow.trading_date.desc())
+                .limit(1)
             )
-            .group_by(MarketStockDayRow.market)
-        )
-        return {market: day for market, day in (await self.session.execute(statement)).all()}
+            day = (await self.session.execute(statement)).scalar()
+            if day is not None:
+                out[market] = day
+        return out
 
     async def _window_start(self, end: date, sessions: int) -> date | None:
         dates = (

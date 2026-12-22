@@ -555,7 +555,7 @@ async def test_postgres_statements_compile_with_point_in_time_filters() -> None:
         [week("2330.TW", date(2026, 11, 20), 70.0, at=cutoff)]
     )
     assert all("available_at <=" in sql for sql in session.sql[:5])
-    assert any("row_number()" in sql for sql in session.sql)
+    assert any("CROSS JOIN LATERAL" in sql for sql in session.sql)  # a probe per symbol
     assert any("ON CONFLICT DO NOTHING" in sql for sql in session.sql)
 
 

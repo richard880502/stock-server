@@ -29,6 +29,12 @@ from quant_signal.infrastructure.short_data_reads import TAIPEI, ShortDataReadsM
 CHUNK = 500
 
 
+def _not_after(cls: Any, cutoff: datetime) -> Any:
+    """A day's report cannot be known before the day, so no row dated after the cutoff's
+    Taipei date is visible; saying so keeps reads of a past date out of the newer history."""
+    return cls.trading_date <= cutoff.astimezone(TAIPEI).date()
+
+
 class ShortDataRepositoryMixin(ShortDataReadsMixin):
     session: AsyncSession
 
@@ -113,6 +119,7 @@ class ShortDataRepositoryMixin(ShortDataReadsMixin):
             ShortLendingDay,
             ["symbol", "trading_date"],
             cls.trading_date >= since,
+            _not_after(cls, cutoff),
             cls.available_at <= cutoff,
             *([cls.symbol == symbol] if symbol else []),
         )
@@ -126,13 +133,16 @@ class ShortDataRepositoryMixin(ShortDataReadsMixin):
             DayTradeDay,
             ["symbol", "trading_date"],
             cls.trading_date >= since,
+            _not_after(cls, cutoff),
             cls.available_at <= cutoff,
             *([cls.symbol == symbol] if symbol else []),
         )
 
     async def sd_latest_date(self, kind: str, cutoff: datetime) -> date | None:
         cls = ShortLendingDailyRow if kind == "sbl" else DayTradeDailyRow
-        statement = select(func.max(cls.trading_date)).where(cls.available_at <= cutoff)
+        statement = select(func.max(cls.trading_date)).where(
+            _not_after(cls, cutoff), cls.available_at <= cutoff
+        )
         return (await self.session.execute(statement)).scalar()
 
     async def sd_volume_rows(
