@@ -416,7 +416,7 @@ async def _run_study() -> None:
     tables, and an open transaction would hold their locks against a migration for the whole
     run). The run gives up when the trading session opens or after ``STUDY_TIMEOUT``; the
     snapshots it built are stored, and the next attempt goes on from there. A run that could
-    not start (``StudyPostponed``) is tried again at the next check.
+    not start (``StudyPostponed``) or ran out of time is tried again at the next check.
     """
     try:
         async with repository_scope() as repository:
@@ -432,7 +432,10 @@ async def _run_study() -> None:
         _study_attempt["at"] = datetime.min.replace(tzinfo=UTC)
         logger.warning("factor study postponed: %s", exc)
     except TimeoutError:
-        logger.warning("factor study gave up after %s", STUDY_TIMEOUT)
+        # Its snapshots are stored: go on at the next check instead of a whole attempt window
+        # later (a first run over years of history takes more than one ``STUDY_TIMEOUT``).
+        _study_attempt["at"] = datetime.min.replace(tzinfo=UTC)
+        logger.warning("factor study stopped after %s, to be continued", STUDY_TIMEOUT)
     except Exception:
         logger.exception("factor study failed")
 
