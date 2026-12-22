@@ -53,7 +53,8 @@ class VerdictInput:
     max_drawdown_pct: float | None
     benchmark_max_drawdown_pct: float | None
     period_win_share: float | None
-    start_excess_pct: tuple[float, ...]
+    # The excess of every starting week; the return, excess and drawdown above are averages.
+    offset_excess_pct: tuple[float, ...]
     excess_early_pct: float | None
     excess_late_pct: float | None
     cost_paid_pct: float | None
@@ -187,16 +188,13 @@ def _check_beats_universe(data: VerdictInput) -> Check | None:
     if total is None or benchmark is None or excess is None:
         return None
     ok = excess > 0
-    if ok:
-        text = (
-            f"扣除手續費與證交稅後，這段期間報酬 {_pct(total)}，"
-            f"同期全體流動股平均 {_pct(benchmark)}，高出 {_plain(excess)} 個百分點。"
-        )
-    else:
-        text = (
-            f"扣除手續費與證交稅後，這段期間報酬 {_pct(total)}，"
-            f"同期全體流動股平均 {_pct(benchmark)}，落後 {_plain(excess)} 個百分點。"
-        )
+    count = len(data.offset_excess_pct)
+    lead = f"{count} 種起始週平均，" if count > 1 else ""
+    compared = "高出" if ok else "落後"
+    text = (
+        f"{lead}扣除手續費與證交稅後，這段期間報酬 {_pct(total)}，"
+        f"同期全體流動股平均 {_pct(benchmark)}，{compared} {_plain(excess)} 個百分點。"
+    )
     return Check(code="beats_universe", ok=ok, text=text)
 
 
@@ -231,29 +229,23 @@ def _check_both_halves(data: VerdictInput) -> Check | None:
 
 
 def _check_start_robust(data: VerdictInput) -> Check | None:
-    """Rule 6: the result must not depend on where the window starts."""
-    if not data.start_excess_pct:
-        return None
-    values = tuple(value for value in (_num(item) for item in data.start_excess_pct) if value)
-    if not values:
-        return None
+    """Rule 6: the result must not depend on which week the holding periods start."""
+    values = tuple(
+        value for value in (_num(item) for item in data.offset_excess_pct) if value is not None
+    )
     count = len(values)
-    ok = all(value > 0 for value in values)
-    if ok:
-        if count == 1:
-            text = f"換成晚 1 週開始，結果仍然贏過全體平均（超額 {_signed(values[0])} 個百分點）。"
-        else:
-            text = (
-                f"換成晚 1 到 {count} 週開始，結果仍然贏過全體平均"
-                f"（超額 {_signed(min(values))} 到 {_signed(max(values))} 個百分點）。"
-            )
+    if count < 2:
+        return None
+    spread = f"超額 {_signed(min(values))} 到 {_signed(max(values))} 個百分點"
+    losers = sum(1 for value in values if value <= 0)
+    if not losers:
+        text = f"{count} 種起始週（{spread}）都贏過全體平均。"
     else:
-        losers = sum(1 for value in values if value <= 0)
         text = (
-            f"換成晚幾週開始，{count} 種起點中有 {losers} 種輸給全體平均，"
+            f"{count} 種起始週中有 {losers} 種輸給全體平均（{spread}），"
             "結果和起始時間點有關，可能帶有運氣成分。"
         )
-    return Check(code="start_robust", ok=ok, text=text)
+    return Check(code="start_robust", ok=not losers, text=text)
 
 
 def _check_drawdown(data: VerdictInput) -> Check | None:
@@ -264,13 +256,17 @@ def _check_drawdown(data: VerdictInput) -> Check | None:
         return None
     ok = own >= benchmark - MAX_EXTRA_DRAWDOWN
     if ok:
-        text = f"期間最大回落 {_pct(own)}，全體平均是 {_pct(benchmark)}。"
+        text = f"期間最大回落{_averaged(data)}{_pct(own)}，全體平均是 {_pct(benchmark)}。"
     else:
         text = (
-            f"期間最大回落 {_pct(own)}，比全體平均的 {_pct(benchmark)} 深了超過 "
+            f"期間最大回落{_averaged(data)}{_pct(own)}，比全體平均的 {_pct(benchmark)} 深了超過 "
             f"{int(MAX_EXTRA_DRAWDOWN)} 個百分點，過程中要承受的虧損較大。"
         )
     return Check(code="drawdown", ok=ok, text=text)
+
+
+def _averaged(data: VerdictInput) -> str:
+    return "（各起始週平均）" if len(data.offset_excess_pct) > 1 else " "
 
 
 def _level(checks: list[Check], beats: Check | None) -> str:

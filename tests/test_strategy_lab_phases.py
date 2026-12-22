@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import numpy as np
 import pytest
 from strategy_lab_support import (
     DAYS,
@@ -22,6 +23,7 @@ from quant_signal.application.strategy_lab import (
     StrategyBacktest,
     StrategyLab,
     parse_spec,
+    spec_keys,
     spec_out,
 )
 from quant_signal.domain.models import MarketIndustry
@@ -99,6 +101,7 @@ async def test_the_result_splits_the_window_into_market_phases(market) -> None:
     assert result.phases[0].start == result.curve.points[0].day
     assert result.phases[-1].end == result.curve.points[-1].day
     assert result.phases[1].market_return_pct < -15
+    assert len(result.offsets) == 1  # renewed every sample date: one starting week
     total = 1.0
     for phase in result.phases:
         assert phase.excess_pct == pytest.approx(
@@ -132,7 +135,10 @@ async def test_the_market_filter_holds_cash_through_the_fall(market) -> None:
     spec = spec_of(hold_sessions=5, market_filter=TIMING)
     timed = (await StrategyBacktest(repo).run(spec)).result
     timing = timed.market_timing
-    assert timing is not None and 0 < timing.cash_periods < timing.periods
+    assert timing is not None and timing.exits >= 1 and timing.reentries >= 1
+    assert 0 < timing.cash_share < 1
+    assert timing.periods is None and timing.cash_periods is None
+    assert timing.exits == pytest.approx(np.mean([o.exits for o in timed.offsets]))
     assert timing.latest_invested  # the market is rising again at the end
     assert timed.curve.max_drawdown_pct > always.curve.max_drawdown_pct
     assert timed.curve.benchmark_return_pct is not None
@@ -162,12 +168,80 @@ async def test_a_filter_that_never_lets_in_returns_nothing_but_still_compares(ma
         rows += series(f"{1000 + n}{suffix}", DAYS, [-0.003] * SESSIONS)
     await repo.upsert_market_stock_days(rows)
     result = (await StrategyBacktest(repo).run(spec_of(market_filter=TIMING))).result
-    assert result.market_timing.cash_periods == result.market_timing.periods > 0
+    assert result.market_timing.cash_share == 1
+    assert result.market_timing.exits == result.market_timing.reentries == 0
     assert not result.market_timing.latest_invested
     assert result.curve.total_return_pct == 0
     assert result.curve.cost_paid_pct == 0
     assert all(h.raw_return_pct == 0 for h in result.horizons)
     assert all(p.strategy_return_pct == 0 for p in result.phases)
+
+
+async def test_the_headline_and_the_phases_average_every_starting_week(market) -> None:
+    repo, _report = market
+    result = (await StrategyBacktest(repo).run(spec_of())).result
+    assert len(result.offsets) == 4
+    for phase in result.phases:
+        assert phase.strategy_min_pct <= phase.strategy_return_pct <= phase.strategy_max_pct
+    assert result.curve.points[0].day == result.phases[0].start
+    # An old timing block (rebalance dates only) still loads.
+    old = result.model_dump(mode="json")
+    old["market_timing"] = {"periods": 16, "cash_periods": 4, "latest_invested": True}
+    assert StrategyResult.model_validate(old).market_timing.cash_periods == 4
+
+
+# Financials only, the smallest mover first: the reverse of the main list's universe.
+DEFENCE = {"universe": "non_tech", "sort": "composite", "order": "asc", "top_n": 10}
+
+
+async def test_a_defensive_list_is_held_while_the_filter_is_off(market) -> None:
+    repo, _report = market
+    changes = {"universe": "tech", "hold_sessions": 5}
+    cash = spec_of(**changes, market_filter=TIMING)
+    defended = spec_of(**changes, market_filter={**TIMING, "otherwise": DEFENCE})
+    plain = (await StrategyBacktest(repo).run(cash)).result
+    result = (await StrategyBacktest(repo).run(defended)).result
+    assert result.market_timing.cash_share == 0 < plain.market_timing.cash_share
+    assert result.market_timing.exits == plain.market_timing.exits
+    assert len(result.latest_defensive_picks) == 10
+    assert all(int(p.symbol[:4]) % 2 == 1 for p in result.latest_defensive_picks)
+    assert all(int(p.symbol[:4]) % 2 == 0 for p in result.latest_picks)
+    fall = next(p for p in result.phases if p.direction == "down")
+    assert fall.strategy_return_pct < 0  # still invested while the market falls
+    held = {h.horizon: h.raw_return_pct for h in result.horizons}
+    assert held != {h.horizon: h.raw_return_pct for h in plain.horizons}
+    assert any("防守名單" in note for note in result.notes)
+
+
+def test_the_defensive_list_is_checked_fingerprinted_and_shown() -> None:
+    rule = {**TIMING, "otherwise": {**DEFENCE, "filters": [{"key": "volatility_60d", "max": 30}]}}
+    spec = spec_of(market_filter=rule)
+    assert spec.fingerprint() != spec_of(market_filter=TIMING).fingerprint()
+    assert spec_of(**spec.canonical()) == spec
+    assert "volatility_60d" in spec_keys(spec)
+    shown = spec_out(spec).market_filter.otherwise
+    assert (shown.universe, shown.sort_label, shown.filters[0].label) == (
+        "non_tech",
+        "綜合評分",
+        "60 日波動率",
+    )
+
+
+@pytest.mark.parametrize(
+    ("otherwise", "message"),
+    [
+        ("cash", "otherwise 必須是物件"),
+        ({}, "otherwise：缺少 sort"),
+        ({"sort": "no_such_metric"}, "otherwise：sort 不在"),
+        ({**DEFENCE, "top_n": 2}, "otherwise：top_n"),
+        ({**DEFENCE, "universe": "banks"}, "otherwise：universe"),
+        ({**DEFENCE, "hold_sessions": 5}, "otherwise：不認得的欄位"),
+    ],
+)
+def test_an_invalid_defensive_list_is_refused(otherwise, message) -> None:
+    spec, errors = parse_spec({**GOOD_SPEC, "market_filter": {**TIMING, "otherwise": otherwise}})
+    assert spec is None
+    assert any(message in error for error in errors), errors
 
 
 def test_the_new_fields_are_part_of_the_fingerprint_only_when_used() -> None:
@@ -204,7 +278,7 @@ def test_the_new_fields_are_part_of_the_fingerprint_only_when_used() -> None:
         ({"market_filter": {**TIMING, "window": 60.5}}, "window"),
         ({"market_filter": {**TIMING, "confirm": True}}, "confirm"),
         ({"market_filter": {**TIMING, "confirm": 11}}, "confirm"),
-        ({"market_filter": {**TIMING, "otherwise": {}}}, "不認得的欄位：otherwise"),
+        ({"market_filter": {**TIMING, "else": {}}}, "不認得的欄位：else"),
     ],
 )
 def test_invalid_values_are_refused_in_chinese(changes, message) -> None:
@@ -219,7 +293,7 @@ async def test_a_stored_run_from_before_these_fields_still_loads(market) -> None
     lab = StrategyLab(repo)
     run = await lab.submit(me.id, GOOD_SPEC)
     old = (await StrategyBacktest(repo).run(spec_of())).result.model_dump(mode="json")
-    for key in ("phases", "market_weighting", "market_timing"):
+    for key in ("phases", "market_weighting", "market_timing", "offsets"):
         del old[key]
     loaded = StrategyResult.model_validate(old)
     assert loaded.phases == [] and loaded.market_timing is None

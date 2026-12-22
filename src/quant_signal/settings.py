@@ -58,7 +58,13 @@ class Settings(BaseSettings):
     market_history_days_per_tick: int = Field(default=1, ge=1, le=10)
     market_history_retry_minutes: float = Field(default=10.0, gt=0)
 
-    @field_validator("market_history_start", mode="before")
+    # Daily index closes (大盤位置), filled the same way (INDEX_HISTORY_START=off disables).
+    index_history_start: date | None = date(2019, 1, 1)
+    # Months of one exchange per tick (one request each).
+    index_history_months_per_tick: int = Field(default=4, ge=1, le=12)
+    index_history_retry_minutes: float = Field(default=10.0, gt=0)
+
+    @field_validator("market_history_start", "index_history_start", mode="before")
     @classmethod
     def _history_off(cls, value: object) -> object:
         if isinstance(value, str) and value.strip().lower() in {"", "off", "none"}:

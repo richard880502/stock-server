@@ -171,6 +171,18 @@ _SPECS: tuple[DatasetSpec, ...] = (
         note="每天上市、上櫃各一筆",
     ),
     DatasetSpec(
+        "index_daily",
+        "大盤與櫃買指數收盤",
+        G_MARKET,
+        "證交所、櫃買中心",
+        "daily",
+        f"{EVENING} 19:00 後",
+        _day("index_daily", distinct="market"),
+        _tw(time(19, 0)),
+        note="每天加權指數、櫃買指數各一筆",
+        enabled=lambda s: s.sync_enabled and s.index_history_start is not None,
+    ),
+    DatasetSpec(
         "etf_daily",
         "ETF 日行情",
         G_MARKET,
