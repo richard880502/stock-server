@@ -31,6 +31,7 @@ from quant_signal.application.factor_study import (
     complete_sessions,
     forward_returns,
     hold_benchmarks,
+    period_note,
 )
 from quant_signal.application.llm_analysis import LLMClient
 from quant_signal.application.screener import SnapshotRow, select_rows, snapshot_value
@@ -98,7 +99,6 @@ STRATEGY_NOTES = [
     "未計滑價。持有期間停止交易或下市的股票，停止後以報酬 0 計算，實際結果可能更差。",
     "資金曲線是把名單等權重買進、依持有天數換股，對照的是同一天全體流動股票等權重持有、"
     "同樣日期調整、不計成本。",
-    "樣本只有約一年半，且期間以多頭為主，數字會隨資料累積而改變。",
 ]
 
 
@@ -650,7 +650,7 @@ class StrategyBacktest:
             horizons=horizons,
             curve=curve,
             latest_picks=[StrategyPick(symbol=s, name=n) for s, n in measures[-1].picks],
-            notes=list(STRATEGY_NOTES),
+            notes=[*STRATEGY_NOTES, period_note(tested[0], tested[-1])],
         )
         held = next((h for h in horizons if h.horizon == spec.hold_sessions), None)
         verdict = judge(

@@ -76,10 +76,16 @@ class Settings(BaseSettings):
     # Factor study (因子成效): the sync worker's slow batch that measures every screener metric
     # and preset against later returns. Runs outside the trading session, a few times a week.
     factor_study_enabled: bool = True
-    # The study looks at this many of the newest sessions. A run costs time per sample date
-    # and starts over when interrupted, so it has to fit in one night however much history
-    # is stored.
-    factor_study_max_sessions: int = Field(default=520, ge=60)
+    # Limits the study to this many of the newest sessions; unset (or blank) means all the
+    # stored history. An interrupted run continues where it stopped.
+    factor_study_max_sessions: int | None = Field(default=None, ge=60)
+
+    @field_validator("factor_study_max_sessions", mode="before")
+    @classmethod
+    def _all_sessions(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip().lower() in {"", "all", "none"}:
+            return None
+        return value
     # Whole-market holder data: TDCC weekly shareholding distribution (大戶/散戶持股) and
     # TWSE/TPEx shares outstanding + foreign holding (also run by the sync worker).
     holders_tdcc_enabled: bool = True

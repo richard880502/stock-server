@@ -104,13 +104,20 @@ def test_forward_return_at_the_end_of_the_array() -> None:
     assert forward_return(returns, 0, 0) is None
 
 
-def test_sample_indexes_counts_back_from_the_newest_session() -> None:
-    assert sample_indexes(40) == []
-    assert sample_indexes(41) == [40]
-    assert sample_indexes(46) == [40, 45]
-    assert sample_indexes(50) == [44, 49]
-    assert sample_indexes(100) == [44, 49, 54, 59, 64, 69, 74, 79, 84, 89, 94, 99]
-    assert sample_indexes(100, step=10) == [49, 59, 69, 79, 89, 99]
+def test_sample_dates_are_the_last_session_of_each_week() -> None:
+    days = [date(2026, 1, 5) + timedelta(days=n) for n in range(28)]  # four weeks from a Monday
+    days = [day for day in days if day.weekday() < 5]
+    days.remove(date(2026, 1, 16))  # a holiday Friday: that week ends on the Thursday
+    picked = [days[i] for i in sample_indexes(days, min_history=0)]
+    assert picked == [date(2026, 1, 9), date(2026, 1, 15), date(2026, 1, 23), date(2026, 1, 30)]
+    # the running week counts with its newest session, and only that date moves
+    running = [days[i] for i in sample_indexes(days[:-2], min_history=0)]
+    assert running == [*picked[:-1], date(2026, 1, 28)]
+    # sessions added before the first one move nothing
+    later = days[6:]
+    assert [later[i] for i in sample_indexes(later, min_history=0)] == picked[1:]
+    assert sample_indexes(days, min_history=len(days)) == []
+    assert sample_indexes(days, min_history=len(days) - 1) == [len(days) - 1]
 
 
 def test_split_index() -> None:

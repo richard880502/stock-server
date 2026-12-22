@@ -9,6 +9,7 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
+from quant_signal.application.factor_study_ports import StoredSnapshot
 from quant_signal.application.strategy_lab_ports import StrategyRunRecord
 from quant_signal.infrastructure.db.strategy_lab_repository import STALE_RUN_ERROR
 
@@ -17,6 +18,11 @@ class MemoryStrategyLabMixin:
     @property
     def panel_store(self) -> dict[tuple[UUID, date], tuple[str, int, bytes, datetime]]:
         return self.__dict__.setdefault("_panel_store", {})
+
+    @property
+    def panel_marks(self) -> dict[tuple[UUID, date], tuple[str | None, str | None]]:
+        """``(definition, inputs)`` per stored snapshot."""
+        return self.__dict__.setdefault("_panel_marks", {})
 
     @property
     def strategy_runs(self) -> dict[UUID, StrategyRunRecord]:
@@ -32,8 +38,30 @@ class MemoryStrategyLabMixin:
         payload: bytes,
         rows: int,
         now: datetime,
+        *,
+        definition: str | None = None,
+        inputs: str | None = None,
     ) -> None:
         self.panel_store[(batch, day)] = (version, rows, bytes(payload), now)
+        self.panel_marks[(batch, day)] = (definition, inputs)
+
+    async def stored_snapshots(self, definition: str) -> dict[date, StoredSnapshot]:
+        found = [
+            (self.panel_store[key][3], str(key[0]), key, mark[1])
+            for key, mark in self.panel_marks.items()
+            if mark[0] == definition and key in self.panel_store
+        ]
+        # oldest first, so the newest of a date is the one left in the dict (Postgres takes
+        # the smallest batch id among equals)
+        found.sort(key=lambda item: item[1], reverse=True)
+        found.sort(key=lambda item: item[0])
+        return {key[1]: StoredSnapshot(key[0], inputs or "") for _, _, key, inputs in found}
+
+    async def copy_panel_days(self, batch: UUID, sources: dict[date, UUID]) -> None:
+        for day, source in sources.items():
+            if (batch, day) not in self.panel_store:
+                self.panel_store[(batch, day)] = self.panel_store[(source, day)]
+                self.panel_marks[(batch, day)] = self.panel_marks[(source, day)]
 
     async def panel_day_count(self, batch: UUID) -> int:
         return sum(1 for key in self.panel_store if key[0] == batch)

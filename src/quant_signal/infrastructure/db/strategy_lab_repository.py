@@ -9,10 +9,12 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, literal, select, update
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from quant_signal.application.factor_study_ports import StoredSnapshot
 from quant_signal.application.strategy_lab_ports import StrategyRunRecord
 from quant_signal.infrastructure.db.strategy_lab_models import ScreenerPanelDayRow, StrategyRunRow
 
@@ -39,6 +41,9 @@ class StrategyLabRepositoryMixin:
         payload: bytes,
         rows: int,
         now: datetime,
+        *,
+        definition: str | None = None,
+        inputs: str | None = None,
     ) -> None:
         cls = ScreenerPanelDayRow
         values = {
@@ -48,6 +53,8 @@ class StrategyLabRepositoryMixin:
             "row_count": rows,
             "payload": payload,
             "computed_at": now,
+            "definition": definition,
+            "inputs": inputs,
         }
         statement = insert(cls).values(values)
         statement = statement.on_conflict_do_update(
@@ -58,6 +65,39 @@ class StrategyLabRepositoryMixin:
         )
         try:
             await self.session.execute(statement)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+
+    async def stored_snapshots(self, definition: str) -> dict[date, StoredSnapshot]:
+        cls = ScreenerPanelDayRow
+        statement = (
+            select(cls.trading_date, cls.batch, cls.inputs)
+            .where(cls.definition == definition)
+            .distinct(cls.trading_date)
+            .order_by(cls.trading_date, cls.computed_at.desc(), cls.batch)
+        )
+        rows = await self.session.execute(statement)
+        return {day: StoredSnapshot(batch, inputs or "") for day, batch, inputs in rows.all()}
+
+    async def copy_panel_days(self, batch: UUID, sources: dict[date, UUID]) -> None:
+        cls = ScreenerPanelDayRow
+        by_source: dict[UUID, list[date]] = {}
+        for day, source in sources.items():
+            if source != batch:
+                by_source.setdefault(source, []).append(day)
+        columns = [column.name for column in cls.__table__.columns if column.name != "batch"]
+        try:
+            for source, days in by_source.items():
+                chosen = select(
+                    literal(batch, PGUUID(as_uuid=True)), *(getattr(cls, name) for name in columns)
+                ).where(cls.batch == source, cls.trading_date.in_(days))
+                await self.session.execute(
+                    insert(cls)
+                    .from_select(["batch", *columns], chosen)
+                    .on_conflict_do_nothing(index_elements=[cls.batch, cls.trading_date])
+                )
             await self.session.commit()
         except Exception:
             await self.session.rollback()

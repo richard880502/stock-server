@@ -145,17 +145,19 @@ def forward_return(returns: np.ndarray, entry: int, horizon: int) -> float | Non
     return float(np.prod(1.0 + window) - 1.0)
 
 
-def sample_indexes(total: int, *, step: int = STEP, min_history: int = MIN_HISTORY) -> list[int]:
-    """Indexes of the sample dates, counted back from the newest complete session, ascending."""
-    if total <= min_history:
-        return []
-    indexes: list[int] = []
-    index = total - 1
-    while index >= min_history:
-        indexes.append(index)
-        index -= step
-    indexes.reverse()
-    return indexes
+def sample_indexes(sessions: Sequence[date], *, min_history: int = MIN_HISTORY) -> list[int]:
+    """Indexes of the sample dates in ``sessions`` (ascending): the last session of every
+    calendar week that has at least ``min_history`` sessions before it.
+
+    Tied to the calendar, not counted from either end, so a date stays a sample date when
+    sessions are added before or after it: only the running week's date moves.
+    """
+    weeks = [day.isocalendar()[:2] for day in sessions]
+    return [
+        index
+        for index in range(min_history, len(sessions))
+        if index + 1 == len(sessions) or weeks[index + 1] != weeks[index]
+    ]
 
 
 def split_index(count: int, early_share: float = EARLY_SHARE) -> int:

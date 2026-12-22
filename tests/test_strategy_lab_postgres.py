@@ -110,6 +110,40 @@ async def test_panel_days_save_replace_read_and_prune(sessions) -> None:
         assert await repo.prune_panel(batch) == 0 or True  # other rows of other tests may exist
 
 
+async def test_stored_snapshots_are_found_by_definition_and_copied_between_batches(
+    sessions,
+) -> None:
+    old, new, target = uuid4(), uuid4(), uuid4()
+    days = [date(2031, 5, 1) + timedelta(days=n) for n in range(3)]
+    definition = "zz-definition"
+    async with sessions() as session:
+        pg, memory = PostgresQuantRepository(session), MemoryQuantRepository()
+        for repo in (pg, memory):
+            for day in days:
+                await repo.save_panel_day(
+                    old, TEST_VERSION, day, b"old", 1, NOW, definition=definition, inputs="1:a"
+                )
+            later = NOW + timedelta(hours=1)
+            await repo.save_panel_day(
+                new, TEST_VERSION, days[1], b"new", 2, later, definition=definition, inputs="2:b"
+            )
+            await repo.save_panel_day(new, TEST_VERSION, days[2], b"other", 2, later)
+            found = await repo.stored_snapshots(definition)
+            assert [(found[d].batch, found[d].inputs) for d in days] == [
+                (old, "1:a"),
+                (new, "2:b"),
+                (old, "1:a"),
+            ]
+            assert await repo.stored_snapshots("zz-none") == {}
+            sources = {day: held.batch for day, held in found.items()}
+            await repo.copy_panel_days(target, sources)
+            await repo.copy_panel_days(target, sources)  # already there: left as it is
+            assert await repo.panel_days(target) == days
+            assert await repo.load_panel_day(target, days[1]) == b"new"
+            assert await repo.load_panel_day(old, days[1]) == b"old"  # copied, not moved
+            assert (await repo.stored_snapshots(definition))[days[0]].inputs == "1:a"
+
+
 async def test_a_panel_snapshot_survives_the_database_byte_for_byte(sessions) -> None:
     repo = MemoryQuantRepository()
     payload = encode_day([])
@@ -252,6 +286,8 @@ async def test_the_whole_chain_on_postgres_study_panel_proposal_worker(
         )
         report = await service.run()
         assert report is not None and report.version == TEST_VERSION
+        stored = await pg.stored_snapshots(report.definition)
+        assert {held.batch for held in stored.values()} == {report.id}
         assert await pg.panel_day_count(report.id) == report.params.sample_dates
         assert await study_module.study_due(pg) is False
 

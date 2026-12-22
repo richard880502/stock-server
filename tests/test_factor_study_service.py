@@ -98,7 +98,7 @@ async def test_a_metric_that_orders_the_next_returns_has_ic_one(ranked_market) -
     report = await _service(ranked_market).run()
     assert report is not None and report.version == VERSION
     sessions = DAYS
-    indexes = maths.sample_indexes(len(sessions))
+    indexes = maths.sample_indexes(sessions)
     assert report.params.sample_dates == len(indexes)
     assert report.as_of == sessions[-1] and report.params.first_day == sessions[indexes[0]]
     assert report.params.split_day == sessions[indexes[maths.split_index(len(indexes))]]
@@ -140,7 +140,7 @@ async def test_every_preset_list_gets_an_equity_curve_held_and_rebalanced(
     monkeypatch.setattr(study_module.build_curves, "__kwdefaults__", {"min_periods": 3})
     report = await _service(ranked_market).run()
     assert report is not None
-    indexes = maths.sample_indexes(len(DAYS))
+    indexes = maths.sample_indexes(DAYS)
     curves = {curve.key: curve for curve in report.curves}
     balanced = curves["balanced"]
     assert balanced.hold_sessions == HOLD_SESSIONS and balanced.top_n == TOP_N
@@ -314,8 +314,9 @@ async def test_a_run_releases_its_reads_and_stops_when_told(ranked_market) -> No
         ranked_market, ScreenerSnapshotService(ranked_market), release=release
     )
     assert await service.run() is not None
-    # once after the history pass and once after every sample date
-    assert len(released) == 1 + len(maths.sample_indexes(len(DAYS)))
+    # after planning, after every snapshot built, after the history pass and after every
+    # sample date measured
+    assert len(released) == 2 + 2 * len(maths.sample_indexes(DAYS))
 
     stopping = FactorStudyService(
         ranked_market,
@@ -330,7 +331,7 @@ async def test_a_run_releases_its_reads_and_stops_when_told(ranked_market) -> No
 async def test_a_preset_designed_on_this_history_reports_the_dates_after_it(
     ranked_market, monkeypatch
 ) -> None:
-    indexes = maths.sample_indexes(len(DAYS))
+    indexes = maths.sample_indexes(DAYS)
     designed = DAYS[indexes[-8]]
     monkeypatch.setattr(study_module, "PRESET_DESIGNED_ON", {"balanced": designed})
     report = await _service(ranked_market).run()
@@ -510,6 +511,10 @@ async def test_the_study_route_serves_the_current_report_and_the_notes(ranked_ma
         "universe_entry_ret_pct",
         "preset_sizes",
         "rules",
+        "definition",
+        "stale_dates",
+        "benchmarks",
+        "benchmark_summary",
     }
     assert body["notes"][0].startswith("過去表現是用歷史資料回算的結果")
 
@@ -560,7 +565,8 @@ def test_inputs_grown_needs_ten_more_days_and_a_backfill_that_has_gone_quiet() -
 async def test_the_study_runs_again_after_a_backfill_added_history_to_a_feed(
     ranked_market,
 ) -> None:
-    from quant_signal.application.factor_study import INPUT_FEEDS, study_due
+    from quant_signal.application.factor_study import study_due
+    from quant_signal.application.factor_study_inputs import INPUT_FEEDS
 
     source, dataset = INPUT_FEEDS[0]
     fetched = datetime(2026, 12, 7, 1, 0, tzinfo=UTC)
@@ -584,7 +590,11 @@ async def test_the_study_runs_again_after_a_backfill_added_history_to_a_feed(
     await cover(3)
     report = await _service(ranked_market).run()
     assert report is not None
-    assert report.inputs == {name: 3 if name == dataset else 0 for _, name in INPUT_FEEDS}
+    assert report.inputs == {
+        **{name: 3 if name == dataset else 0 for _, name in INPUT_FEEDS},
+        "market_stock_day_TW": 0,
+        "market_stock_day_TWO": 0,
+    }
     quiet = fetched + timedelta(hours=1)
     assert await study_due(ranked_market, quiet) is False
 
@@ -608,7 +618,8 @@ async def test_the_study_runs_again_after_a_backfill_added_history_to_a_feed(
 
 
 async def test_a_report_that_recorded_no_inputs_is_measured_from_zero(ranked_market) -> None:
-    from quant_signal.application.factor_study import INPUT_FEEDS, study_due
+    from quant_signal.application.factor_study import study_due
+    from quant_signal.application.factor_study_inputs import INPUT_FEEDS
 
     report = await _service(ranked_market).run()
     assert report is not None
@@ -692,7 +703,7 @@ async def test_a_failing_study_run_is_logged_and_never_raised(monkeypatch) -> No
 
 async def test_the_study_looks_only_at_its_newest_sessions(ranked_market) -> None:
     """However much history is stored, a run covers ``max_sessions`` of it and reads no more
-    of the prices than that (a run has to fit in one night)."""
+    of the prices than that."""
     asked: list[int] = []
     original = ranked_market.iter_market_histories
 
@@ -710,12 +721,12 @@ async def test_the_study_looks_only_at_its_newest_sessions(ranked_market) -> Non
     report = await service.run()
     assert report is not None
     window = DAYS[-100:]
-    assert report.params.first_day == window[maths.sample_indexes(100)[0]]
+    assert report.params.first_day == window[maths.sample_indexes(window)[0]]
     assert report.params.last_day == DAYS[-1]
-    assert report.params.sample_dates == len(maths.sample_indexes(100))
-    assert asked[0] == 100  # the returns read; the 30 older sessions are left out
+    assert report.params.sample_dates == len(maths.sample_indexes(window))
+    assert asked[-1] == 100  # the returns read; the 30 older sessions are left out
 
     whole = await _service(ranked_market).run()
     assert whole is not None
-    assert whole.params.sample_dates == len(maths.sample_indexes(SESSIONS))
+    assert whole.params.sample_dates == len(maths.sample_indexes(DAYS))
     assert whole.params.first_day < report.params.first_day

@@ -25,6 +25,10 @@ class ScreenerPanelDayRow(Base):
     row_count: Mapped[int] = mapped_column(Integer, nullable=False)
     payload: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # What the snapshot was built by and from (``application/factor_study_inputs``), so a
+    # later study run can keep it. Null for rows stored before this: they are built again.
+    definition: Mapped[str | None] = mapped_column(String(16))
+    inputs: Mapped[str | None] = mapped_column(String(32))
 
 
 class StrategyRunRow(Base):

@@ -564,14 +564,14 @@ class MemoryQuantRepository(
         self.corporate_action_reports.setdefault((source, year), payload)
 
     async def fetch_coverage_totals(
-        self, feeds: list[tuple[str, str]]
+        self, feeds: list[tuple[str, str]], symbol: str = "*"
     ) -> dict[str, tuple[int, datetime | None]]:
         totals: dict[str, tuple[int, datetime | None]] = {}
         for source, dataset in feeds:
             entries = [
                 entry
-                for (entry_source, entry_dataset, symbol, _), entry in self.fetch_coverage.items()
-                if entry_source == source and entry_dataset == dataset and symbol == "*"
+                for (entry_source, entry_dataset, of, _), entry in self.fetch_coverage.items()
+                if entry_source == source and entry_dataset == dataset and of == symbol
             ]
             totals[dataset] = (
                 sum(entry.status == "ok" for entry in entries),
