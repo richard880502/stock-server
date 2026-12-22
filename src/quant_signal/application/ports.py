@@ -183,11 +183,11 @@ class QuantRepository(Protocol):
     ) -> None: ...
 
     async def fetch_coverage_totals(
-        self, feeds: list[tuple[str, str]]
+        self, feeds: list[tuple[str, str]], symbol: str = "*"
     ) -> dict[str, tuple[int, datetime | None]]:
-        """Per whole-market feed ``(source, dataset)``, keyed by dataset: how many of its
-        recorded periods had rows, and when its newest record (with rows or empty) was
-        fetched."""
+        """Per whole-market feed ``(source, dataset)`` recorded under ``symbol``, keyed by
+        dataset: how many of its recorded periods had rows, and when its newest record (with
+        rows or empty) was fetched."""
         ...
 
     async def enqueue_sync_job(

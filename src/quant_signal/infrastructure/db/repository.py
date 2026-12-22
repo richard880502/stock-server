@@ -987,7 +987,7 @@ class PostgresQuantRepository(
         }
 
     async def fetch_coverage_totals(
-        self, feeds: list[tuple[str, str]]
+        self, feeds: list[tuple[str, str]], symbol: str = "*"
     ) -> dict[str, tuple[int, datetime | None]]:
         totals: dict[str, tuple[int, datetime | None]] = {}
         for source, dataset in feeds:
@@ -997,7 +997,7 @@ class PostgresQuantRepository(
             ).where(
                 FetchCoverageRow.source == source,
                 FetchCoverageRow.dataset == dataset,
-                FetchCoverageRow.symbol == "*",
+                FetchCoverageRow.symbol == symbol,
             )
             days, newest = (await self.session.execute(statement)).one()
             totals[dataset] = (int(days or 0), newest)

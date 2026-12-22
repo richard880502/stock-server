@@ -45,10 +45,15 @@ export function describeFilter(filter: StrategyFilter): string {
   return `${label}（沒有設定範圍）`;
 }
 
-/** "依「法人 60 日買超」由高到低排序，取前 20 檔，每 20 個交易日換股一次" */
+/** Lists are taken on the last session of a week, so holding N sessions means every N / 5 weeks. */
+export function rebalanceEvery(holdSessions: number): string {
+  return `每 ${Math.max(1, Math.round(holdSessions / 5))} 週換股一次`;
+}
+
+/** "依「法人 60 日買超」由高到低排序，取前 20 檔，每 4 週換股一次" */
 export function describeRanking(spec: StrategySpec): string {
   const order = spec.order === "asc" ? "由低到高" : "由高到低";
-  return `依「${spec.sort_label}」${order}排序，取前 ${spec.top_n} 檔，每 ${spec.hold_sessions} 個交易日換股一次`;
+  return `依「${spec.sort_label}」${order}排序，取前 ${spec.top_n} 檔，${rebalanceEvery(spec.hold_sessions)}`;
 }
 
 const UNIVERSE_TEXT: Record<StrategyUniverse, string> = {

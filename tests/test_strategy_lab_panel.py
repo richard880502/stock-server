@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from strategy_lab_support import ranked_market, studied_market, study_service
 
+from quant_signal.application import factor_study_inputs
 from quant_signal.application.factor_study import FactorStudyService, study_due
 from quant_signal.application.screener import ScreenerSnapshotService
 from quant_signal.application.strategy_lab import panel_state
@@ -36,8 +37,12 @@ async def test_the_next_finished_run_replaces_the_stored_days() -> None:
     assert await repo.panel_day_count(first.id) == 0
 
 
-async def test_a_run_that_stops_midway_publishes_nothing_and_is_cleaned_up_later() -> None:
+async def test_a_run_that_stops_midway_publishes_nothing_and_is_cleaned_up_later(
+    monkeypatch,
+) -> None:
     repo, first = await studied_market()
+    # snapshots are built another way now, so none of the stored ones can be kept
+    monkeypatch.setattr(factor_study_inputs, "SNAPSHOT_REVISION", 99)
     stops = iter([False, False, True])
     stopped = FactorStudyService(
         repo,

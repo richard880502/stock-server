@@ -155,7 +155,7 @@ describe("StrategyRules", () => {
     expect(html).toContain("法人 20 日買超佔成交量 至少 1.5%");
     expect(html).toContain("本益比 不超過 20 倍");
     expect(html).toContain("有配息：是");
-    expect(html).toContain("依「法人 60 日買超」由高到低排序，取前 20 檔，每 20 個交易日換股一次");
+    expect(html).toContain("依「法人 60 日買超」由高到低排序，取前 20 檔，每 4 週換股一次");
     expect(html).toContain("AI 的說明：法人連續買超且動能為正的股票，短期容易延續。");
   });
 

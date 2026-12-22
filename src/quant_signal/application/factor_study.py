@@ -1,10 +1,15 @@
 """The screener factor study: measure every metric, score and preset against what followed.
 
 Run by the sync worker only (it reads the whole stored history, which takes a while); the API
-only reads the stored report. For each sample date it rebuilds the snapshot as it looked then
+only reads the stored report. For each sample date it takes the snapshot as it looked then
 (``ScreenerSnapshotService.build`` reads nothing published after that day), measures the
 forward returns of the stocks over the next 5 / 20 / 60 sessions and summarizes them. Nothing
 here changes a score or a preset: it is a record of the past, not a prediction.
+
+Building a snapshot is the slow part, so each is stored as soon as it is built and kept for
+later runs while it still holds (``factor_study_inputs``): an interrupted run continues where
+it stopped, and a new week or an older one only adds its own date. The stored days belong to a
+batch, and a report is published only after its batch holds every one of its dates.
 """
 
 from __future__ import annotations
@@ -17,18 +22,37 @@ import math
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 from statistics import median
-from typing import Protocol
+from uuid import UUID
 
 import numpy as np
 from pydantic import BaseModel
 
-from quant_signal.application import fundamentals_data, holders_data, short_data
-from quant_signal.application.factor_study_ports import FactorStudyRepository
+from quant_signal.application.factor_study_benchmark import (
+    ETF_SYMBOL,
+    benchmark_records,
+    cap_weighted,
+    etf_forwards,
+)
+from quant_signal.application.factor_study_inputs import (
+    StudyRepository,
+    gained_full_history,
+    input_fingerprints,
+    input_totals,
+    settled_time,
+    snapshot_definition,
+)
+from quant_signal.application.factor_study_ports import (
+    FactorStudyRepository,
+    StoredSnapshot,
+    StudyPostponed,
+)
 from quant_signal.application.ports import QuantRepository
 from quant_signal.application.screener import (
+    MARKETS,
     PRESETS,
     ScreenerSnapshotService,
     SnapshotRow,
@@ -37,6 +61,7 @@ from quant_signal.application.screener import (
     snapshot_value,
 )
 from quant_signal.domain.factor_study import (
+    BenchmarkDay,
     CurvePoint,
     FactorStudyReport,
     MetricRecord,
@@ -45,11 +70,12 @@ from quant_signal.domain.factor_study import (
     StudyCurve,
     StudyParams,
 )
+from quant_signal.domain.models import MarketSession
 from quant_signal.quant import factor_study as maths
 from quant_signal.quant.panel_history import count_values, history_start
 from quant_signal.quant.portfolio_backtest import Rebalance, simulate
 from quant_signal.quant.screener import METRICS, SCORE_KEYS, VERSION, daily_returns
-from quant_signal.quant.strategy_panel import encode_day
+from quant_signal.quant.strategy_panel import PanelRow, decode_day, encode_day
 
 logger = logging.getLogger(__name__)
 
@@ -72,26 +98,12 @@ ALL_SESSIONS = 1_000_000  # "every stored session" for the calendar and history 
 # calendar but are not sessions, and the oldest session is compared with the one before it.
 CALENDAR_MARGIN = 10
 
-_EXCHANGES = ("twse", "tpex")
-# Input feeds whose past days are filled in gradually after they are switched on (their
-# fetch-coverage source and dataset per exchange, one record per day).
-# A report computed while such a feed was short has little history for the metrics that
-# need it, so the study runs again once the feed has grown and its backfill has gone quiet.
-INPUT_FEEDS: tuple[tuple[str, str], ...] = (
-    *((holders_data.SOURCE, holders_data.foreign_dataset(exchange)) for exchange in _EXCHANGES),
-    *(
-        (short_data.SOURCE, short_data.coverage_dataset("backfill", (short_data.SBL, exchange)))
-        for exchange in _EXCHANGES
-    ),
-    # day trades are backfilled from TWSE only
-    (short_data.SOURCE, short_data.coverage_dataset("backfill", (short_data.DAYTRADE, "twse"))),
-    *(
-        (fundamentals_data.SOURCE, fundamentals_data.valuation_dataset(exchange))
-        for exchange in _EXCHANGES
-    ),
-)
-INPUT_GROWTH = 10  # days a feed must have gained since the report (a week adds about five)
-INPUT_QUIET = timedelta(minutes=20)  # with no day fetched for this long, the backfill rests
+# A report whose inputs have grown by ``INPUT_GROWTH`` days (a week adds about five) is
+# redone once nothing has been fetched for ``INPUT_QUIET``; while a fill that lasts days is
+# still at work, it is extended every ``EXTEND_EVERY`` instead of waiting for the end.
+INPUT_GROWTH = 10
+INPUT_QUIET = timedelta(minutes=20)
+EXTEND_EVERY = timedelta(hours=24)
 
 
 # Fixed caveats shown next to every report (API ``notes``, the screener page).
@@ -104,14 +116,12 @@ STUDY_NOTES = [
     "名單照選股頁的條件取前 20 檔，各策略的成交值門檻不同，可能含成交值低於 2,000 萬元的"
     "股票，實際買賣的價差會比大型股大。持有期間停止交易或下市的股票，停止後以報酬 0 計算，"
     "實際結果可能更差。",
-    "資金曲線是把名單前 20 檔等權重買進、每 20 個交易日換股一次，並扣除每次買賣的手續費與"
-    "證交稅；對照的是同一天全體流動股票等權重持有、同樣日期調整、不計成本。",
-    "樣本只有約一年半，且期間以多頭為主，數字會隨資料累積而改變。",
+    "取樣日是每週最後一個交易日。資金曲線是把名單前 20 檔等權重買進、每 4 週換股一次"
+    "（約 20 個交易日，遇連假較少），並扣除每次買賣的手續費與證交稅；對照的是同一天全體"
+    "流動股票等權重持有、同樣日期調整、不計成本。",
+    "樣本期間有限，數字會隨資料累積而改變。",
 ]
-
-
-class StudyRepository(QuantRepository, FactorStudyRepository, Protocol):
-    """What the study needs: the market reads plus the report store."""
+SHORT_SAMPLE_YEARS = 3  # a shorter sample is said to cover few kinds of market
 
 
 def _finite_number(value: object) -> float | None:
@@ -120,21 +130,42 @@ def _finite_number(value: object) -> float | None:
     return float(value) if math.isfinite(value) else None
 
 
-def inputs_grown(
-    recorded: dict[str, int],
-    totals: dict[str, tuple[int, datetime | None]],
-    now: datetime,
-) -> bool:
-    """True when an input feed has at least ``INPUT_GROWTH`` more days than the report saw
-    and no feed fetched a day in the last ``INPUT_QUIET`` (a backfill still at work would
-    make the study run on half of what is coming)."""
-    grown = any(
+def period_note(first: date, last: date) -> str:
+    """How long the sample behind a result is, from its first and last sample date."""
+    years = (last - first).days / 365.25
+    caveat = "涵蓋的市況有限，" if years < SHORT_SAMPLE_YEARS else ""
+    return (
+        f"樣本是 {first.isoformat()} 到 {last.isoformat()} 的取樣日，約 {years:.1f} 年；"
+        f"{caveat}數字會隨資料累積而改變。"
+    )
+
+
+def study_notes(report: FactorStudyReport | None) -> list[str]:
+    """``STUDY_NOTES``, the last one saying which period ``report`` covers."""
+    if report is None:
+        return list(STUDY_NOTES)
+    return [*STUDY_NOTES[:-1], period_note(report.params.first_day, report.params.last_day)]
+
+
+Totals = dict[str, tuple[int, datetime | None]]
+
+
+def inputs_gained(recorded: dict[str, int], totals: Totals) -> bool:
+    """True when an input has at least ``INPUT_GROWTH`` more days than the report saw."""
+    return any(
         days - recorded.get(dataset, 0) >= INPUT_GROWTH for dataset, (days, _) in totals.items()
     )
-    if not grown:
-        return False
+
+
+def inputs_quiet(totals: Totals, now: datetime) -> bool:
+    """True when no input fetched a day in the last ``INPUT_QUIET``."""
     newest = max((at for _, at in totals.values() if at is not None), default=None)
     return newest is None or now - newest >= INPUT_QUIET
+
+
+def inputs_grown(recorded: dict[str, int], totals: Totals, now: datetime) -> bool:
+    """True when the inputs have grown and what was filling them has gone quiet."""
+    return inputs_gained(recorded, totals) and inputs_quiet(totals, now)
 
 
 def study_rules() -> str:
@@ -165,18 +196,22 @@ def study_rules() -> str:
 async def study_due(repository: StudyRepository, now: datetime | None = None) -> bool:
     """True when there is no report for the current screener version, when the newest one has
     no stored panel days or no record of how far back each metric goes, when the presets'
-    rules have changed since it (``study_rules``), when at least ``STEP`` complete sessions
-    have passed since the newest report's ``as_of``, or when a backfill has added history to
-    an input feed since the report (see ``inputs_grown``)."""
+    rules (``study_rules``) or the way snapshots are built (``snapshot_definition``) have
+    changed since it, when at least ``STEP`` complete sessions have passed since its
+    ``as_of``, when an input has grown (see ``INPUT_GROWTH``), or when it kept outdated
+    snapshots and the inputs have gone quiet."""
     latest = await repository.latest_factor_study(VERSION)
     if latest is None:
         return True
-    if await repository.panel_day_count(latest.id) == 0:
-        return True  # the first run after the strategy lab was added stores the panel
+    if await repository.panel_day_count(latest.id) != latest.params.sample_dates:
+        # none: stored before the strategy lab existed; some: a publish went wrong
+        return True
     if latest.history is None:
         return True  # computed before each metric's history was recorded
     if latest.rules != study_rules():
         return True  # a preset was added or changed: its record and curve are not there yet
+    if latest.definition != snapshot_definition():
+        return True
     calendar = await repository.market_session_calendar(date.max, maths.STEP * 4)
     newer = {
         item.trading_date
@@ -186,8 +221,11 @@ async def study_due(repository: StudyRepository, now: datetime | None = None) ->
     }
     if len(newer) >= maths.STEP:
         return True
-    totals = await repository.fetch_coverage_totals(list(INPUT_FEEDS))
-    return inputs_grown(latest.inputs or {}, totals, now or datetime.now(UTC))
+    now = now or datetime.now(UTC)
+    totals = await input_totals(repository)
+    if inputs_gained(latest.inputs or {}, totals):
+        return inputs_quiet(totals, now) or now - latest.computed_at >= EXTEND_EVERY
+    return latest.stale_dates > 0 and inputs_quiet(totals, now)
 
 
 class ScreenerStudyResponse(BaseModel):
@@ -197,9 +235,8 @@ class ScreenerStudyResponse(BaseModel):
 
 async def latest_study(repository: FactorStudyRepository) -> ScreenerStudyResponse:
     """The stored report for the current screener version (older versions are never served)."""
-    return ScreenerStudyResponse(
-        report=await repository.latest_factor_study(VERSION), notes=STUDY_NOTES
-    )
+    report = await repository.latest_factor_study(VERSION)
+    return ScreenerStudyResponse(report=report, notes=study_notes(report))
 
 
 def _weekdays(first: date, last: date) -> int:
@@ -228,13 +265,28 @@ async def complete_sessions(
     elif first_day is not None and last_day is not None:
         limit = _weekdays(first_day, last_day) + CALENDAR_MARGIN
     calendar = await repository.market_session_calendar(last_day or date.max, limit)
-    days = sorted({item.trading_date for items in calendar.values() for item in items})
-    found = [
-        day
-        for day in days
-        if (first_day is None or day >= first_day) and market_day_complete(calendar, day)
-    ]
+    found = _complete_days(calendar)
+    if first_day is not None:
+        found = [day for day in found if day >= first_day]
     return found if newest is None else found[-newest:]
+
+
+def _complete_days(calendar: dict[str, list[MarketSession]]) -> list[date]:
+    """``market_day_complete`` over every date of ``calendar``, in one pass."""
+    days = sorted({item.trading_date for items in calendar.values() for item in items})
+    by_market = {market: {i.trading_date: i for i in items} for market, items in calendar.items()}
+    previous: dict[str, MarketSession] = {}
+    found: list[date] = []
+    for day in days:
+        pairs = {market: by_market.get(market, {}).get(day) for market in MARKETS}
+        alone = {
+            market: [item for item in (previous.get(market), current) if item is not None]
+            for market, current in pairs.items()
+        }
+        if market_day_complete(alone, day):
+            found.append(day)
+        previous.update({market: item for market, item in pairs.items() if item is not None})
+    return found
 
 
 async def forward_returns(
@@ -255,21 +307,7 @@ async def forward_returns(
     async for symbol, _name, _market, rows in repository.iter_market_histories(
         sessions[-1], _weekdays(sessions[0], sessions[-1])
     ):
-        close = np.array([np.nan if row[1] is None else row[1] for row in rows], dtype=float)
-        change = np.array([np.nan if row[2] is None else row[2] for row in rows], dtype=float)
-        daily = daily_returns(close, change)
-        aligned = np.full(len(sessions), np.nan)
-        carried = 1.0  # the moves on stored days that are not complete sessions
-        for row, value in zip(rows, daily, strict=True):
-            index = position.get(row[0])
-            if index is None:
-                # A day only one market published is not in ``sessions``, but the stock
-                # still moved: carry the move into its next session, or it is lost.
-                if row[0] > sessions[0] and math.isfinite(value):
-                    carried *= 1.0 + value
-                continue
-            aligned[index] = (1.0 + value) * carried - 1.0 if math.isfinite(value) else value
-            carried = 1.0
+        aligned = _aligned_returns(rows, sessions, position)
         table = np.full((len(entries), len(maths.HORIZONS)), np.nan)
         for s, entry in enumerate(entries):
             for h, horizon in enumerate(maths.HORIZONS):
@@ -279,6 +317,40 @@ async def forward_returns(
         result[symbol] = table
         daily_by_symbol[symbol] = aligned
     return result, daily_by_symbol
+
+
+def _aligned_returns(
+    rows: list[tuple], sessions: list[date], position: dict[date, int]
+) -> np.ndarray:
+    """One instrument's daily returns on ``sessions`` (nan where it has no row), from its
+    ``(date, close, change, ...)`` rows."""
+    close = np.array([np.nan if row[1] is None else row[1] for row in rows], dtype=float)
+    change = np.array([np.nan if row[2] is None else row[2] for row in rows], dtype=float)
+    daily = daily_returns(close, change)
+    aligned = np.full(len(sessions), np.nan)
+    carried = 1.0  # the moves on stored days that are not complete sessions
+    for row, value in zip(rows, daily, strict=True):
+        index = position.get(row[0])
+        if index is None:
+            # A day only one market published is not in ``sessions``, but the stock
+            # still moved: carry the move into its next session, or it is lost.
+            if row[0] > sessions[0] and math.isfinite(value):
+                carried *= 1.0 + value
+            continue
+        aligned[index] = (1.0 + value) * carried - 1.0 if math.isfinite(value) else value
+        carried = 1.0
+    return aligned
+
+
+@dataclass
+class _Plan:
+    """What one run has to do about the stored snapshots."""
+
+    definition: str
+    inputs: dict[date, str]  # per sample date, the fingerprint of what it can see now
+    kept: dict[date, UUID]  # per date whose stored snapshot is used, the batch holding it
+    build: list[date]
+    stale: int  # kept although its inputs have grown
 
 
 class FactorStudyService:
@@ -296,7 +368,7 @@ class FactorStudyService:
         database transaction (and its table locks) open; ``should_stop`` is asked at the same
         points and ends the run without a report (the worker passes "the market has opened").
         ``max_sessions`` limits the study to that many of the newest sessions (``None``:
-        everything stored): a run costs time per sample date and has to fit in one night.
+        everything stored).
         """
         self.repository = repository
         self.screener = screener
@@ -322,15 +394,92 @@ class FactorStudyService:
         """See the module-level ``forward_returns``."""
         return await forward_returns(self.repository, sessions, entries)
 
+    async def _plan(
+        self,
+        calendar: dict[str, list[MarketSession]],
+        days: list[date],
+        quiet: bool,
+        definition: str,
+        stored: dict[date, StoredSnapshot],
+    ) -> _Plan:
+        """Which of ``days`` need a snapshot built. While data is still being fetched, an
+        outdated one is kept (rebuilding it would be undone by the next fetch), except when
+        its date has just gained the full price look-back. One built before its date's data
+        had settled (``settled_time``) is never kept."""
+        prints = await input_fingerprints(self.repository, calendar, days)
+        plan = _Plan(definition, {day: prints[day].text for day in days}, {}, [], 0)
+        for day in days:
+            held = stored.get(day)
+            if held is not None and held.computed_at < settled_time(day):
+                held = None
+            if held is not None and held.inputs != plan.inputs[day]:
+                if quiet or gained_full_history(held.inputs, prints[day]):
+                    held = None
+                else:
+                    plan.stale += 1
+            if held is None:
+                plan.build.append(day)
+            else:
+                plan.kept[day] = held.batch
+        return plan
+
+    async def _build(self, plan: _Plan, batch: UUID) -> bool:
+        """Build and store the missing snapshots one date at a time; False when stopped."""
+        for done, day in enumerate(plan.build, start=1):
+            rows = await self.screener.build(day)
+            if rows:
+                payload = await asyncio.to_thread(encode_day, rows)
+                await self.repository.save_panel_day(
+                    batch,
+                    VERSION,
+                    day,
+                    payload,
+                    len(rows),
+                    self._clock(),
+                    definition=plan.definition,
+                    inputs=plan.inputs[day],
+                )
+                plan.kept[day] = batch
+            del rows
+            if await self._pause():
+                logger.info("factor study: stopped, %d of %d built", done, len(plan.build))
+                return False
+        return True
+
+    async def _etf_returns(self, sessions: list[date]) -> np.ndarray:
+        rows = await self.repository.list_etf_rows(
+            [ETF_SYMBOL], as_of=sessions[-1], sessions=_weekdays(sessions[0], sessions[-1])
+        )
+        position = {day: index for index, day in enumerate(sessions)}
+        return _aligned_returns(
+            [(row.trading_date, row.close, row.change) for row in rows], sessions, position
+        )
+
     async def run(self) -> FactorStudyReport | None:
+        """Bring the stored snapshots up to date, then measure all of them and publish.
+
+        ``StudyPostponed`` when it cannot start now. Only one run goes at a time: each run
+        deletes the stored days of the others when it publishes."""
+        async with self.repository.study_lock() as held:
+            if not held:
+                raise StudyPostponed("another factor study run is still going")
+            return await self._run()
+
+    async def _run(self) -> FactorStudyReport | None:
         started = time.monotonic()
-        report_id = uuid.uuid4()  # also the batch the stored snapshots of this run belong to
+        report_id = uuid.uuid4()  # also the batch the stored snapshots of this report belong to
+        # First, so that a database that is not ready for it fails before the slow reads.
+        definition = snapshot_definition()
+        stored = await self.repository.stored_snapshots(definition)
         # Read before any snapshot is built: days fetched while the run is under way are not
         # counted as seen, so they still make the next run due.
-        totals = await self.repository.fetch_coverage_totals(list(INPUT_FEEDS))
+        totals = await input_totals(self.repository)
         inputs = {dataset: days for dataset, (days, _) in totals.items()}
-        sessions = await self.complete_sessions()
-        indexes = maths.sample_indexes(len(sessions))
+        calendar = await self.repository.market_session_calendar(date.max, ALL_SESSIONS)
+        sessions = _complete_days(calendar)
+        if self.max_sessions is not None:
+            sessions = sessions[-self.max_sessions :]
+        indexes = maths.sample_indexes(sessions)
         if len(indexes) < maths.MIN_DATES:
             logger.info(
                 "factor study: %d sample dates (need %d), nothing computed",
@@ -338,10 +487,34 @@ class FactorStudyService:
                 maths.MIN_DATES,
             )
             return None
-        entries = [index + maths.LAG for index in indexes]
+        plan = await self._plan(
+            calendar,
+            [sessions[i] for i in indexes],
+            inputs_quiet(totals, self._clock()),
+            definition,
+            stored,
+        )
+        del calendar
+        logger.info(
+            "factor study: %d sample dates, %d to build, %d stored (%d outdated)",
+            len(indexes),
+            len(plan.build),
+            len(plan.kept),
+            plan.stale,
+        )
+        if await self._pause() or not await self._build(plan, report_id):
+            return None
+
+        used = sorted(plan.kept)
+        if len(used) < maths.MIN_DATES:
+            logger.info("factor study: only %d sample dates had a snapshot", len(used))
+            return None
+        position = {day: index for index, day in enumerate(sessions)}
+        entries = [position[day] + maths.LAG for day in used]
         forwards, daily = await self.forward_returns(sessions, entries)
+        etf = await self._etf_returns(sessions)
         if await self._pause():
-            logger.info("factor study: stopped before the first sample date")
+            logger.info("factor study: stopped before measuring")
             return None
 
         horizons = maths.HORIZONS
@@ -352,26 +525,24 @@ class FactorStudyService:
             metric_keys,
             history_keys=[*score_keys, *(m.key for m in METRICS if m.kind != "text")],
         )
-        used: list[date] = []
-        for sample, index in enumerate(indexes):
-            day = sessions[index]
-            rows = await self.screener.build(day)  # one date at a time, then dropped
-            if not rows:
-                continue
-            used.append(day)
-            await asyncio.to_thread(acc.add_day, day, rows, sample, forwards)
-            payload = await asyncio.to_thread(encode_day, rows)
-            await self.repository.save_panel_day(
-                report_id, VERSION, day, payload, len(rows), self._clock()
-            )
-            del rows, payload
-            if await self._pause():
-                logger.info("factor study: stopped after %d sample dates", len(used))
+        benchmarks: list[BenchmarkDay] = []
+        for sample, day in enumerate(used):
+            payload = await self.repository.load_panel_day(plan.kept[day], day)
+            if payload is None:
+                logger.warning("factor study: the snapshot of %s is gone, nothing published", day)
                 return None
-
-        if len(used) < maths.MIN_DATES:
-            logger.info("factor study: only %d sample dates had a snapshot", len(used))
-            return None
+            weighted = await asyncio.to_thread(acc.add_stored_day, day, payload, sample, forwards)
+            benchmarks.append(
+                BenchmarkDay(
+                    day=day,
+                    cap_weighted_pct=weighted,
+                    etf_0050_pct=etf_forwards(etf, entries[sample]),
+                )
+            )
+            del payload
+            if await self._pause():
+                logger.info("factor study: stopped while measuring")
+                return None
         split_day = used[maths.split_index(len(used))]
 
         metrics: list[MetricRecord] = []
@@ -379,7 +550,11 @@ class FactorStudyService:
             kind = "score" if key in score_keys else "metric"
             for horizon in horizons:
                 summary = maths.summarize_metric(
-                    key, horizon, acc.metric_days.get((key, horizon), []), split_day=split_day
+                    key,
+                    horizon,
+                    acc.metric_days.get((key, horizon), []),
+                    split_day=split_day,
+                    positions=position,
                 )
                 if summary is not None:
                     metrics.append(
@@ -399,6 +574,7 @@ class FactorStudyService:
                     horizon,
                     acc.pick_days.get((preset["key"], horizon), []),
                     split_day=split_day,
+                    positions=position,
                 )
                 if selection is not None:
                     presets.append(
@@ -421,7 +597,8 @@ class FactorStudyService:
             as_of=used[-1],
             computed_at=self._clock(),
             params=StudyParams(
-                step=maths.STEP,
+                # sessions between two sample dates, as it came out (holiday weeks are shorter)
+                step=round(median(b - a for a, b in pairwise(entries))),
                 lag=maths.LAG,
                 horizons=list(horizons),
                 buckets=maths.BUCKETS,
@@ -448,11 +625,26 @@ class FactorStudyService:
             universe_entry_ret_pct=acc.universe_entry_rise(),
             preset_sizes=acc.size_records(split_day),
             rules=study_rules(),
+            definition=plan.definition,
+            stale_dates=plan.stale,
+            benchmarks=benchmarks,
+            benchmark_summary=benchmark_records(benchmarks, acc.universe_by_day),
         )
+        # The batch is complete before the report that points at it exists: readers never
+        # see a report with only part of its dates.
+        await self.repository.copy_panel_days(report_id, plan.kept)
+        copied = await self.repository.panel_day_count(report_id)
+        if copied != len(used):
+            # a source was deleted under us: keep the previous report and its days
+            logger.error(
+                "factor study: %d of %d snapshots in the new batch, nothing published",
+                copied,
+                len(used),
+            )
+            return None
         await self.repository.save_factor_study(report)
         await self.repository.prune_factor_studies(VERSION, KEEP_REPORTS)
-        # Only the published batch is kept: an earlier run's days and the days of a run that
-        # stopped midway are not readable any more.
+        # Only the published batch is kept; it holds everything a later run can reuse.
         await self.repository.prune_panel(report.id)
         logger.info(
             "factor study: %d sample dates, %d metric records, %d preset records, "
@@ -483,6 +675,7 @@ class _Accumulator:
         self.pick_days: dict[tuple[str, int], list[maths.PickDay]] = {}
         self.universe_means: dict[int, list[float]] = {h: [] for h in maths.HORIZONS}
         self.universe_sizes: list[int] = []  # at the 20-session horizon
+        self.universe_by_day: dict[tuple[date, int], float] = {}
         # What was held: the universe and every preset's list, per sample date (symbols only).
         self.universe_days: list[tuple[date, tuple[str, ...]]] = []
         self.list_days: dict[str, list[tuple[date, tuple[str, ...]]]] = {}
@@ -494,10 +687,24 @@ class _Accumulator:
         self.universe_entry: dict[str, list[list[object]]] = {}
         self._score_keys = set(score_keys)
 
+    def add_stored_day(
+        self, day: date, payload: bytes, sample: int, forwards: dict[str, np.ndarray]
+    ) -> dict[str, float]:
+        """``add_day`` on a stored snapshot; returns the date's cap-weighted returns. Every
+        date is measured from the stored form, so one built by this run and one kept from an
+        earlier run give the same numbers."""
+        rows = decode_day(payload)
+        self.add_day(day, rows, sample, forwards)
+        missing = np.full(len(maths.HORIZONS), np.nan)
+        grid = np.array(
+            [forwards[row.symbol][sample] if row.symbol in forwards else missing for row in rows]
+        )
+        return cap_weighted(rows, grid)
+
     def add_day(
         self,
         day: date,
-        rows: list[SnapshotRow],
+        rows: list[SnapshotRow] | list[PanelRow],
         sample: int,
         forwards: dict[str, np.ndarray],
     ) -> None:
@@ -551,6 +758,7 @@ class _Accumulator:
             present = [value for value in universe_fw if value is not None]
             if present:
                 self.universe_means[horizon].append(float(np.mean(present)))
+                self.universe_by_day[(day, horizon)] = float(np.mean(present))
                 if horizon == 20:
                     self.universe_sizes.append(len(present))
             for key, values in columns.items():

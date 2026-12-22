@@ -9,7 +9,7 @@ are in percent units (1.5 = 1.5%), shares are 0..1 fractions and forward returns
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 
@@ -145,17 +145,19 @@ def forward_return(returns: np.ndarray, entry: int, horizon: int) -> float | Non
     return float(np.prod(1.0 + window) - 1.0)
 
 
-def sample_indexes(total: int, *, step: int = STEP, min_history: int = MIN_HISTORY) -> list[int]:
-    """Indexes of the sample dates, counted back from the newest complete session, ascending."""
-    if total <= min_history:
-        return []
-    indexes: list[int] = []
-    index = total - 1
-    while index >= min_history:
-        indexes.append(index)
-        index -= step
-    indexes.reverse()
-    return indexes
+def sample_indexes(sessions: Sequence[date], *, min_history: int = MIN_HISTORY) -> list[int]:
+    """Indexes of the sample dates in ``sessions`` (ascending): the last session of every
+    calendar week that has at least ``min_history`` sessions before it.
+
+    Tied to the calendar, not counted from either end, so a date stays a sample date when
+    sessions are added before or after it: only the running week's date moves.
+    """
+    weeks = [day.isocalendar()[:2] for day in sessions]
+    return [
+        index
+        for index in range(min_history, len(sessions))
+        if index + 1 == len(sessions) or weeks[index + 1] != weeks[index]
+    ]
 
 
 def split_index(count: int, early_share: float = EARLY_SHARE) -> int:
@@ -218,6 +220,7 @@ def summarize_metric(
     *,
     split_day: date,
     step: int = STEP,
+    positions: Mapping[date, int] | None = None,
     min_dates: int = MIN_DATES,
 ) -> MetricSummary | None:
     """Summarize one metric over every sample date, or None when there are too few of them."""
@@ -229,7 +232,10 @@ def summarize_metric(
     ic_mean = float(np.mean(ics))
     std = float(np.std(ics, ddof=1)) if len(ics) > 1 else 0.0
     ic_ir = ic_mean / std if std else None
-    ic_t = None if ic_ir is None else ic_ir * math.sqrt(len(ics) * min(1.0, step / horizon))
+    spacing = step
+    if positions is not None and len(ordered) > 1:
+        spacing = (positions[ordered[-1].day] - positions[ordered[0].day]) / (len(ordered) - 1)
+    ic_t = None if ic_ir is None else ic_ir * math.sqrt(len(ics) * min(1.0, spacing / horizon))
     early = [day for day in ordered if day.day < split_day]
     late = [day for day in ordered if day.day >= split_day]
 
@@ -284,6 +290,21 @@ def pick_day(
     )
 
 
+def _independent(
+    ordered: list[PickDay], horizon: int, step: int, positions: Mapping[date, int] | None
+) -> list[PickDay]:
+    """The dates whose forward windows do not overlap: at least ``horizon`` sessions apart by
+    ``positions`` (each date's index in the session calendar), or, without it, every
+    ceil(horizon / step)-th date."""
+    if positions is None:
+        return ordered[:: max(1, math.ceil(horizon / step))]
+    kept: list[PickDay] = []
+    for item in ordered:
+        if not kept or positions[item.day] - positions[kept[-1].day] >= horizon:
+            kept.append(item)
+    return kept
+
+
 def median_by_date(
     lists: Sequence[Sequence[object]], *, min_values: int = MIN_PICKS
 ) -> float | None:
@@ -306,6 +327,7 @@ def summarize_selection(
     *,
     split_day: date,
     step: int = STEP,
+    positions: Mapping[date, int] | None = None,
     cost_pct: float = COST_PCT,
     min_dates: int = MIN_DATES,
 ) -> SelectionSummary | None:
@@ -324,9 +346,7 @@ def summarize_selection(
     up_excess = [(day.mean_return - day.universe_mean) * 100 for day in up_days]
     down_excess = [(day.mean_return - day.universe_mean) * 100 for day in down_days]
 
-    # Sample dates overlap when the horizon is longer than the step, so only every
-    # ceil(horizon / step)-th date is an independent window.
-    independent = ordered[:: max(1, math.ceil(horizon / step))]
+    independent = _independent(ordered, horizon, step, positions)
     independent_excess = [
         (day.mean_return - day.universe_mean) * 100 - cost_pct for day in independent
     ]

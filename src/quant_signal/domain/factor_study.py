@@ -138,6 +138,25 @@ class StudyCurve(BaseModel):
     start_excess_pct: list[float] = []
 
 
+class BenchmarkDay(BaseModel):
+    """What "just holding the market" earned from one sample date, %, keyed by horizon."""
+
+    day: date
+    # Every stock of the date weighted by market value; empty while share counts are unknown.
+    cap_weighted_pct: dict[str, float] = {}
+    etf_0050_pct: dict[str, float] = {}  # empty where the ETF's history is not stored
+
+
+class BenchmarkRecord(BaseModel):
+    """One benchmark at one horizon, averaged over the sample dates it is known on."""
+
+    key: str  # "cap_weighted" or "etf_0050"
+    horizon: int
+    dates: int
+    return_pct: float
+    universe_return_pct: float  # the liquid universe (equal weights) on the same dates
+
+
 class FactorStudyReport(BaseModel):
     id: UUID
     version: str  # the screener version the scores come from
@@ -165,3 +184,10 @@ class FactorStudyReport(BaseModel):
     # A fingerprint of the presets' rules the lists were made with (``study_rules``); the study
     # runs again when the rules have changed. None for a report computed before this.
     rules: str | None = None
+    # The snapshot definition the report was computed with (``snapshot_definition``).
+    definition: str | None = None
+    # Sample dates whose stored snapshot was kept although its inputs have grown since,
+    # because data was still being fetched; a later, quiet run builds them again.
+    stale_dates: int = 0
+    benchmarks: list[BenchmarkDay] = []  # per sample date
+    benchmark_summary: list[BenchmarkRecord] = []

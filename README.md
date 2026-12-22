@@ -1156,8 +1156,8 @@ curl "http://127.0.0.1:18100/api/v1/market/screener/study"
 ```
 
 `/market/screener/study` returns `{"report": ..., "notes": [...]}`. `report` is `null` until the
-sync worker has run the study once. The study rebuilds the snapshot as it looked on every
-5th complete session (point-in-time, nothing published later is read), takes the stocks with
+sync worker has run the study once. The study rebuilds the snapshot as it looked on the last
+complete session of every week (point-in-time, nothing published later is read), takes the stocks with
 a 20-day average turnover of at least NT$20M and no risk flag, and measures what they did over
 the next 5 / 20 / 60 sessions, starting from the close of the session after the signal:
 
@@ -1247,15 +1247,32 @@ were left as they are.
   +0.096) but did not improve the top 20, and its shareholder-distribution inputs have no
   history to test, so it was not added.
 
-The worker runs it when there is no report for the current version, the newest one is at
-least 5 sessions old, or the presets' rules have changed since it (a fingerprint of every
-preset's filters, order and design date is stored in `report.rules`, so a new or edited preset
-gets its record on the next run), at most once per 6 hours (`FACTOR_STUDY_ENABLED`, default on), never
-between 08:00 and 15:00 Taipei on weekdays; a run that is still going when the session opens
-stops and starts again later, it gives up after 3 hours, and it ends its database read
-transaction between sample dates so it never holds table locks for the whole run. A run takes
-several minutes. It is a record of the past, not a forecast, and the sample is short; the
-`notes` say so and the page shows them.
+The study covers the whole stored history (`FACTOR_STUDY_MAX_SESSIONS` limits it to the newest
+sessions; unset means all). Building a date's snapshot is the slow part, so each one is stored as
+soon as it is built, with how it was built (`snapshot_definition`: screener version, snapshot
+format, metric list) and what its date could see (price rows, institutional reports, margin
+balances, feed rows, and risk flag, insider, dividend, revenue and statement rows). A snapshot built
+before 08:00 Taipei on the day after its date is built again. A later run builds only the
+dates that are missing or no longer hold, so an interrupted run continues
+where it stopped and a new week adds one date. Changing a preset only measures the
+stored snapshots again. While data is still being fetched, an outdated snapshot is kept
+(`report.stale_dates`) until the fetching has rested for 20 minutes, unless its date has just
+gained its full 260-session look-back. A report is published only when its stored days are
+complete; until then the previous report and its days stay in use.
+
+`report.benchmarks` gives, per sample date, the forward returns of holding the market: every stock
+weighted by market value (only once share counts are stored for that date) and the 0050 ETF (only
+where its daily history is stored, with no gap in the window). `report.benchmark_summary` averages
+each over the dates it is known on, next to the liquid universe on the same dates.
+
+The worker runs the study when there is no report for the current version, five or more sessions
+have passed since the newest one, the presets' rules or the snapshot definition have changed, an
+input has grown by ten days (at once when fetching has rested, else once a day), or outdated
+snapshots can now be rebuilt. It starts at most once per 6 hours (`FACTOR_STUDY_ENABLED`, default
+on), never between 08:00 and 15:00 Taipei on weekdays; a run that is still going when the session
+opens stops, it gives up after 3 hours, and it ends its database read transaction between sample
+dates so it never holds table locks for the whole run. It is a record of the past, not a forecast;
+the `notes` say which period it covers and the page shows them.
 
 ## Strategy lab (策略實驗室): AI-proposed rules, deterministic backtest
 
@@ -1283,11 +1300,12 @@ backtest result is never fed back to the model, and nothing places an order.
 
 ### Where the history comes from
 
-Rebuilding a whole-market snapshot for every sample date takes minutes, so the factor study (see
-the previous section) now stores each sample date's snapshot in the table `screener_panel_days`
-(zlib-compressed JSON, about 0.5 MB per date, 67 dates at the time of writing). A strategy backtest
+Rebuilding a whole-market snapshot for every sample date takes a long time, so the factor study (see
+the previous section) stores each sample date's snapshot in the table `screener_panel_days`
+(zlib-compressed JSON, about 0.5 MB per date, one date per week of history). A strategy backtest
 only reads these. The worker keeps the prices of the current stored history in memory (sessions,
-daily and forward returns, each date's universe, the benchmark per holding length: about 10 MB), so
+daily and forward returns, each date's universe, the benchmark per holding length: about 60-70 MB at
+full history), so
 only the first backtest after a new study or a restart reads every price, and it loads them ahead of
 time when idle. One backtest then takes about 2 seconds on the developer machine (about 13 seconds
 before, and less for a strategy that starts late).
@@ -1301,10 +1319,9 @@ yield, valuation percentiles, the value score, distance from the 52-week high, f
 lending, day trading, market value, holder distribution). Where the exchange serves past days,
 the missing history is fetched afterwards (see Limits).
 
-The stored history belongs to one factor study report: when the study reruns, the old dates are
-removed, and the lab reports "not ready" (`409`) until a complete set exists. After a new
-deployment the lab is therefore unavailable until the study has run once (it runs outside
-08:00-15:00 Taipei time on weekdays).
+The stored history belongs to one factor study report: a new report gets its own complete set of
+days before it is published, and the old set is removed afterwards. On a fresh installation the lab
+reports "not ready" (`409`) until the study has finished once.
 
 ### How far back each metric goes
 
@@ -1360,8 +1377,7 @@ sample dates (about half a year) were tested, and a failed check means the level
 
 ### Limits
 
-- The history is about a year and a half and mostly a rising market. A `pass` describes that period
-  only.
+- A `pass` describes only the period the stored history covers; `notes` says which.
 - Metrics do not all reach equally far back. Shares outstanding and foreign holding (TWSE
   MI_QFIIS, TPEx qfii), securities lending, day trading and the official valuation are filled
   back to the start of the stored price history (`HOLDERS_FOREIGN_BACKFILL_SESSIONS`,
@@ -1369,8 +1385,7 @@ sample dates (about half a year) were tested, and a failed check means the level
   day first, outside the trading session, each day stamped with its own publication time so a
   snapshot of a past date sees it. Market value, turnover rate, foreign holding and the "% of
   shares" metrics can therefore be tested on past dates. The factor study runs again by itself
-  once such a feed has gained ten or more days since the last report and has fetched nothing for
-  20 minutes.
+  once such a feed has gained ten or more days since the last report (see above).
 - Three inputs have no historical source and can only be tested once enough of them has
   accumulated: the weekly holder distribution (the TDCC file holds the latest week only),
   insider pledges (latest month only) and the ex-dividend schedule (upcoming events only).
