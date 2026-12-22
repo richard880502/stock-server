@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -13,6 +13,21 @@ TAIPEI = ZoneInfo("Asia/Taipei")
 def is_settled(trading_date: date) -> bool:
     """A report is final once its trading day is over in Taipei."""
     return trading_date < datetime.now(UTC).astimezone(TAIPEI).date()
+
+
+class CorporateActionReportStore(Protocol):
+    """Keeps the corporate-action report of each finished calendar year across restarts.
+
+    A finished year never changes, so it is downloaded once; delete its row to force a refetch.
+    """
+
+    async def load_corporate_action_report(
+        self, source: str, year: int
+    ) -> dict[str, Any] | None: ...
+
+    async def save_corporate_action_report(
+        self, source: str, year: int, payload: dict[str, Any]
+    ) -> None: ...
 
 
 class ReportCache:

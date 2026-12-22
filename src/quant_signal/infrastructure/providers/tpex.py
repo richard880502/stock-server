@@ -10,7 +10,12 @@ import httpx
 
 from quant_signal.domain.etf import EtfDay
 from quant_signal.domain.models import Bar, CorporateAction, InstitutionalFlow, MarketStockDay
-from quant_signal.infrastructure.providers.cache import TAIPEI, ReportCache, is_settled
+from quant_signal.infrastructure.providers.cache import (
+    TAIPEI,
+    CorporateActionReportStore,
+    ReportCache,
+    is_settled,
+)
 from quant_signal.infrastructure.providers.etf_quotes import parse_tpex_etfs
 from quant_signal.infrastructure.providers.market_snapshot import (
     StockCredit,
@@ -162,6 +167,7 @@ class TpexProvider:
         *,
         start: date,
         end: date,
+        store: CorporateActionReportStore | None = None,
     ) -> list[CorporateAction]:
         code = symbol.strip().upper().removesuffix(".TWO")
         today = self._clock().astimezone(TAIPEI).date()
@@ -171,6 +177,10 @@ class TpexProvider:
         ):
             key = (window_start, window_end)
             payload = self._corporate_action_payloads.get(key) if immutable else None
+            if payload is None and immutable and store is not None:
+                payload = await store.load_corporate_action_report(TPEX_SOURCE, window_start.year)
+                if payload is not None:
+                    self._corporate_action_payloads[key] = payload
             if payload is None:
                 payload = await self._get_json(
                     "/www/zh-tw/bulletin/exDailyQ",
@@ -188,6 +198,11 @@ class TpexProvider:
                     and payload.get("tables")
                 ):
                     self._corporate_action_payloads[key] = payload
+                    # An empty year is not persisted: every published year has events.
+                    if store is not None and payload["tables"][0].get("data"):
+                        await store.save_corporate_action_report(
+                            TPEX_SOURCE, window_start.year, payload
+                        )
             actions.extend(self.parse_corporate_actions(payload, f"{code}.TWO"))
         return [action for action in actions if start <= action.ex_date <= end]
 

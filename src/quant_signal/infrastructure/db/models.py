@@ -440,6 +440,19 @@ class FetchCoverageRow(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class CorporateActionReportRow(Base):
+    """One exchange's whole-market corporate-action report for a finished calendar year."""
+
+    __tablename__ = "corporate_action_reports"
+
+    source: Mapped[str] = mapped_column(String(64), primary_key=True)
+    year: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class SyncJobRow(Base):
     __tablename__ = "sync_jobs"
     __table_args__ = (

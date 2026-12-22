@@ -301,6 +301,8 @@ export type PriceSeries = {
   adjust: "back" | "none";
   as_of: string | null;
   bars: PriceBar[];
+  /** Unadjusted snapshot candles shown while the adjusted history is still being built. */
+  provisional?: boolean;
 };
 
 export type StockOverview = {

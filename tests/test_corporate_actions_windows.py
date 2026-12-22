@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from quant_signal.infrastructure.memory import MemoryQuantRepository
 from quant_signal.infrastructure.providers.tpex import TpexProvider
 from quant_signal.infrastructure.providers.twse import TwseProvider
 
@@ -186,3 +187,37 @@ def test_an_error_answer_for_a_past_year_is_not_cached() -> None:
     assert first == []  # the error page carried no events
     assert calls == [year, year]  # asked again instead of trusting the error
     assert [a.ex_date for a in second] == [date(2025, 1, 1)]
+
+
+def test_stored_finished_years_survive_a_restart() -> None:
+    start, end = date(2003, 5, 5), date(2026, 12, 1)
+    for build, symbol in ((_twse, "1341.TW"), (_tpex, "1341.TWO")):
+        store = MemoryQuantRepository()
+        calls: list[tuple[date, date]] = []
+        first = asyncio.run(
+            build(calls).fetch_corporate_actions(symbol, start=start, end=end, store=store)
+        )
+        # Years without any event are not persisted (an empty answer may be a glitch).
+        assert {year for _, year in store.corporate_action_reports} == {
+            day.year for day, _ in EVENTS if day.year < NOW.year
+        }
+        calls.clear()
+
+        again = asyncio.run(
+            build(calls).fetch_corporate_actions(symbol, start=start, end=end, store=store)
+        )
+
+        assert again == first
+        stored = {year for _, year in store.corporate_action_reports}
+        assert not {s.year for s, _ in calls} & stored
+        assert calls[-1] == (date(2026, 1, 1), end)
+
+
+def test_current_year_is_never_stored() -> None:
+    store = MemoryQuantRepository()
+    asyncio.run(
+        _twse([]).fetch_corporate_actions(
+            "1341.TW", start=date(2026, 1, 1), end=date(2026, 12, 1), store=store
+        )
+    )
+    assert store.corporate_action_reports == {}

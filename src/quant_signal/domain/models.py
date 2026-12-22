@@ -861,12 +861,17 @@ class PriceSeries(BaseModel):
     ``adjust="back"`` rescales history so the latest bar shows the real traded price and
     earlier bars are comparable across ex-right/ex-dividend dates. ``"none"`` returns
     the raw exchange prices. Only bars available on or before ``as_of`` are included.
+
+    ``provisional`` marks a symbol whose adjusted history is not built yet: the candles
+    come from the whole-market snapshot, unadjusted (so ``adjust`` is ``"none"``). Display
+    only; signals, forecasts and backtests never see them.
     """
 
     symbol: str
     adjust: Literal["back", "none"]
     as_of: date | None
     bars: list[PriceBar]
+    provisional: bool = False
 
 
 class StockOverview(BaseModel):

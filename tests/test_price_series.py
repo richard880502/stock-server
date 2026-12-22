@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from quant_signal.adapters.rest.main import app, get_repository
 from quant_signal.application.stocks import PriceSeriesNotFound, PriceSeriesService
-from quant_signal.domain.models import Bar
+from quant_signal.domain.models import Bar, MarketStockDay, SyncJobKind
 from quant_signal.infrastructure.memory import MemoryQuantRepository
 
 DAYS = [date(2026, 11, 2) + timedelta(days=i) for i in range(5)]
@@ -98,3 +98,53 @@ def test_http_route(repo):
             assert client.get("/api/v1/bars/bad%20sym").status_code == 422
     finally:
         app.dependency_overrides.clear()
+
+
+def _snapshot(day: date, symbol: str = "2383.TW", close: float = 50.0) -> MarketStockDay:
+    return MarketStockDay(
+        symbol=symbol,
+        name="n",
+        market="TW",
+        trading_date=day,
+        open=close - 1,
+        high=close + 1,
+        low=close - 2,
+        close=close,
+        volume=5_000,
+        turnover_value=1.0,
+        available_at=datetime.combine(day, time(8), tzinfo=UTC),
+        source="twse_official",
+    )
+
+
+async def test_symbol_without_bars_shows_unadjusted_snapshot_candles(repo):
+    await repo.upsert_market_stock_days([_snapshot(day) for day in DAYS])
+
+    series = await PriceSeriesService(repo).get("2383.tw", as_of=DAYS[3], start=DAYS[1])
+
+    assert series.provisional is True
+    assert series.adjust == "none"
+    assert [bar.trading_date for bar in series.bars] == DAYS[1:4]
+    assert series.bars[0].close == 50 and series.bars[0].volume == 5_000
+    # The adjusted history the chart promises is queued, and nothing was written to bars.
+    jobs = {(job.kind, job.symbol) for job in repo.sync_jobs.values()}
+    assert (SyncJobKind.SYMBOL, "2383.TW") in jobs
+    assert await repo.list_bars("2383.TW") == []
+
+
+async def test_adjusted_bars_replace_the_provisional_series(repo):
+    await repo.upsert_market_stock_days([_snapshot(day, "2330.TW") for day in DAYS])
+
+    series = await PriceSeriesService(repo).get("2330.TW")
+
+    assert series.provisional is False and series.adjust == "back"
+    # Stored bars that ``as_of`` hides stay "no data": no switch to snapshot prices.
+    with pytest.raises(PriceSeriesNotFound):
+        await PriceSeriesService(repo).get("2330.TW", as_of=DAYS[0] - timedelta(days=1))
+
+
+async def test_etf_gets_no_provisional_series(repo):
+    await repo.upsert_market_stock_days([_snapshot(DAYS[0], "0050.TW")])
+
+    with pytest.raises(PriceSeriesNotFound):
+        await PriceSeriesService(repo).get("0050.TW")

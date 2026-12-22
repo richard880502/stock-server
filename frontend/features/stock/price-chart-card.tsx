@@ -76,7 +76,7 @@ export function PriceChartCard({
   const chosen =
     selection?.symbol === symbol && selection.date === liveAsOf ? selection.mode : preferLive ? "live" : "daily";
   const liveMode = canShowLive && chosen === "live";
-  const { candles, live, loading, error } = useCandles(symbol, asOf, feed);
+  const { candles, provisional, live, loading, error } = useCandles(symbol, asOf, feed);
   const storedRange = useSyncExternalStore(subscribePrefs, () => readStorage(RANGE_KEY), () => null);
   const storedMa = useSyncExternalStore(subscribePrefs, () => readStorage(MA_KEY) ?? DEFAULT_MA, () => DEFAULT_MA);
   const range = parseRange(storedRange, defaultRange);
@@ -86,7 +86,7 @@ export function PriceChartCard({
   const onToggleMa = (period: MaPeriod) => savePref(MA_KEY, toggleMa(ma, period).join(","));
 
   const subtitle =
-    sub ?? `${name ? `${name} · ` : ""}還原權值 · 資料截止 ${asOf ?? "最新"} · 往左拖可看更早（最多三年）`;
+    sub ?? `${name ? `${name} · ` : ""}${provisional ? "未還原" : "還原權值"} · 資料截止 ${asOf ?? "最新"} · 往左拖可看更早（最多三年）`;
 
   return (
     <Card title={liveMode ? "即時 K 線" : title} sub={liveMode ? `${name ? `${name} · ` : ""}即時分鐘成交 · 台北時間 · 當日資料` : subtitle} className="price-chart-card">
@@ -113,6 +113,11 @@ export function PriceChartCard({
           ))}
         </div>
       </div>
+      {provisional && (
+        <p className="note" role="status">
+          還原權息價計算中，先顯示未還原價格
+        </p>
+      )}
       {error ? (
         <p className="note">{error}</p>
       ) : candles && candles.length > 0 ? (

@@ -63,6 +63,7 @@ from quant_signal.infrastructure.db.models import (
     BacktestJobRow,
     BrokerBranchFlowRow,
     ChipFlowSnapshotRow,
+    CorporateActionReportRow,
     DailyBarRow,
     FetchCoverageRow,
     InstitutionalFlowRow,
@@ -1026,6 +1027,26 @@ class PostgresQuantRepository(
                 )
             )
             await self.session.execute(statement)
+        await self.session.commit()
+
+    async def load_corporate_action_report(
+        self, source: str, year: int
+    ) -> dict[str, Any] | None:
+        statement = select(CorporateActionReportRow.payload).where(
+            CorporateActionReportRow.source == source,
+            CorporateActionReportRow.year == year,
+        )
+        return (await self.session.execute(statement)).scalar_one_or_none()
+
+    async def save_corporate_action_report(
+        self, source: str, year: int, payload: dict[str, Any]
+    ) -> None:
+        await self.session.execute(
+            insert(CorporateActionReportRow)
+            .values(source=source, year=year, payload=payload)
+            .on_conflict_do_nothing(index_elements=["source", "year"])
+        )
+        # Committed per year, so an interrupted first download resumes where it stopped.
         await self.session.commit()
 
     async def enqueue_sync_job(

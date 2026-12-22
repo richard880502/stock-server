@@ -4,7 +4,7 @@ import logging
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
@@ -18,6 +18,7 @@ from quant_signal.domain.models import (
     MarketObservation,
     SyncJobKind,
 )
+from quant_signal.infrastructure.providers.cache import CorporateActionReportStore
 from quant_signal.infrastructure.providers.tpex import (
     TPEX_SOURCE,
     TpexProvider,
@@ -142,6 +143,14 @@ class WritableMarketRepository(Protocol):
 
     async def record_fetch_coverage(self, entries: list[FetchCoverage]) -> None: ...
 
+    async def load_corporate_action_report(
+        self, source: str, year: int
+    ) -> dict[str, Any] | None: ...
+
+    async def save_corporate_action_report(
+        self, source: str, year: int, payload: dict[str, Any]
+    ) -> None: ...
+
     async def upsert_bars(
         self,
         bars: list[Bar],
@@ -194,6 +203,7 @@ class OfficialMarketProvider(Protocol):
         *,
         start: date,
         end: date,
+        store: CorporateActionReportStore | None = None,
     ) -> list[CorporateAction]: ...
 
     async def fetch_market_quotes(
@@ -409,6 +419,7 @@ class TwseDataSyncService:
             symbol,
             start=run_start if resume else self.adjustment_start,
             end=run_end,
+            store=self.repository,
         )
         adjusted = apply_forward_adjustments(
             bars,

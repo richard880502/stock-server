@@ -89,6 +89,7 @@ EXCLUDED_TABLES: dict[str, str] = {
     "fetch_coverage": "收錄紀錄本身",
     "sync_jobs": "同步工作紀錄（顯示在外部來源表）",
     "usage_counters": "使用者的用量（顯示在外部來源表）",
+    "corporate_action_reports": "已結束年度的除權息表快取，單檔同步需要時才下載一次",
     "instruments": "追蹤標的清單",
     "users": "使用者",
     "user_sessions": "使用者登入",

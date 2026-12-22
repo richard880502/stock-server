@@ -11,7 +11,12 @@ import httpx
 
 from quant_signal.domain.etf import EtfDay
 from quant_signal.domain.models import Bar, CorporateAction, InstitutionalFlow, MarketStockDay
-from quant_signal.infrastructure.providers.cache import TAIPEI, ReportCache, is_settled
+from quant_signal.infrastructure.providers.cache import (
+    TAIPEI,
+    CorporateActionReportStore,
+    ReportCache,
+    is_settled,
+)
 from quant_signal.infrastructure.providers.etf_quotes import parse_twse_etfs
 from quant_signal.infrastructure.providers.market_snapshot import (
     StockCredit,
@@ -261,6 +266,7 @@ class TwseProvider:
         *,
         start: date,
         end: date,
+        store: CorporateActionReportStore | None = None,
     ) -> list[CorporateAction]:
         code = symbol.strip().upper().removesuffix(".TW")
         today = self._clock().astimezone(TAIPEI).date()
@@ -271,6 +277,10 @@ class TwseProvider:
         ):
             key = (window_start, window_end)
             payload = self._corporate_action_payloads.get(key) if immutable else None
+            if payload is None and immutable and store is not None:
+                payload = await store.load_corporate_action_report(TWSE_SOURCE, window_start.year)
+                if payload is not None:
+                    self._corporate_action_payloads[key] = payload
             if payload is None:
                 payload = await self._get_json(
                     "/exchangeReport/TWT49U",
@@ -284,6 +294,11 @@ class TwseProvider:
                 # silently drop that year's events from every later adjustment.
                 if immutable and payload.get("stat") == "OK":
                     self._corporate_action_payloads[key] = payload
+                    # An empty year is not persisted: every published year has events.
+                    if store is not None and payload.get("data"):
+                        await store.save_corporate_action_report(
+                            TWSE_SOURCE, window_start.year, payload
+                        )
             if payload.get("stat") == "OK":
                 actions.extend(self.parse_corporate_actions(payload, f"{code}.TW"))
         return [action for action in actions if start <= action.ex_date <= end]
