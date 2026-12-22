@@ -9,7 +9,7 @@ regular job's and the fill resumes by itself after a restart.
 An old day recorded ``empty`` or without its reports is practically never asked again, so
 this feed is stricter than the regular job: a day is a holiday only when both exchanges
 answer empty, and rows without any flows or credit balances are not stored. A day that
-keeps failing is skipped until the process restarts.
+keeps failing is left alone for ``SKIP_FOR`` and then tried again.
 """
 
 from __future__ import annotations
@@ -41,6 +41,9 @@ MAX_DAY_FAILURES = 3
 # again, so an exchange outage delays days but leaves no hole.
 SKIP_FOR = timedelta(hours=24)
 UNSCHEDULED = "no rows from either exchange on a scheduled trading day"
+# A typhoon closes the market for a day or two. That many days in a row may be set aside
+# without making the feed wait; more of them look like refused requests, which do wait.
+MAX_CLOSURES_IN_A_ROW = 2
 
 # Missing days, newest first, and when they were last read from ``fetch_coverage``.
 _pending: list[date] = []
@@ -51,6 +54,8 @@ _skip_until: dict[date, datetime] = {}
 # Days that were skipped once because both exchanges kept answering without rows although
 # the calendar has them as trading days (typhoon closures are not in the calendar).
 _unscheduled: set[date] = set()
+# Days set aside that way since the last day that was stored.
+_closure_run: list[date] = []
 
 
 def reset_market_history_state() -> None:
@@ -60,6 +65,7 @@ def reset_market_history_state() -> None:
     _failures.clear()
     _skip_until.clear()
     _unscheduled.clear()
+    _closure_run.clear()
 
 
 def _skipped(day: date, now: datetime) -> bool:
@@ -79,8 +85,6 @@ def _note_failure(day: date, reason: str, now: datetime) -> None:
         return
     del _failures[day]
     _skip_until[day] = now + SKIP_FOR
-    if UNSCHEDULED in reason:
-        _unscheduled.add(day)
     logger.warning(
         "market history: leaving %s for %s after %s failures: %s",
         day,
@@ -88,6 +92,26 @@ def _note_failure(day: date, reason: str, now: datetime) -> None:
         MAX_DAY_FAILURES,
         reason,
     )
+
+
+def _set_closure_aside(day: date, now: datetime) -> bool:
+    """Leave a day both exchanges answered without rows; True when the feed should wait.
+
+    The exchanges did answer, so asking again in ten minutes tells nothing new: the day is
+    asked once more after ``SKIP_FOR`` and recorded as a holiday if it is still empty.
+    """
+    _failures.pop(day, None)
+    _skip_until[day] = now + SKIP_FOR
+    _unscheduled.add(day)
+    _closure_run.append(day)
+    logger.warning(
+        "market history: leaving %s for %s: %s (%s in a row)",
+        day,
+        SKIP_FOR,
+        UNSCHEDULED,
+        len(_closure_run),
+    )
+    return len(_closure_run) > MAX_CLOSURES_IN_A_ROW
 
 
 async def _fetch_day(
@@ -187,7 +211,9 @@ async def backfill_market_history(
     An exchange error propagates (the day is not recorded) and the next try waits
     ``retry_after``; so does a run cancelled at the feed's time budget, so a hanging
     exchange is not asked again on every tick. A one-sided or incomplete answer does not
-    raise, but also makes the next call wait ``retry_after``.
+    raise, but also makes the next call wait ``retry_after``. A day without rows from either
+    exchange on a scheduled trading day is set aside at once and the older days go on;
+    only more than ``MAX_CLOSURES_IN_A_ROW`` such days in a row make the feed wait.
     """
     if trading_session_open(now):
         return 0
@@ -222,6 +248,7 @@ async def backfill_market_history(
     ]
     stored = 0
     done: list[date] = []
+    waits = False
     for day in days:
         try:
             rows, problem = await _fetch_day(repository, services, day)
@@ -234,9 +261,14 @@ async def backfill_market_history(
             _pending.remove(day)
             _failures.pop(day, None)
             done.append(day)
+            if rows:
+                _closure_run.clear()
+        elif problem == f"{day}: {UNSCHEDULED}":
+            waits = _set_closure_aside(day, now) or waits
         else:
             _note_failure(day, problem, now)
-    if len(done) < len(days):
+            waits = True
+    if waits:
         attempts[MARKET_HISTORY] = now
     else:
         attempts.pop(MARKET_HISTORY, None)
