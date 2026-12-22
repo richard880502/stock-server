@@ -95,14 +95,37 @@ class MarketPhase(BaseModel):
     market_return_pct: float
     strategy_return_pct: float  # the held list (costs paid, cash periods included)
     excess_pct: float  # strategy minus market, percentage points
+    # The lowest and highest strategy return among the starting weeks (the figure above is
+    # their average). None for runs stored before every starting week was averaged.
+    strategy_min_pct: float | None = None
+    strategy_max_pct: float | None = None
 
 
 class MarketTiming(BaseModel):
     """What the market filter did to the held list."""
 
-    periods: int  # holding periods of the curve
-    cash_periods: int  # of those, periods held in cash
     latest_invested: bool  # whether the rule holds stocks on the newest sample date
+    # Averages over the starting weeks, the filter being read on every sample date.
+    exits: float | None = None  # times the list was sold because the market turned
+    reentries: float | None = None  # times it was bought back
+    cash_share: float | None = None  # share of the sessions held in cash
+    # Only on runs stored when the filter was read on rebalance dates alone.
+    periods: int | None = None
+    cash_periods: int | None = None
+
+
+class OffsetResult(BaseModel):
+    """The strategy started ``offset`` sample dates (weeks) later, over the common sessions."""
+
+    offset: int
+    first_trade: date
+    total_return_pct: float
+    benchmark_return_pct: float
+    excess_return_pct: float
+    max_drawdown_pct: float
+    exits: int = 0
+    reentries: int = 0
+    cash_share: float = 0.0
 
 
 class StrategyResult(BaseModel):
@@ -129,6 +152,9 @@ class StrategyResult(BaseModel):
     phases: list[MarketPhase] = Field(default_factory=list)
     market_weighting: Literal["cap", "equal"] | None = None  # how the market series is weighted
     market_timing: MarketTiming | None = None  # None when the strategy has no market filter
+    # Every starting week on its own; ``curve`` and ``phases`` are their average. Empty for
+    # runs stored before this.
+    offsets: list[OffsetResult] = Field(default_factory=list)
 
 
 class VerdictCheck(BaseModel):

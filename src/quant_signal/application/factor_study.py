@@ -142,6 +142,8 @@ def study_rules() -> str:
     design date, and the list size. A report made under other rules is redone."""
     spec = {
         "top_n": TOP_N,
+        # The stored panel holds these, so a new metric needs a new run.
+        "metrics": sorted(metric.key for metric in METRICS),
         "wider": list(WIDER_SIZES),
         "entry": [list(item) for item in ENTRY_METRICS],
         "presets": [
@@ -701,7 +703,6 @@ def build_hold_curves(
     top_n: int,
     min_periods: int = MIN_CURVE_PERIODS,
     benchmarks: dict[int, np.ndarray] | None = None,
-    cash_days: frozenset[date] = frozenset(),
 ) -> list[StudyCurve]:
     """Each list really held: equal weights, a new list every ``hold_sessions``.
 
@@ -730,8 +731,6 @@ def build_hold_curves(
         )
         if first is None:
             continue
-        # A list held as cash still counts for where the curve starts (above).
-        picked = [(day, () if day in cash_days else symbols) for day, symbols in picked]
         results = []
         for start in range(first, first + every):
             benchmark = benchmarks.get(start % every)

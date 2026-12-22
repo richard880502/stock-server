@@ -216,6 +216,7 @@ METRICS: tuple[MetricDef, ...] = (
         None,
     ),
     _m("volatility_20d", "20 日波動率", "risk", "%", 1, "近 20 日日報酬標準差年化", False),
+    _m("volatility_60d", "60 日波動率", "risk", "%", 1, "近 60 日日報酬標準差年化", False),
     _m("max_drawdown_60d", "60 日最大回檔", "risk", "%", 1, "近 60 日還原價相對前高的最大跌幅"),
     _m("foreign_net_5d", "外資 5 日買賣超", "flow", "張", 0, "外資近 5 個有資料日淨買超"),
     _m("foreign_net_20d", "外資 20 日買賣超", "flow", "張", 0, "外資近 20 個有資料日淨買超"),
@@ -292,6 +293,22 @@ METRICS: tuple[MetricDef, ...] = (
         "%",
         2,
         "三大法人 60 日淨買超股數除以流通在外股數",
+    ),
+    _m(
+        "foreign_flow_to_shares_20d",
+        "外資 20 日買超佔股本",
+        "flow",
+        "%",
+        2,
+        "外資 20 日淨買超股數除以流通在外股數",
+    ),
+    _m(
+        "foreign_flow_to_shares_60d",
+        "外資 60 日買超佔股本",
+        "flow",
+        "%",
+        2,
+        "外資 60 日淨買超股數除以流通在外股數",
     ),
     _m("cmf_20", "20 日 CMF 資金流", "flow", "", 2, "Chaikin Money Flow，-1 到 1，由價量推算"),
     _m(
@@ -692,6 +709,7 @@ SHORT_LABELS: dict[str, str] = {
     "sessions": "資料天數",
     "traded_days_20d": "20日成交日",
     "volatility_20d": "20日波動率",
+    "volatility_60d": "60日波動率",
     "max_drawdown_60d": "60日最大回檔",
     "foreign_net_5d": "外資5日買賣",
     "foreign_net_20d": "外資20日買賣",
@@ -713,6 +731,8 @@ SHORT_LABELS: dict[str, str] = {
     "inst_buy_days_60d": "60日買超天數比",
     "inst_flow_to_shares_20d": "法人20日佔股本",
     "inst_flow_to_shares_60d": "法人60日佔股本",
+    "foreign_flow_to_shares_20d": "外資20日佔股本",
+    "foreign_flow_to_shares_60d": "外資60日佔股本",
     "cmf_20": "20日CMF",
     "up_volume_ratio_20d": "20日上漲量比",
     "margin_change_20d_pct": "融資20日變化",
@@ -1182,6 +1202,7 @@ def compute_metrics(
     m["sessions"] = n
     m["traded_days_20d"] = int(np.sum(volume[-20:] > 0))
     m["volatility_20d"] = _volatility(returns, 20)
+    m["volatility_60d"] = _volatility(returns, 60)
     m["max_drawdown_60d"] = _max_drawdown(adjusted, 60)
 
     end = -1
@@ -1233,10 +1254,11 @@ def compute_metrics(
     m["market_cap"] = shares * float(close[-1]) if shares > 0 else None
     m["turnover_rate_20d"] = float(np.sum(volume[tail])) / shares * 100.0 if shares > 0 else None
     for window in (20, 60):
-        lots = m[f"total_net_{window}d"]
-        m[f"inst_flow_to_shares_{window}d"] = (
-            lots * SHARES_PER_LOT / shares * 100.0 if shares > 0 and lots is not None else None
-        )
+        for metric, net in (("inst", "total"), ("foreign", "foreign")):
+            lots = m[f"{net}_net_{window}d"]
+            m[f"{metric}_flow_to_shares_{window}d"] = (
+                lots * SHARES_PER_LOT / shares * 100.0 if shares > 0 and lots is not None else None
+            )
 
     return {key: (_round(value) if isinstance(value, float) else value) for key, value in m.items()}
 
