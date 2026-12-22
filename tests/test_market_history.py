@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 
+from quant_signal.application import market_history
 from quant_signal.application.market_history import (
     backfill_market_history,
     reset_market_history_state,
@@ -201,10 +202,11 @@ async def test_no_etf_repair_requests_for_neighbouring_days() -> None:
     assert twse.etf_calls == [] and tpex.etf_calls == []
 
 
-async def test_a_holiday_is_recorded_only_when_both_exchanges_are_empty() -> None:
+async def test_a_holiday_is_recorded_only_when_both_exchanges_are_empty(monkeypatch) -> None:
     repository, twse, tpex = MemoryQuantRepository(), EtfExchange("TW"), EtfExchange("TWO")
     holiday = NEWEST_FIRST[0]
     twse.empty = tpex.empty = {holiday}
+    monkeypatch.setattr(market_history, "is_trading_day", lambda day: day != holiday)
 
     assert await _run(repository, twse, tpex) == 2
 
@@ -256,7 +258,7 @@ async def test_a_day_is_skipped_after_three_failures_and_older_days_proceed(capl
 
     for attempt in range(3):
         await _run(repository, twse, tpex, now=NOW + attempt * RETRY, per_tick=1)
-    assert f"skipping {broken}" in caplog.text
+    assert f"leaving {broken}" in caplog.text
 
     assert await _run(repository, twse, tpex, now=NOW + 3 * RETRY, per_tick=1) == 1
     assert tpex.calls == [broken] * 3 + [NEWEST_FIRST[1]]
@@ -274,6 +276,47 @@ async def test_a_day_that_keeps_raising_is_skipped_too() -> None:
     await _run(repository, twse, tpex, now=NOW + 3 * RETRY, per_tick=1)
 
     assert twse.calls == [NEWEST_FIRST[0]] * 3 + [NEWEST_FIRST[1]]
+
+
+async def test_a_skipped_day_is_tried_again_a_day_later() -> None:
+    """An outage delays days, it leaves no hole: the skip ends by itself."""
+    repository, twse, tpex = _setup()
+    broken = NEWEST_FIRST[0]
+    tpex.empty = {broken}
+    for attempt in range(3):
+        await _run(repository, twse, tpex, now=NOW + attempt * RETRY, per_tick=1)
+    tpex.empty = set()
+
+    assert await _run(repository, twse, tpex, now=NOW + 3 * RETRY, per_tick=1) == 1
+    assert ("TWO", broken.isoformat()) not in _recorded(repository)
+    # A day later the range has gained one newer day; the skipped one comes right after it.
+    later = NOW + 2 * RETRY + market_history.SKIP_FOR
+    assert await _run(repository, twse, tpex, now=later, per_tick=2) == 2
+    assert ("TWO", broken.isoformat()) in _recorded(repository)
+
+
+async def test_no_rows_on_a_scheduled_trading_day_is_believed_only_the_second_time() -> None:
+    """Both exchanges answering without rows on a day the calendar has as a trading day is
+    either an unscheduled closure (a typhoon) or refused requests. It is recorded as a
+    holiday only when it is still so after the day was left alone for a day."""
+    repository, twse, tpex = _setup()
+    closed = NEWEST_FIRST[0]
+    assert market_history.is_trading_day(closed)
+    twse.empty = tpex.empty = {closed}
+
+    for attempt in range(3):
+        assert await _run(repository, twse, tpex, now=NOW + attempt * RETRY, per_tick=1) == 0
+    assert not any(e.period == closed.isoformat() for e in repository.fetch_coverage.values())
+    # Meanwhile the older days go on.
+    assert await _run(repository, twse, tpex, now=NOW + 3 * RETRY, per_tick=1) == 1
+
+    later = NOW + 2 * RETRY + market_history.SKIP_FOR
+    assert await _run(repository, twse, tpex, now=later, per_tick=2) == 2
+    entries = [e for e in repository.fetch_coverage.values() if e.period == closed.isoformat()]
+    assert {(e.symbol, e.dataset, e.status) for e in entries} == {
+        ("TW", "market_stock_day", "empty"),
+        ("TWO", "market_stock_day", "empty"),
+    }
 
 
 def test_history_start_setting(monkeypatch: pytest.MonkeyPatch) -> None:

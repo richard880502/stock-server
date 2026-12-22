@@ -28,6 +28,7 @@ from quant_signal.application.market_sync import (
     pending_snapshot_days,
 )
 from quant_signal.application.sync_jobs import MARKET_CODES, MARKET_SOURCES, market_sibling
+from quant_signal.quant.paper_calendar import is_trading_day
 
 logger = logging.getLogger(__name__)
 
@@ -36,12 +37,20 @@ MARKET_HISTORY = "market_history"
 # each exchange), so the answer is kept in memory this long.
 PENDING_REFRESH = timedelta(minutes=30)
 MAX_DAY_FAILURES = 3
+# A day that failed ``MAX_DAY_FAILURES`` times is left alone this long and then tried
+# again, so an exchange outage delays days but leaves no hole.
+SKIP_FOR = timedelta(hours=24)
+UNSCHEDULED = "no rows from either exchange on a scheduled trading day"
 
 # Missing days, newest first, and when they were last read from ``fetch_coverage``.
 _pending: list[date] = []
 _pending_read: dict[str, datetime] = {}
-# Failed tries of a day in this process; at ``MAX_DAY_FAILURES`` it is skipped.
+# Failed tries of a day in this process, and until when a day is skipped.
 _failures: dict[date, int] = {}
+_skip_until: dict[date, datetime] = {}
+# Days that were skipped once because both exchanges kept answering without rows although
+# the calendar has them as trading days (typhoon closures are not in the calendar).
+_unscheduled: set[date] = set()
 
 
 def reset_market_history_state() -> None:
@@ -49,23 +58,36 @@ def reset_market_history_state() -> None:
     _pending.clear()
     _pending_read.clear()
     _failures.clear()
+    _skip_until.clear()
+    _unscheduled.clear()
 
 
-def _skipped(day: date) -> bool:
-    return _failures.get(day, 0) >= MAX_DAY_FAILURES
+def _skipped(day: date, now: datetime) -> bool:
+    until = _skip_until.get(day)
+    if until is None:
+        return False
+    if now < until:
+        return True
+    del _skip_until[day]
+    return False
 
 
-def _note_failure(day: date, reason: str) -> None:
+def _note_failure(day: date, reason: str, now: datetime) -> None:
     _failures[day] = _failures.get(day, 0) + 1
-    if _skipped(day):
-        logger.warning(
-            "market history: skipping %s until restart after %s failures: %s",
-            day,
-            _failures[day],
-            reason,
-        )
-    else:
+    if _failures[day] < MAX_DAY_FAILURES:
         logger.info("market history: %s not done: %s", day, reason)
+        return
+    del _failures[day]
+    _skip_until[day] = now + SKIP_FOR
+    if UNSCHEDULED in reason:
+        _unscheduled.add(day)
+    logger.warning(
+        "market history: leaving %s for %s after %s failures: %s",
+        day,
+        SKIP_FOR,
+        MAX_DAY_FAILURES,
+        reason,
+    )
 
 
 async def _fetch_day(
@@ -77,7 +99,9 @@ async def _fetch_day(
 
     Both exchanges are asked (only for what they still lack). No rows anywhere is a
     holiday and recorded for both; rows on one side only means the other answer was a
-    failure, which is left unrecorded.
+    failure, which is left unrecorded. On a day the calendar has as a trading day, "no rows
+    anywhere" is not believed at once: the day has to come back that way again after it
+    was left alone for ``SKIP_FOR`` (an unscheduled closure does, a refused request does not).
     """
     stored = 0
     problems: list[str] = []
@@ -109,8 +133,12 @@ async def _fetch_day(
         elif report.periods_fetched:
             empty.append(service)
     if not has_rows:
-        for service in empty:
-            await service.record_empty_day(day)
+        if empty and is_trading_day(day) and day not in _unscheduled:
+            problems.append(f"{day}: {UNSCHEDULED}")
+        else:
+            for service in empty:
+                await service.record_empty_day(day)
+            _unscheduled.discard(day)
     else:
         problems.extend(
             f"{service.market} {day}: empty while the other exchange traded" for service in empty
@@ -174,9 +202,9 @@ async def backfill_market_history(
     if read_at is None or now - read_at >= PENDING_REFRESH:
         _pending[:] = await _read_pending(repository, start=history_start, end=end, now=now)
         _pending_read[MARKET_HISTORY] = now
-    days = [day for day in _pending if history_start <= day <= end and not _skipped(day)][
-        :days_per_tick
-    ]
+    days = [
+        day for day in _pending if history_start <= day <= end and not _skipped(day, now)
+    ][:days_per_tick]
     if not days:
         return 0
 
@@ -199,7 +227,7 @@ async def backfill_market_history(
             rows, problem = await _fetch_day(repository, services, day)
         except BaseException as exc:
             attempts[MARKET_HISTORY] = now
-            _note_failure(day, repr(exc))
+            _note_failure(day, repr(exc), now)
             raise
         stored += rows
         if problem is None:
@@ -207,12 +235,12 @@ async def backfill_market_history(
             _failures.pop(day, None)
             done.append(day)
         else:
-            _note_failure(day, problem)
+            _note_failure(day, problem, now)
     if len(done) < len(days):
         attempts[MARKET_HISTORY] = now
     else:
         attempts.pop(MARKET_HISTORY, None)
-    skipped = sum(1 for day in _pending if _skipped(day))
+    skipped = sum(1 for day in _pending if _skipped(day, now))
     logger.info(
         "market history: done %s (%s stock rows), %s day(s) remaining, %s skipped",
         ", ".join(day.isoformat() for day in done) or "none",

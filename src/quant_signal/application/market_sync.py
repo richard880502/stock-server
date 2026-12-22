@@ -168,9 +168,11 @@ class MarketSnapshotSyncService:
             if held:
                 await self.repository.upsert_institutional_flows(held)
             stored += await self.repository.upsert_market_stock_days(rows)
-            await self._record_stock_day(day, len(rows))
+            # ETFs first: the stock coverage marks the day as done, and a run cut short
+            # between the two writes would otherwise never fetch an old day's ETFs again.
             if etfs is not None:
                 etf_stored += await self._store_etfs(day, etfs)
+            await self._record_stock_day(day, len(rows))
             if on_progress is not None and index % progress_every == 0 and index < len(pending):
                 # Lets derived data (the market score) appear while a long fill is still running.
                 await on_progress()

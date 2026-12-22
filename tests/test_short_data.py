@@ -1143,3 +1143,31 @@ def test_short_data_metrics_are_rounded_where_they_are_produced() -> None:
     assert calc.change_pct(4, 3) == 33.33
     assert calc.days_to_cover(10, 3.0) == 3.3333
     assert calc.pct(2, 3) == 66.67 and calc.change_pct(0.1 + 0.2, 0.3) == 0.0
+
+
+async def test_backfill_rests_when_nothing_is_left() -> None:
+    """Once every past weekday is covered, their coverage is not read on each pass."""
+    repo, ex = MemoryQuantRepository(), FakeExchanges()
+    attempts: dict[str, datetime] = {}
+    now = taipei(28, 12)
+    common = dict(backfill_sessions=2, backfill_per_tick=2, request_interval=0)
+    await sched.refresh_short_data(repo, ex, ex, now=now, attempts=attempts, **common)
+    assert sched.BACKFILL_IDLE not in attempts  # it fetched the two days
+    await sched.refresh_short_data(repo, ex, ex, now=now, attempts=attempts, **common)
+    assert attempts[sched.BACKFILL_IDLE] == now  # nothing left: it rests
+
+    reads: list[str] = []
+    original = repo.list_fetch_coverage
+
+    async def spy(source, dataset, *args, **kwargs):
+        reads.append(dataset)
+        return await original(source, dataset, *args, **kwargs)
+
+    repo.list_fetch_coverage = spy  # type: ignore[method-assign]
+    soon = now + timedelta(minutes=5)
+    await sched.refresh_short_data(repo, ex, ex, now=soon, attempts=attempts, **common)
+    assert not [dataset for dataset in reads if "backfill" in dataset]
+    reads.clear()
+    later = now + timedelta(minutes=11)
+    await sched.refresh_short_data(repo, ex, ex, now=later, attempts=attempts, **common)
+    assert [dataset for dataset in reads if "backfill" in dataset]

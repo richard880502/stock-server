@@ -453,11 +453,7 @@ async def load_market(repository: Any, report: Any, days: Sequence[date]) -> Mar
         raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
     # Nothing before the first sample date is used, and the stored history can be several
     # times longer than what the study covered.
-    sessions = [
-        day
-        for day in await complete_sessions(repository, first_day=min(days))
-        if day <= report.as_of
-    ]
+    sessions = await complete_sessions(repository, first_day=min(days), last_day=report.as_of)
     position = {day: index for index, day in enumerate(sessions)}
     if any(day not in position for day in days):
         raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")

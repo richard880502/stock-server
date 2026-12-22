@@ -402,6 +402,11 @@ async def _refresh_valuation(
             todo.append((day, due))
         if len(todo) >= backfill_per_tick:
             break
+    if not todo:
+        # Nothing to fetch (done, or the missing days were already asked): look again after
+        # ``retry_after`` instead of listing every session on each pass.
+        last_failure[VALUATION_BACKFILL] = moment
+        return total if ran else None
     for index, (day, due) in enumerate(todo):
         ran = True
         if index and request_interval:

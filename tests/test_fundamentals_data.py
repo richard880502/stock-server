@@ -1503,3 +1503,45 @@ async def test_quarter_statements_one_market_without_data_is_retried_and_other_k
     assert exchange.count("ajax_t163sb04") == asked + 1  # one OTC income page, sii is done
     assert await repo.list_fetch_coverage(sched.SOURCE, "financials_history_otc", "*", ["2026Q3"])
     assert await repo.quarterly_financials("2880.TWO", FAR)
+
+
+async def test_valuation_backfill_rests_when_nothing_is_left_and_looks_again_later() -> None:
+    """Once every wanted session is covered, the sessions are not listed on each pass."""
+    repo, exchange = MemoryQuantRepository(), FakeExchanges()
+    await repo.upsert_market_stock_days([stock_day(date(2026, 11, 4))])
+    listed: list[int] = []
+    original = repo.list_market_trading_dates
+
+    async def spy(*args, **kwargs):
+        listed.append(1)
+        return await original(*args, **kwargs)
+
+    repo.list_market_trading_dates = spy  # type: ignore[method-assign]
+    common = dict(
+        request_interval=0,
+        revenue_history_enabled=False,
+        financials_enabled=False,
+        valuation_window=1,
+        valuation_backfill_sessions=3,
+        backfill_per_tick=2,
+    )
+    attempts: dict = {}
+    now = taipei(28, 9)
+
+    async def run(moment: datetime) -> dict:
+        return await sched.refresh_fundamentals_data(
+            repo, exchange, exchange, now=moment, attempts=attempts, **common
+        )
+
+    await run(now)  # the live window
+    await run(now)  # the backfill of 11-04
+    assert sched.VALUATION_BACKFILL not in attempts
+    assert await run(now) == {}  # nothing left: the backfill rests
+    assert attempts[sched.VALUATION_BACKFILL] == now
+    seen = len(listed)
+    await repo.upsert_market_stock_days([stock_day(date(2026, 11, 3))])
+    exchange.valuation_days.clear()
+    assert await run(now + timedelta(minutes=5)) == {}  # resting: no listing, no request
+    assert len(listed) == seen and exchange.valuation_days == []
+    later = await run(now + timedelta(minutes=11))
+    assert later[sched.VALUATION_DAILY] == 12 and exchange.valuation_days == ["20261103"]

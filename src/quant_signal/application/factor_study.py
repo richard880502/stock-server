@@ -68,6 +68,9 @@ PRESET_DESIGNED_ON = {"potential": date(2026, 12, 5), "potential_early": date(20
 # they are stored under and the snapshot metric (a return over that many sessions, percent).
 ENTRY_METRICS = ((20, "ret_20d"), (60, "ret_60d"))
 ALL_SESSIONS = 1_000_000  # "every stored session" for the calendar and history reads
+# Extra dates read before a bounded calendar: days only one market published are in the
+# calendar but are not sessions, and the oldest session is compared with the one before it.
+CALENDAR_MARGIN = 10
 
 _EXCHANGES = ("twse", "tpex")
 # Input feeds whose past days are filled in gradually after they are switched on (their
@@ -206,15 +209,23 @@ def _weekdays(first: date, last: date) -> int:
 async def complete_sessions(
     repository: QuantRepository,
     first_day: date | None = None,
+    last_day: date | None = None,
     newest: int | None = None,
 ) -> list[date]:
     """Every stored session both markets published completely, oldest first.
 
     TW and TWO each report their own rows; ``market_day_complete`` needs both, so a
-    session in this list exists for every stock whatever its market. ``first_day`` leaves out
-    the sessions before it; ``newest`` keeps only that many of the latest ones.
+    session in this list exists for every stock whatever its market. ``first_day`` and
+    ``last_day`` bound the list, ``newest`` keeps only that many of the latest sessions;
+    with ``newest`` or with both bounds only that part of the calendar is read (the stored
+    history can be several times longer).
     """
-    calendar = await repository.market_session_calendar(date.max, ALL_SESSIONS)
+    limit = ALL_SESSIONS
+    if newest is not None:
+        limit = newest + CALENDAR_MARGIN
+    elif first_day is not None and last_day is not None:
+        limit = _weekdays(first_day, last_day) + CALENDAR_MARGIN
+    calendar = await repository.market_session_calendar(last_day or date.max, limit)
     days = sorted({item.trading_date for items in calendar.values() for item in items})
     found = [
         day
