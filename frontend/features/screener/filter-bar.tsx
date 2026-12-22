@@ -33,6 +33,28 @@ const sameNumber = (a: string, b: string) => toNumber(a) === toNumber(b);
 
 /* ---- Industry multi-select ------------------------------------------------- */
 
+/** Names of the Taiwan technology industries included in the tech stock shortcut. */
+export const TECH_INDUSTRY_NAMES: readonly string[] = [
+  "半導體業",
+  "電腦及週邊設備業",
+  "電子零組件業",
+  "光電業",
+  "通信網路業",
+  "其他電子業",
+  "電子通路業",
+  "資訊服務業",
+];
+
+/** Returns the codes of available industries whose names are technology industries. */
+export function techIndustryCodes(industries: ScreenerMeta["industries"]): string[] {
+  return industries.filter((item) => TECH_INDUSTRY_NAMES.includes(item.name)).map((item) => item.code);
+}
+
+/** Checks whether the selected codes exactly match the nonempty technology industry codes. */
+export function isTechSelection(selected: string[], techCodes: string[]): boolean {
+  return techCodes.length > 0 && selected.length === techCodes.length && techCodes.every((code) => selected.includes(code));
+}
+
 function IndustryPicker({
   industries,
   selected,
@@ -283,6 +305,22 @@ export function FilterBar({
               selected={state.industries}
               onChange={(industries) => edit((s) => ({ ...s, industries }))}
             />
+            {(() => {
+              const techCodes = techIndustryCodes(meta.industries);
+              if (techCodes.length === 0) return null;
+              const active = isTechSelection(state.industries, techCodes);
+              return (
+                <button
+                  type="button"
+                  className="button small"
+                  aria-pressed={active}
+                  title="只看半導體、電腦週邊、電子零組件、光電、通信網路、其他電子、電子通路、資訊服務"
+                  onClick={() => edit((s) => ({ ...s, industries: active ? [] : techCodes }))}
+                >
+                  科技股
+                </button>
+              );
+            })()}
           </div>
           <div className="control">
             <label className="field-label" htmlFor={`${bodyId}-turnover`}>
