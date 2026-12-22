@@ -118,7 +118,7 @@ class Settings(BaseSettings):
     # LLM_MODEL / LLM_TEMPERATURE / LLM_MAX_TOKENS settings do not apply to Claude:
     # current Claude models take no temperature, and max_tokens also covers thinking.
     anthropic_api_key: SecretStr = SecretStr("")
-    anthropic_model: str = "claude-opus-5-5"
+    anthropic_model: str = "claude-opus-5-6"
     judge_anthropic_model: str | None = None  # defaults to anthropic_model
     anthropic_effort: AnthropicEffort = "medium"
     anthropic_max_tokens: int = Field(default=16000, gt=0)

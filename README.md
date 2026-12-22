@@ -309,7 +309,7 @@ historical data.
 LLM_ENABLED=true
 LLM_PROVIDER=anthropic
 ANTHROPIC_API_KEY=<set in your secret store, never in git>
-ANTHROPIC_MODEL=claude-opus-5-5   # default
+ANTHROPIC_MODEL=claude-opus-5-6   # default
 ANTHROPIC_EFFORT=medium           # low | medium | high | xhigh | max
 ANTHROPIC_MAX_TOKENS=16000        # includes thinking
 ```
