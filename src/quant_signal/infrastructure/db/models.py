@@ -440,6 +440,21 @@ class FetchCoverageRow(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class IndexDailyRow(Base):
+    """The official daily close of a market index (market "TW" or "TWO")."""
+
+    __tablename__ = "index_daily"
+
+    market: Mapped[str] = mapped_column(String(8), primary_key=True)
+    trading_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    close: Mapped[float] = mapped_column(Float, nullable=False)
+    source: Mapped[str] = mapped_column(String(64), nullable=False)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class CorporateActionReportRow(Base):
     """One exchange's whole-market corporate-action report for a finished calendar year."""
 

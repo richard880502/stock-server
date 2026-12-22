@@ -49,6 +49,7 @@ from quant_signal.infrastructure.memory_factors import MemoryFactorDataMixin
 from quant_signal.infrastructure.memory_feed_stats import MemoryFeedStatsMixin
 from quant_signal.infrastructure.memory_fundamentals import MemoryFundamentalsMixin
 from quant_signal.infrastructure.memory_holders import MemoryHoldersMixin
+from quant_signal.infrastructure.memory_index import MemoryIndexMixin
 from quant_signal.infrastructure.memory_international import MemoryInternationalMixin
 from quant_signal.infrastructure.memory_news_media import MemoryNewsMediaMixin
 from quant_signal.infrastructure.memory_official import MemoryOfficialDataMixin
@@ -86,6 +87,7 @@ class MemoryQuantRepository(
     MemoryFactorStudyMixin,
     MemoryStrategyLabMixin,
     MemorySectorFlowMixin,
+    MemoryIndexMixin,
 ):
     """Test and demo repository with the same contract as PostgreSQL."""
 
@@ -104,6 +106,7 @@ class MemoryQuantRepository(
         self.news_items: dict[str, list[NewsItem]] = {}
         self.fetch_coverage: dict[tuple[str, str, str, str], FetchCoverage] = {}
         self.sync_jobs: dict[UUID, SyncJob] = {}
+        self.index_closes: dict = {}
         self.corporate_action_reports: dict[tuple[str, int], dict[str, Any]] = {}
         self.market_stock_days: dict[tuple[str, date, str], MarketStockDay] = {}
         self.market_industries: dict[str, MarketIndustry] = {}

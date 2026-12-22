@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from quant_signal.domain.etf import EtfDay
+from quant_signal.domain.market_position import IndexReportRefused
 from quant_signal.domain.models import Bar, CorporateAction, InstitutionalFlow, MarketStockDay
 from quant_signal.infrastructure.providers.cache import (
     TAIPEI,
@@ -259,6 +260,30 @@ class TwseProvider:
                 continue
             bars.extend(self.parse_monthly_index(payload))
         return [bar for bar in bars if start <= bar.trading_date <= end]
+
+    async def fetch_index_closes(self, month: date) -> list[tuple[date, float]]:
+        """TAIEX closes of one calendar month (FMTQIK, the monthly market summary)."""
+        payload = await self._get_json(
+            "/exchangeReport/FMTQIK",
+            {"response": "json", "date": month.replace(day=1).strftime("%Y%m%d")},
+        )
+        return self.parse_index_closes(payload, month)
+
+    @staticmethod
+    def parse_index_closes(payload: dict[str, Any], month: date) -> list[tuple[date, float]]:
+        # A future month or one before 1990 answers with only a refusal text in ``stat``.
+        if payload.get("stat") != "OK":
+            raise IndexReportRefused(f"TWSE FMTQIK {month:%Y-%m}: {payload.get('stat')!r}")
+        fields = payload.get("fields") or []
+        if "日期" not in fields or "發行量加權股價指數" not in fields:
+            raise IndexReportRefused(f"TWSE FMTQIK {month:%Y-%m}: unexpected columns {fields}")
+        date_at, close_at = fields.index("日期"), fields.index("發行量加權股價指數")
+        closes = [
+            (_roc_date(row[date_at]), _number(row[close_at])) for row in payload.get("data") or []
+        ]
+        if any((day.year, day.month) != (month.year, month.month) for day, _ in closes):
+            raise IndexReportRefused(f"TWSE FMTQIK {month:%Y-%m}: answered another month")
+        return closes
 
     async def fetch_corporate_actions(
         self,
