@@ -163,7 +163,8 @@ describe("StrategyRules", () => {
     const html = renderToStaticMarkup(
       createElement(StrategyRules, { spec: { ...SPEC, filters: [], rationale: "" } }),
     );
-    expect(html).toContain("沒有篩選條件（全市場）");
+    expect(html).toContain("沒有篩選條件");
+    expect(html).toContain("選股範圍：全市場");
     expect(html).not.toContain("至少");
     expect(html).not.toContain("AI 的說明：");
   });
@@ -396,5 +397,58 @@ describe("StrategyNumbers", () => {
     );
     expect(html).toContain("這一天沒有股票符合條件。");
     expect(html).not.toContain("lab-pick-list");
+  });
+});
+
+describe("market phases, universe and timing", () => {
+  const timed: StrategyResult = {
+    ...RESULT,
+    market_weighting: "equal",
+    market_timing: { periods: 16, cash_periods: 4, latest_invested: false },
+    phases: [
+      {
+        direction: "down",
+        start: "2025-01-02",
+        end: "2025-07-01",
+        market_return_pct: -30.52,
+        strategy_return_pct: -1.88,
+        excess_pct: 28.64,
+      },
+    ],
+  };
+  const render = (result: StrategyResult) =>
+    renderToStaticMarkup(createElement(StrategyNumbers, { result }));
+
+  it("shows the phase table and how many periods were in cash", () => {
+    const html = render(timed);
+    expect(html).toContain("大盤＝流動股等權重");
+    expect(html).toContain("下跌");
+    expect(html).toContain("-30.52%");
+    expect(html).toContain("+28.64%");
+    expect(html).toContain("期持有現金");
+    expect(html).toContain("這一天應持有現金");
+  });
+
+  it("leaves a run stored before these existed as it was", () => {
+    const html = render(RESULT);
+    expect(html).not.toContain("大盤＝");
+    expect(html).not.toContain("持有現金");
+  });
+
+  it("says the universe and the timing rule with the other rules", () => {
+    const html = renderToStaticMarkup(
+      createElement(StrategyRules, {
+        spec: {
+          ...SPEC,
+          universe: "tech",
+          market_filter: { kind: "index_above_ma", window: 60, confirm: 3 },
+        },
+      }),
+    );
+    expect(html).toContain("科技股（半導體");
+    expect(html).toContain("連續 3 天收在 60 日均線之上");
+    const plain = renderToStaticMarkup(createElement(StrategyRules, { spec: SPEC }));
+    expect(plain).toContain("選股範圍：全市場");
+    expect(plain).toContain("不使用");
   });
 });

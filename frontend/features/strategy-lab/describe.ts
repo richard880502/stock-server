@@ -1,6 +1,13 @@
 // Pure helpers for the strategy lab (策略實驗室): turn a validated strategy and a run
 // status into plain Traditional Chinese wording. No React, no DOM, no fetching.
-import type { StrategyFilter, StrategySpec, StrategyStatus, VerdictLevel } from "@/lib/api/strategy-lab-types";
+import type {
+  MarketFilter,
+  StrategyFilter,
+  StrategySpec,
+  StrategyStatus,
+  StrategyUniverse,
+  VerdictLevel,
+} from "@/lib/api/strategy-lab-types";
 
 const MISSING = "—";
 
@@ -39,6 +46,22 @@ export function describeFilter(filter: StrategyFilter): string {
 export function describeRanking(spec: StrategySpec): string {
   const order = spec.order === "asc" ? "由低到高" : "由高到低";
   return `依「${spec.sort_label}」${order}排序，取前 ${spec.top_n} 檔，每 ${spec.hold_sessions} 個交易日換股一次`;
+}
+
+const UNIVERSE_TEXT: Record<StrategyUniverse, string> = {
+  all: "全市場",
+  tech: "科技股（半導體、電腦週邊、電子零組件、光電、通信網路、其他電子、電子通路、資訊服務）",
+  non_tech: "非科技股",
+};
+
+export function describeUniverse(universe: StrategyUniverse | undefined): string {
+  return `選股範圍：${UNIVERSE_TEXT[universe ?? "all"]}`;
+}
+
+/** The market-timing rule in words. */
+export function describeMarketFilter(filter: MarketFilter | null | undefined): string {
+  if (!filter) return "大盤擇時：不使用，每一期都持股";
+  return `大盤擇時：大盤連續 ${filter.confirm} 天收在 ${filter.window} 日均線之上才持股，否則那一期持有現金`;
 }
 
 export const STATUS_TEXT: Record<StrategyStatus, string> = {

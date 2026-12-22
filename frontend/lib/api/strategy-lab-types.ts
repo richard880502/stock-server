@@ -15,6 +15,12 @@ export type StrategyFilter = {
   equals: boolean | null;
 };
 
+/** Which stocks the list is picked from; "tech" is defined by industry on the server. */
+export type StrategyUniverse = "all" | "tech" | "non_tech";
+
+/** Hold the list only while the market closed above its `window`-session average `confirm` days running. */
+export type MarketFilter = { kind: "index_above_ma"; window: number; confirm: number };
+
 export type StrategySpec = {
   name: string;
   filters: StrategyFilter[];
@@ -25,6 +31,8 @@ export type StrategySpec = {
   hold_sessions: number;
   rationale: string;
   fingerprint: string;
+  universe?: StrategyUniverse;
+  market_filter?: MarketFilter | null;
 };
 
 export type StrategyHorizon = {
@@ -48,6 +56,18 @@ export type StrategyPick = { symbol: string; name: string };
 /** A metric of the strategy that only has data from `first_day` on, so the test starts there. */
 export type StrategyLimit = { key: string; label: string; first_day: string };
 
+/** One rising or falling stretch of the market inside the backtest window. */
+export type MarketPhase = {
+  direction: "up" | "down";
+  start: string;
+  end: string;
+  market_return_pct: number;
+  strategy_return_pct: number;
+  excess_pct: number;
+};
+
+export type MarketTiming = { periods: number; cash_periods: number; latest_invested: boolean };
+
 export type StrategyResult = {
   panel_version: string;
   as_of: string;
@@ -63,6 +83,10 @@ export type StrategyResult = {
   curve: StudyCurve | null;
   latest_picks: StrategyPick[];
   notes: string[];
+  /** Missing or empty for runs stored before these existed. */
+  phases?: MarketPhase[];
+  market_weighting?: "cap" | "equal" | null;
+  market_timing?: MarketTiming | null;
 };
 
 export type VerdictCheck = { code: string; ok: boolean; text: string };
