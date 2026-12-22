@@ -58,9 +58,6 @@ export function TodayView() {
         <WatchlistCard />
         <CandidatesCard />
       </div>
-      {/* Full-width row of its own: the 8/4 grids above and below keep their shape. */}
-      <HeatCard />
-      <RegulatorCard />
       <div className={`today-lower${hasSide ? "" : " solo"}`}>
         <SectorsCard />
         {hasSide && (
@@ -70,6 +67,10 @@ export function TodayView() {
           </div>
         )}
       </div>
+      {/* Attention and regulator press releases are background reading, not signals: they
+          come last, each a full-width row of its own. */}
+      <HeatCard />
+      <RegulatorCard />
     </div>
   );
 }
