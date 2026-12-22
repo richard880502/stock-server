@@ -12,6 +12,7 @@ import { CandidatesCard } from "./candidates-card";
 import { InternationalCard } from "./international-card";
 import { MarketCards } from "./market-cards";
 import { PaperCard } from "./paper-card";
+import { PositionCard } from "./position-card";
 import { RecentCard } from "./recent-card";
 import { SectorsCard } from "./sectors-card";
 import { paperSummary } from "./today-model";
@@ -52,6 +53,7 @@ export function TodayView() {
         <h1>今日總覽</h1>
         <SessionLine />
       </div>
+      <PositionCard />
       <MarketCards />
       <InternationalCard />
       <div className="today-main">
