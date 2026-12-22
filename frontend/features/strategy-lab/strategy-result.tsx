@@ -9,7 +9,9 @@ import { PresetCurve } from "@/features/screener/preset-curve";
 import {
   describeFilter,
   describeMarketFilter,
+  describeOffsets,
   describeRanking,
+  describeTiming,
   describeUniverse,
   formatShare,
   formatSignedPct,
@@ -108,7 +110,16 @@ export function limitedText(result: StrategyResult): string {
 }
 
 /** How the held list did in each rising and falling stretch of the market. */
-function PhaseTable({ phases, weighting }: { phases: MarketPhase[]; weighting?: "cap" | "equal" | null }) {
+function PhaseTable({
+  phases,
+  weighting,
+  averaged,
+}: {
+  phases: MarketPhase[];
+  weighting?: "cap" | "equal" | null;
+  /** More than one starting week: show the range next to the average. */
+  averaged: boolean;
+}) {
   const series = weighting === "equal" ? "流動股等權重" : "流動股市值加權";
   return (
     <div className="lab-table-scroll">
@@ -139,6 +150,13 @@ function PhaseTable({ phases, weighting }: { phases: MarketPhase[]; weighting?: 
                 <span className={`num ${toneOf(phase.strategy_return_pct)}`}>
                   {formatSignedPct(phase.strategy_return_pct)}
                 </span>
+                {averaged && phase.strategy_min_pct != null && phase.strategy_max_pct != null && (
+                  <span className="note num">
+                    {" "}
+                    （{formatSignedPct(phase.strategy_min_pct)} 到{" "}
+                    {formatSignedPct(phase.strategy_max_pct)}）
+                  </span>
+                )}
               </td>
               <td>
                 <span className={`num ${toneOf(phase.excess_pct)}`}>
@@ -156,6 +174,7 @@ function PhaseTable({ phases, weighting }: { phases: MarketPhase[]; weighting?: 
 /** The measured result of one run: the sample, the curve, the horizons and the latest list. */
 export function StrategyNumbers({ result, name }: { result: StrategyResult; name?: string }) {
   const curve = result.curve;
+  const offsetsLine = describeOffsets(result.offsets);
   return (
     <section className="lab-numbers" aria-label="回測數字">
       <p className="note">
@@ -230,18 +249,18 @@ export function StrategyNumbers({ result, name }: { result: StrategyResult; name
               </dd>
             </div>
           </dl>
+          {offsetsLine && <p className="note">{offsetsLine}</p>}
           <PresetCurve curve={curve} label={name ?? "策略回測"} />
         </>
       )}
       {!curve && <p className="note">選得出股票的日子太少，畫不出資金曲線。</p>}
-      {result.market_timing && (
-        <p className="note">
-          大盤擇時：<span className="num">{result.market_timing.periods}</span> 個持有期間中，有{" "}
-          <span className="num">{result.market_timing.cash_periods}</span> 期持有現金。
-        </p>
-      )}
+      {result.market_timing && <p className="note">{describeTiming(result.market_timing)}</p>}
       {result.phases && result.phases.length > 0 && (
-        <PhaseTable phases={result.phases} weighting={result.market_weighting} />
+        <PhaseTable
+          phases={result.phases}
+          weighting={result.market_weighting}
+          averaged={offsetsLine !== null}
+        />
       )}
       {result.horizons.length > 0 && (
         <div className="lab-table-scroll">

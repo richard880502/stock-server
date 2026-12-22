@@ -404,7 +404,18 @@ describe("market phases, universe and timing", () => {
   const timed: StrategyResult = {
     ...RESULT,
     market_weighting: "equal",
-    market_timing: { periods: 16, cash_periods: 4, latest_invested: false },
+    market_timing: { exits: 2.5, reentries: 2, cash_share: 0.25, latest_invested: false },
+    offsets: [-1, 1].map((offset) => ({
+      offset: offset > 0 ? 1 : 0,
+      first_trade: "2025-01-02",
+      total_return_pct: 10 + offset,
+      benchmark_return_pct: 3,
+      excess_return_pct: 7 + offset,
+      max_drawdown_pct: -20 + offset,
+      exits: 2,
+      reentries: 2,
+      cash_share: 0.25,
+    })),
     phases: [
       {
         direction: "down",
@@ -413,6 +424,8 @@ describe("market phases, universe and timing", () => {
         market_return_pct: -30.52,
         strategy_return_pct: -1.88,
         excess_pct: 28.64,
+        strategy_min_pct: -5.5,
+        strategy_max_pct: 1.25,
       },
     ],
   };
@@ -425,8 +438,18 @@ describe("market phases, universe and timing", () => {
     expect(html).toContain("下跌");
     expect(html).toContain("-30.52%");
     expect(html).toContain("+28.64%");
-    expect(html).toContain("期持有現金");
+    expect(html).toContain("平均出場 2.5 次、重新進場 2 次，持有現金的時間占 25%");
+    expect(html).toContain("2 種起始週各回測一次後的平均");
+    expect(html).toContain("超額報酬 +6.00% 到 +8.00%");
+    expect(html).toContain("-5.50%");
     expect(html).toContain("這一天應持有現金");
+  });
+
+  it("still words the periods in cash of an older run", () => {
+    const old = { ...timed, offsets: [], market_timing: { periods: 16, cash_periods: 4, latest_invested: true } };
+    const html = render(old);
+    expect(html).toContain("16 個持有期間中，有 4 期持有現金");
+    expect(html).not.toContain("起始週");
   });
 
   it("leaves a run stored before these existed as it was", () => {
