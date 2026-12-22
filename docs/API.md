@@ -255,6 +255,27 @@ The few fields the app header needs, from the same cached report.
 
 `problems` holds at most the first 8 problems (most serious first).
 
+## Market position (大盤位置)
+
+### `GET /api/v1/market-positions/{market}`
+
+Where a market index stands: `market` is `TW` (TAIEX) or `TWO` (TPEx index); anything else is
+422. Query: `as_of` = a date (default today), only closes up to that day are used. Computed
+from the official daily closes in `index_daily` (collected from 2019 by the sync worker);
+the seeded demo observations are never read.
+
+Percentages are percent (5.0 = 5%). A field is `null` when there is not enough history, and
+nothing is computed across a hole of more than 20 days in the stored closes.
+
+| field | meaning |
+| --- | --- |
+| `latest_date`, `latest_close` | the newest stored session (both `null`: nothing collected yet) |
+| `history_sessions` | sessions of unbroken history behind the numbers |
+| `high` | highest close of the last 250 sessions: `close`, `date`, `distance_pct` of the latest close from it (0 or negative). `null` below 250 sessions |
+| `low_since_high` | lowest close since that high: `close`, `date`, `rebound_pct` from it. `null` when `high` is |
+| `averages[]` | one entry each for `window` 20, 60, 120: `value` and the latest close's `distance_pct` from it |
+| `phase` | the running zigzag phase (a turn counts after 15% against the running high or low): `direction` `up`/`down`, `start_date`, `start_close`, `change_pct` since then. `null` when the history holds no turn |
+
 ## Sector money flow by week (跨週族群資金流向)
 
 ### `GET /api/v1/market/sector-flows`
