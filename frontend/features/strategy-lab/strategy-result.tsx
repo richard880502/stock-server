@@ -1,5 +1,6 @@
 import type {
   MarketPhase,
+  StrategyPick,
   StrategyResult,
   StrategyRun,
   StrategySpec,
@@ -7,9 +8,12 @@ import type {
 } from "@/lib/api/strategy-lab-types";
 import { PresetCurve } from "@/features/screener/preset-curve";
 import {
+  describeDefence,
   describeFilter,
   describeMarketFilter,
+  describeOffsets,
   describeRanking,
+  describeTiming,
   describeUniverse,
   formatShare,
   formatSignedPct,
@@ -42,6 +46,7 @@ export function StrategyRules({ spec }: { spec: StrategySpec }) {
         ))}
         <li>{describeRanking(spec)}</li>
         <li>{describeMarketFilter(spec.market_filter)}</li>
+        {spec.market_filter?.otherwise && <li>{describeDefence(spec.market_filter.otherwise)}</li>}
       </ul>
       {spec.rationale && <p className="lab-rationale">AI 的說明：{spec.rationale}</p>}
       <p className="note">風險股（處置股）一律排除；排序值缺資料的股票不列入。</p>
@@ -108,7 +113,16 @@ export function limitedText(result: StrategyResult): string {
 }
 
 /** How the held list did in each rising and falling stretch of the market. */
-function PhaseTable({ phases, weighting }: { phases: MarketPhase[]; weighting?: "cap" | "equal" | null }) {
+function PhaseTable({
+  phases,
+  weighting,
+  averaged,
+}: {
+  phases: MarketPhase[];
+  weighting?: "cap" | "equal" | null;
+  /** More than one starting week: show the range next to the average. */
+  averaged: boolean;
+}) {
   const series = weighting === "equal" ? "流動股等權重" : "流動股市值加權";
   return (
     <div className="lab-table-scroll">
@@ -139,6 +153,13 @@ function PhaseTable({ phases, weighting }: { phases: MarketPhase[]; weighting?: 
                 <span className={`num ${toneOf(phase.strategy_return_pct)}`}>
                   {formatSignedPct(phase.strategy_return_pct)}
                 </span>
+                {averaged && phase.strategy_min_pct != null && phase.strategy_max_pct != null && (
+                  <span className="note num">
+                    {" "}
+                    （{formatSignedPct(phase.strategy_min_pct)} 到{" "}
+                    {formatSignedPct(phase.strategy_max_pct)}）
+                  </span>
+                )}
               </td>
               <td>
                 <span className={`num ${toneOf(phase.excess_pct)}`}>
@@ -153,9 +174,25 @@ function PhaseTable({ phases, weighting }: { phases: MarketPhase[]; weighting?: 
   );
 }
 
+function PickList({ picks }: { picks: StrategyPick[] }) {
+  return (
+    <ul className="lab-pick-list">
+      {picks.map((pick) => (
+        <li key={pick.symbol}>
+          <a href={`/stock/${pick.symbol}`}>
+            {pick.name}（{shortCode(pick.symbol)}）
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** The measured result of one run: the sample, the curve, the horizons and the latest list. */
 export function StrategyNumbers({ result, name }: { result: StrategyResult; name?: string }) {
+  const defence = result.latest_defensive_picks ?? [];
   const curve = result.curve;
+  const offsetsLine = describeOffsets(result.offsets);
   return (
     <section className="lab-numbers" aria-label="回測數字">
       <p className="note">
@@ -230,18 +267,20 @@ export function StrategyNumbers({ result, name }: { result: StrategyResult; name
               </dd>
             </div>
           </dl>
+          {offsetsLine && <p className="note">{offsetsLine}</p>}
           <PresetCurve curve={curve} label={name ?? "策略回測"} />
         </>
       )}
       {!curve && <p className="note">選得出股票的日子太少，畫不出資金曲線。</p>}
       {result.market_timing && (
-        <p className="note">
-          大盤擇時：<span className="num">{result.market_timing.periods}</span> 個持有期間中，有{" "}
-          <span className="num">{result.market_timing.cash_periods}</span> 期持有現金。
-        </p>
+        <p className="note">{describeTiming(result.market_timing, defence.length > 0)}</p>
       )}
       {result.phases && result.phases.length > 0 && (
-        <PhaseTable phases={result.phases} weighting={result.market_weighting} />
+        <PhaseTable
+          phases={result.phases}
+          weighting={result.market_weighting}
+          averaged={offsetsLine !== null}
+        />
       )}
       {result.horizons.length > 0 && (
         <div className="lab-table-scroll">
@@ -297,20 +336,18 @@ export function StrategyNumbers({ result, name }: { result: StrategyResult; name
       <section className="lab-picks" aria-label="最新名單">
         <h3 className="lab-subheading">最新一個取樣日（{result.as_of}）會選出的股票</h3>
         {result.market_timing && !result.market_timing.latest_invested && (
-          <p className="note">依大盤擇時規則，這一天應持有現金；以下只是符合條件的股票。</p>
+          <>
+            <p className="note">
+              依大盤擇時規則，這一天應{defence.length > 0 ? "持有下面的防守名單" : "持有現金"}
+              ；最後一份清單只是符合原本條件的股票。
+            </p>
+            {defence.length > 0 && <PickList picks={defence} />}
+          </>
         )}
         {result.latest_picks.length === 0 ? (
           <p className="note">這一天沒有股票符合條件。</p>
         ) : (
-          <ul className="lab-pick-list">
-            {result.latest_picks.map((pick) => (
-              <li key={pick.symbol}>
-                <a href={`/stock/${pick.symbol}`}>
-                  {pick.name}（{shortCode(pick.symbol)}）
-                </a>
-              </li>
-            ))}
-          </ul>
+          <PickList picks={result.latest_picks} />
         )}
         <p className="note">這是條件在過去某一天的篩選結果，不是買進建議。</p>
       </section>

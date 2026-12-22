@@ -719,3 +719,10 @@ async def test_the_study_looks_only_at_its_newest_sessions(ranked_market) -> Non
     assert whole is not None
     assert whole.params.sample_dates == len(maths.sample_indexes(SESSIONS))
     assert whole.params.first_day < report.params.first_day
+
+
+def test_a_new_metric_makes_the_stored_study_out_of_date(monkeypatch) -> None:
+    """The panel stores every metric, so the study has to run again when one is added."""
+    before = study_module.study_rules()
+    monkeypatch.setattr(study_module, "METRICS", study_module.METRICS[:-1])
+    assert study_module.study_rules() != before

@@ -24,7 +24,7 @@ def _base(**overrides: object) -> VerdictInput:
         "max_drawdown_pct": -19.67,
         "benchmark_max_drawdown_pct": -31.90,
         "period_win_share": 0.69,
-        "start_excess_pct": (41.20, 52.10, 60.02),
+        "offset_excess_pct": (56.19, 41.20, 52.10, 60.02),
         "excess_early_pct": 2.10,
         "excess_late_pct": 1.35,
         "cost_paid_pct": 1.234,
@@ -98,7 +98,7 @@ def test_beats_universe_ok() -> None:
     item = _check(judge(_base()), "beats_universe")
     assert item.ok is True
     assert item.text == (
-        "扣除手續費與證交稅後，這段期間報酬 +78.24%，"
+        "4 種起始週平均，扣除手續費與證交稅後，這段期間報酬 +78.24%，"
         "同期全體流動股平均 +22.05%，高出 56.19 個百分點。"
     )
 
@@ -110,7 +110,7 @@ def test_beats_universe_loses() -> None:
     item = _check(verdict, "beats_universe")
     assert item.ok is False
     assert item.text == (
-        "扣除手續費與證交稅後，這段期間報酬 -9.57%，"
+        "4 種起始週平均，扣除手續費與證交稅後，這段期間報酬 -9.57%，"
         "同期全體流動股平均 +10.49%，落後 20.06 個百分點。"
     )
     assert verdict.level == "fail"
@@ -149,26 +149,33 @@ def test_start_robust_ok() -> None:
     item = _check(judge(_base()), "start_robust")
     assert item.ok is True
     assert item.text == (
-        "換成晚 1 到 3 週開始，結果仍然贏過全體平均（超額 +41.20 到 +60.02 個百分點）。"
+        "4 種起始週（超額 +41.20 到 +60.02 個百分點）都贏過全體平均。"
     )
 
 
 def test_start_robust_single_start() -> None:
-    item = _check(judge(_base(start_excess_pct=(12.5,))), "start_robust")
-    assert item.text == "換成晚 1 週開始，結果仍然贏過全體平均（超額 +12.50 個百分點）。"
+    """A list renewed every sample date has one starting week: nothing to compare."""
+    verdict = judge(_base(offset_excess_pct=(12.5,)))
+    assert "start_robust" not in _codes(verdict)
+    assert _check(verdict, "drawdown").text == "期間最大回落 -19.67%，全體平均是 -31.90%。"
 
 
 def test_start_robust_depends_on_start() -> None:
-    item = _check(judge(_base(start_excess_pct=(41.20, -5.00, 60.02))), "start_robust")
+    item = _check(judge(_base(offset_excess_pct=(41.20, -5.00, 60.02))), "start_robust")
     assert item.ok is False
     assert item.text == (
-        "換成晚幾週開始，3 種起點中有 1 種輸給全體平均，"
+        "3 種起始週中有 1 種輸給全體平均（超額 -5.00 到 +60.02 個百分點），"
         "結果和起始時間點有關，可能帶有運氣成分。"
     )
 
 
+def test_start_robust_counts_a_week_that_only_matched_the_average() -> None:
+    item = _check(judge(_base(offset_excess_pct=(41.20, 0.0))), "start_robust")
+    assert item.ok is False
+
+
 def test_start_robust_skipped_when_empty() -> None:
-    verdict = judge(_base(start_excess_pct=()))
+    verdict = judge(_base(offset_excess_pct=()))
     assert "start_robust" not in _codes(verdict)
     assert verdict.level == "pass"
 
@@ -176,14 +183,14 @@ def test_start_robust_skipped_when_empty() -> None:
 def test_drawdown_ok() -> None:
     item = _check(judge(_base()), "drawdown")
     assert item.ok is True
-    assert item.text == "期間最大回落 -19.67%，全體平均是 -31.90%。"
+    assert item.text == "期間最大回落（各起始週平均）-19.67%，全體平均是 -31.90%。"
 
 
 def test_drawdown_too_deep() -> None:
     item = _check(judge(_base(max_drawdown_pct=-51.57)), "drawdown")
     assert item.ok is False
     assert item.text == (
-        "期間最大回落 -51.57%，比全體平均的 -31.90% 深了超過 10 個百分點，"
+        "期間最大回落（各起始週平均）-51.57%，比全體平均的 -31.90% 深了超過 10 個百分點，"
         "過程中要承受的虧損較大。"
     )
 

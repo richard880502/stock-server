@@ -674,3 +674,38 @@ def test_every_metric_and_factor_has_a_short_label() -> None:
     assert s.SHORT_LABELS["inst_flow_ratio_20d"] == "法人20日佔量"
     assert s.METRIC_BY_KEY["traded_days_20d"].label == "近 20 日有成交天數"
     assert s.METRIC_BY_KEY["traded_days_20d"].group == "liquidity"
+
+
+def test_foreign_flow_to_shares_counts_foreign_investors_only() -> None:
+    from datetime import UTC, datetime
+
+    from quant_signal.domain.models import ForeignHolding
+
+    total: list[float | None] = [1000.0] * 25
+    history = _history([100.0] * 25, total=total, foreign=[400.0] * 25)
+    held = ForeignHolding(
+        symbol="X",
+        trading_date=date(2026, 11, 20),
+        shares_outstanding=1_000_000,
+        foreign_shares=0,
+        foreign_holding_pct=42.3,
+        source="t",
+        available_at=datetime(2026, 11, 20, tzinfo=UTC),
+    )
+    m = s.compute_metrics(history, history.dates[-1], None, held)
+    assert m is not None
+    expected = m["foreign_net_20d"] * 1000 / 1_000_000 * 100
+    assert m["foreign_flow_to_shares_20d"] == pytest.approx(expected)
+    assert m["foreign_flow_to_shares_20d"] != m["inst_flow_to_shares_20d"]
+    assert m["foreign_flow_to_shares_60d"] is None  # not 60 days of reports
+    none = s.compute_metrics(history, history.dates[-1])
+    assert none is not None and none["foreign_flow_to_shares_20d"] is None
+
+
+def test_the_60_day_volatility_needs_60_known_returns() -> None:
+    long = _history([100.0 + (i % 2) for i in range(61)])
+    m = s.compute_metrics(long, None)
+    assert m is not None and m["volatility_60d"] > 0
+    short = _history([100.0 + (i % 2) for i in range(40)])
+    m = s.compute_metrics(short, None)
+    assert m is not None and m["volatility_60d"] is None and m["volatility_20d"] is not None
