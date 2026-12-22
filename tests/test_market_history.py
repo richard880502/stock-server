@@ -304,19 +304,43 @@ async def test_no_rows_on_a_scheduled_trading_day_is_believed_only_the_second_ti
     assert market_history.is_trading_day(closed)
     twse.empty = tpex.empty = {closed}
 
-    for attempt in range(3):
-        assert await _run(repository, twse, tpex, now=NOW + attempt * RETRY, per_tick=1) == 0
+    attempts: dict[str, datetime] = {}
+    assert await _run(repository, twse, tpex, attempts=attempts, per_tick=1) == 0
     assert not any(e.period == closed.isoformat() for e in repository.fetch_coverage.values())
-    # Meanwhile the older days go on.
-    assert await _run(repository, twse, tpex, now=NOW + 3 * RETRY, per_tick=1) == 1
+    # The exchanges did answer: the day is set aside at once and the older days go on
+    # with the very next tick, without the wait a failure causes.
+    assert attempts == {}
+    assert await _run(repository, twse, tpex, attempts=attempts, per_tick=1) == 1
+    assert twse.calls == [closed, NEWEST_FIRST[1]]
 
-    later = NOW + 2 * RETRY + market_history.SKIP_FOR
+    later = NOW + market_history.SKIP_FOR
     assert await _run(repository, twse, tpex, now=later, per_tick=2) == 2
     entries = [e for e in repository.fetch_coverage.values() if e.period == closed.isoformat()]
     assert {(e.symbol, e.dataset, e.status) for e in entries} == {
         ("TW", "market_stock_day", "empty"),
         ("TWO", "market_stock_day", "empty"),
     }
+
+
+async def test_many_empty_days_in_a_row_make_the_feed_wait() -> None:
+    """A typhoon closes a day or two. More scheduled days in a row without rows look like
+    refused requests, so from then on each one waits like a failure."""
+    repository, twse, tpex = _setup()
+    twse.empty = tpex.empty = set(NEWEST_FIRST[:4])
+    attempts: dict[str, datetime] = {}
+
+    for _ in range(2):
+        assert await _run(repository, twse, tpex, attempts=attempts, per_tick=1) == 0
+        assert attempts == {}
+    assert await _run(repository, twse, tpex, attempts=attempts, per_tick=1) == 0
+    assert attempts == {market_history.MARKET_HISTORY: NOW}
+    assert await _run(repository, twse, tpex, attempts=attempts, per_tick=1) == 0
+    assert twse.calls == NEWEST_FIRST[:3]  # the fourth is not asked until the wait is over
+    assert repository.fetch_coverage == {}
+
+    # A stored day ends the run of closures.
+    assert await _run(repository, twse, tpex, now=NOW + RETRY, attempts=attempts, per_tick=2) == 1
+    assert market_history._closure_run == []
 
 
 def test_history_start_setting(monkeypatch: pytest.MonkeyPatch) -> None:
