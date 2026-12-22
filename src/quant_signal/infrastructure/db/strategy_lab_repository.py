@@ -87,7 +87,7 @@ class StrategyLabRepositoryMixin:
             if getattr(exc.orig, "sqlstate", None) != _UNDEFINED_COLUMN:
                 raise
             raise StudyPostponed(
-                "screener_panel_days lacks its columns: migration 0038 is not applied yet"
+                "screener_panel_days lacks its columns: migration 0040 is not applied yet"
             ) from exc
         return {
             day: StoredSnapshot(batch, inputs or "", computed_at)

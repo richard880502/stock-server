@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from quant_signal.domain.etf import EtfDay
+from quant_signal.domain.market_position import IndexReportRefused
 from quant_signal.domain.models import Bar, CorporateAction, InstitutionalFlow, MarketStockDay
 from quant_signal.infrastructure.providers.cache import (
     TAIPEI,
@@ -160,6 +161,29 @@ class TpexProvider:
             )
             bars.extend(self.parse_monthly_index(payload))
         return [bar for bar in bars if start <= bar.trading_date <= end]
+
+    async def fetch_index_closes(self, month: date) -> list[tuple[date, float]]:
+        """TPEx index closes of one calendar month."""
+        payload = await self._get_json(
+            "/www/zh-tw/indexInfo/inx",
+            {"date": month.replace(day=1).strftime("%Y/%m/%d"), "response": "json"},
+        )
+        return self.parse_index_closes(payload, month)
+
+    @classmethod
+    def parse_index_closes(
+        cls, payload: dict[str, Any], month: date
+    ) -> list[tuple[date, float]]:
+        # A month without data (e.g. a future one) answers "ok" with an empty table.
+        if str(payload.get("stat", "")).lower() != "ok" or not payload.get("tables"):
+            raise IndexReportRefused(f"TPEx index {month:%Y-%m}: {payload.get('stat')!r}")
+        bars = cls.parse_monthly_index(payload)
+        if len(bars) != len(payload["tables"][0].get("data") or []):
+            raise IndexReportRefused(f"TPEx index {month:%Y-%m}: unreadable rows")
+        closes = [(bar.trading_date, bar.close) for bar in bars]
+        if any((day.year, day.month) != (month.year, month.month) for day, _ in closes):
+            raise IndexReportRefused(f"TPEx index {month:%Y-%m}: answered another month")
+        return closes
 
     async def fetch_corporate_actions(
         self,

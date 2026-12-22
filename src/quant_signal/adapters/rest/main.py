@@ -24,6 +24,7 @@ from quant_signal.adapters.rest.data_health import install_data_health
 from quant_signal.adapters.rest.derivatives import install_derivatives
 from quant_signal.adapters.rest.fundamentals import install_fundamentals
 from quant_signal.adapters.rest.international import install_international
+from quant_signal.adapters.rest.market_position import install_market_position
 from quant_signal.adapters.rest.media import install_media
 from quant_signal.adapters.rest.paper import install_paper
 from quant_signal.adapters.rest.paper_proposals import install_paper_proposals
@@ -268,6 +269,7 @@ def create_app() -> FastAPI:
     install_strategy_lab(application, get_repository)
     install_data_health(application, get_repository)
     install_sector_flow(application, get_repository)
+    install_market_position(application, get_repository)
 
     @application.exception_handler(DataSyncPending)
     async def data_sync_pending(_: Request, exc: DataSyncPending) -> JSONResponse:

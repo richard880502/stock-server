@@ -1,7 +1,10 @@
 // Pure helpers for the strategy lab (策略實驗室): turn a validated strategy and a run
 // status into plain Traditional Chinese wording. No React, no DOM, no fetching.
 import type {
+  DefensiveRule,
   MarketFilter,
+  MarketTiming,
+  OffsetResult,
   StrategyFilter,
   StrategySpec,
   StrategyStatus,
@@ -66,7 +69,14 @@ export function describeUniverse(universe: StrategyUniverse | undefined): string
 /** The market-timing rule in words. */
 export function describeMarketFilter(filter: MarketFilter | null | undefined): string {
   if (!filter) return "大盤擇時：不使用，每一期都持股";
-  return `大盤擇時：大盤連續 ${filter.confirm} 天收在 ${filter.window} 日均線之上才持股，否則那一期持有現金`;
+  return `大盤擇時：大盤連續 ${filter.confirm} 天收在 ${filter.window} 日均線之上才持股，否則${filter.otherwise ? "改持防守名單" : "持有現金"}`;
+}
+
+/** The defensive list in one line. */
+export function describeDefence(rule: DefensiveRule): string {
+  const conditions = rule.filters.map(describeFilter).join("、") || "沒有篩選條件";
+  const order = rule.order === "asc" ? "由低到高" : "由高到低";
+  return `防守名單：${UNIVERSE_TEXT[rule.universe]}；${conditions}；依「${rule.sort_label}」${order}排序，取前 ${rule.top_n} 檔`;
 }
 
 export const STATUS_TEXT: Record<StrategyStatus, string> = {
@@ -107,4 +117,30 @@ export function formatSignedPct(value: number | null | undefined): string {
 export function formatShare(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return MISSING;
   return `${(value * 100).toFixed(0)}%`;
+}
+
+const signedRange = (values: number[]): string =>
+  `${formatSignedPct(Math.min(...values))} 到 ${formatSignedPct(Math.max(...values))}`;
+
+/** Why the headline figures are averages, in one sentence; null with a single starting week. */
+export function describeOffsets(offsets: OffsetResult[] | undefined): string | null {
+  if (!offsets || offsets.length < 2) return null;
+  return (
+    `換股落在哪一週會明顯影響結果，所以上面是 ${offsets.length} 種起始週各回測一次後的平均；` +
+    `各起始週的期間報酬是 ${signedRange(offsets.map((o) => o.total_return_pct))}，` +
+    `超額報酬 ${signedRange(offsets.map((o) => o.excess_return_pct))}，` +
+    `最大回落 ${signedRange(offsets.map((o) => o.max_drawdown_pct))}。`
+  );
+}
+
+/** What the market filter did: exits and re-entries, or (older runs) periods in cash. */
+export function describeTiming(timing: MarketTiming, defended = false): string {
+  const { exits, reentries, cash_share: share, periods, cash_periods: cash } = timing;
+  if (exits === null || exits === undefined) {
+    return `大盤擇時：${periods} 個持有期間中，有 ${cash} 期持有現金。`;
+  }
+  return (
+    `大盤擇時：平均出場 ${numberText(exits)} 次、重新進場 ${numberText(reentries ?? 0)} 次，` +
+    (defended ? "不符合期間改持防守名單。" : `持有現金的時間占 ${formatShare(share)}。`)
+  );
 }

@@ -14,6 +14,7 @@ from quant_signal.application.fundamentals_data import (
     trading_session_open,
 )
 from quant_signal.application.holders_data import refresh_holders_data
+from quant_signal.application.index_history import refresh_index_history
 from quant_signal.application.international_data import refresh_international_data
 from quant_signal.application.market_history import backfill_market_history
 from quant_signal.application.market_industry import refresh_industries
@@ -106,6 +107,7 @@ _derivatives_attempts: dict[str, datetime] = {}
 _derivatives_specs: dict[str, object] = {}
 _international_attempts: dict[str, datetime] = {}
 _market_history_attempts: dict[str, datetime] = {}
+_index_history_attempts: dict[str, datetime] = {}
 
 
 async def _rollback_quietly(repository: QuantRepository) -> None:
@@ -271,6 +273,22 @@ async def run_side_feeds(
                 backfill_sessions=settings.international_backfill_sessions,
                 request_budget=settings.international_requests_per_tick,
                 retry_after=timedelta(minutes=settings.international_retry_minutes),
+            ),
+        )
+    index_start = settings.index_history_start
+    if settings.sync_enabled and index_start is not None:
+        await _run_feed(
+            "index history",
+            repository,
+            budget,
+            lambda: refresh_index_history(
+                repository,  # type: ignore[arg-type]
+                {"TW": twse, "TWO": tpex},
+                now=now,
+                attempts=_index_history_attempts,
+                history_start=index_start,
+                months_per_tick=settings.index_history_months_per_tick,
+                retry_after=timedelta(minutes=settings.index_history_retry_minutes),
             ),
         )
     history_start = settings.market_history_start

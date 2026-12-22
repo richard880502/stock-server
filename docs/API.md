@@ -255,6 +255,27 @@ The few fields the app header needs, from the same cached report.
 
 `problems` holds at most the first 8 problems (most serious first).
 
+## Market position (大盤位置)
+
+### `GET /api/v1/market-positions/{market}`
+
+Where a market index stands: `market` is `TW` (TAIEX) or `TWO` (TPEx index); anything else is
+422. Query: `as_of` = a date (default today), only closes up to that day are used. Computed
+from the official daily closes in `index_daily` (collected from 2019 by the sync worker);
+the seeded demo observations are never read.
+
+Percentages are percent (5.0 = 5%). A field is `null` when there is not enough history, and
+nothing is computed across a hole of more than 20 days in the stored closes.
+
+| field | meaning |
+| --- | --- |
+| `latest_date`, `latest_close` | the newest stored session (both `null`: nothing collected yet) |
+| `history_sessions` | sessions of unbroken history behind the numbers |
+| `high` | highest close of the last 250 sessions: `close`, `date`, `distance_pct` of the latest close from it (0 or negative). `null` below 250 sessions |
+| `low_since_high` | lowest close since that high: `close`, `date`, `rebound_pct` from it. `null` when `high` is |
+| `averages[]` | one entry each for `window` 20, 60, 120: `value` and the latest close's `distance_pct` from it |
+| `phase` | the running zigzag phase (a turn counts after 15% against the running high or low): `direction` `up`/`down`, `start_date`, `start_close`, `change_pct` since then. `null` when the history holds no turn |
+
 ## Sector money flow by week (跨週族群資金流向)
 
 ### `GET /api/v1/market/sector-flows`
@@ -354,11 +375,18 @@ needs (`limits.min_history_dates`), is refused with **422** and the reasons.
 narrows what the list is picked from, not the liquid universe it is compared with; the stored
 history has no industry, so today's classification is used for every date.
 
-`market_filter` is `{"kind": "index_above_ma", "window": 20-120 (60), "confirm": 1-10 (3)}`: on a
-rebalance date the list is held only if the market series closed above its `window`-session
-average on each of the last `confirm` sessions, otherwise that period is cash (return 0; selling
-the previous list still costs its fee and tax). The test starts no earlier than the first sample
-date the average can be worked out.
+`market_filter` is `{"kind": "index_above_ma", "window": 20-120 (60), "confirm": 1-10 (3)}`: the
+list is held only while the market series has closed above its `window`-session average on each
+of the last `confirm` sessions. It is read on every sample date (about weekly): the first date it
+fails the list is sold (at the usual next-session close), the first date it passes again that
+date's list is bought, and the next change is on the starting week's usual date. Every purchase
+and sale pays its fee and tax. The test starts no earlier than the first sample date the average
+can be worked out. The `horizons` table only reads the filter on the day of purchase.
+
+`market_filter.otherwise` (optional) is a defensive list held instead of cash while the filter
+fails: `{filters, sort, order, top_n, universe}`, checked like the main rule. It is renewed on
+the usual dates while the filter stays off; its metrics count towards the history the test
+needs. `result.latest_defensive_picks` is its list on the newest sample date.
 
 If the user already has a `done` run with the same rules (the fingerprint ignores name and
 rationale) computed on the current stored history, that run is returned instead of a new one.
@@ -370,12 +398,18 @@ status, goal, name, verdict level and headline and the curve's total / excess re
 
 ### `GET /api/v1/strategy-lab/runs/{id}`
 
-`result.phases` splits the backtest window where the market turns 15% from its running high or
-low: `{direction, start, end, market_return_pct, strategy_return_pct, excess_pct}`. The market
-series is the liquid universe, weighted by market value when at least 80% of it has one on every
-sample date and equally otherwise (`result.market_weighting`). `result.market_timing`
-(`periods`, `cash_periods`, `latest_invested`) is set when there is a market filter. Runs stored
-before these fields existed come back with `phases` empty.
+A list held for `hold_sessions` can change hands on any of `hold_sessions / 5` weeks. Each is
+simulated and listed in `result.offsets`, all measured over the sessions from the day the last
+one starts. `result.curve` (return, excess, drawdown, points) and `result.phases` are their
+average, and the verdict reads those averages.
+
+`result.phases` splits that window where the market turns 15% from its running high or low:
+`{direction, start, end, market_return_pct, strategy_return_pct, excess_pct, strategy_min_pct,
+strategy_max_pct}`. The market series is the liquid universe, weighted by market value when at
+least 80% of it has one on every sample date and equally otherwise (`result.market_weighting`).
+`result.market_timing` (`latest_invested`, and the averages `exits`, `reentries`, `cash_share`)
+is set when there is a market filter. Runs stored before these fields existed come back with
+`offsets` empty (and `phases` empty, or `periods` / `cash_periods` in `market_timing`).
 
 One `StrategyRun`: `spec` (labels resolved), `result` (horizons, equity curve, latest picks,
 `sample_dates` / `first_day` / `last_day` of the period really tested, `history_dates` (sample dates

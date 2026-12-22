@@ -76,11 +76,19 @@ async def test_the_same_rules_as_a_preset_give_the_same_numbers_as_the_study() -
         # A test that starts late is split into its own two halves, not the study's.
         assert horizon.excess_early_pct is not None
 
-    curve = next(c for c in report.curves if c.key == "balanced")
-    assert result.curve is not None
-    assert result.curve.key == "strategy"
-    assert result.curve.model_dump(exclude={"key"}) == curve.model_dump(exclude={"key"})
-    assert result.curve.hold_sessions == 20 and result.curve.top_n == 20
+    # Held 20 sessions, the list can change hands on any of four weeks: the curve is their
+    # average, over the sessions all four were running.
+    curve = result.curve
+    assert curve is not None and curve.key == "strategy"
+    assert curve.hold_sessions == 20 and curve.top_n == 20
+    assert [item.offset for item in result.offsets] == [0, 1, 2, 3]
+    for field in ("total_return_pct", "benchmark_return_pct", "excess_return_pct"):
+        values = [getattr(item, field) for item in result.offsets]
+        assert getattr(curve, field) == pytest.approx(np.mean(values), abs=1e-3), field
+    assert curve.max_drawdown_pct == pytest.approx(
+        np.mean([item.max_drawdown_pct for item in result.offsets]), abs=1e-3
+    )
+    assert curve.points[0].day == max(item.first_trade for item in result.offsets)
 
     assert result.dates_with_picks <= result.sample_dates
     assert result.avg_picks <= 20

@@ -19,7 +19,22 @@ export type StrategyFilter = {
 export type StrategyUniverse = "all" | "tech" | "non_tech";
 
 /** Hold the list only while the market closed above its `window`-session average `confirm` days running. */
-export type MarketFilter = { kind: "index_above_ma"; window: number; confirm: number };
+export type MarketFilter = {
+  kind: "index_above_ma";
+  window: number;
+  confirm: number;
+  /** The list held while the filter is off; missing or null means cash. */
+  otherwise?: DefensiveRule | null;
+};
+
+export type DefensiveRule = {
+  filters: StrategyFilter[];
+  sort: string;
+  sort_label: string;
+  order: "desc" | "asc";
+  top_n: number;
+  universe: StrategyUniverse;
+};
 
 export type StrategySpec = {
   name: string;
@@ -64,9 +79,34 @@ export type MarketPhase = {
   market_return_pct: number;
   strategy_return_pct: number;
   excess_pct: number;
+  /** Lowest and highest among the starting weeks; missing on runs stored before averaging. */
+  strategy_min_pct?: number | null;
+  strategy_max_pct?: number | null;
 };
 
-export type MarketTiming = { periods: number; cash_periods: number; latest_invested: boolean };
+export type MarketTiming = {
+  latest_invested: boolean;
+  /** Averages over the starting weeks. */
+  exits?: number | null;
+  reentries?: number | null;
+  cash_share?: number | null;
+  /** Only on runs stored when the filter was read on rebalance dates alone. */
+  periods?: number | null;
+  cash_periods?: number | null;
+};
+
+/** The strategy started `offset` weeks later, over the same sessions as the others. */
+export type OffsetResult = {
+  offset: number;
+  first_trade: string;
+  total_return_pct: number;
+  benchmark_return_pct: number;
+  excess_return_pct: number;
+  max_drawdown_pct: number;
+  exits: number;
+  reentries: number;
+  cash_share: number;
+};
 
 export type StrategyResult = {
   panel_version: string;
@@ -87,6 +127,10 @@ export type StrategyResult = {
   phases?: MarketPhase[];
   market_weighting?: "cap" | "equal" | null;
   market_timing?: MarketTiming | null;
+  /** Every starting week on its own; `curve` and `phases` are their average. */
+  offsets?: OffsetResult[];
+  /** The defensive list on the newest sample date (empty without a defensive rule). */
+  latest_defensive_picks?: StrategyPick[];
 };
 
 export type VerdictCheck = { code: string; ok: boolean; text: string };

@@ -163,7 +163,7 @@ async def test_an_unmigrated_store_postpones_the_study(sessions) -> None:
         repo = PostgresQuantRepository(session)
         # DDL is transactional: the rollback the repository does puts the column back
         await session.execute(text("ALTER TABLE screener_panel_days DROP COLUMN inputs"))
-        with pytest.raises(StudyPostponed, match="0038"):
+        with pytest.raises(StudyPostponed, match="0040"):
             await repo.stored_snapshots("zz")
         assert await repo.stored_snapshots("zz") == {}
 
