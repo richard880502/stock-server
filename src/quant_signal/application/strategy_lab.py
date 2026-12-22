@@ -15,7 +15,7 @@ import math
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock_time
 from functools import cache
@@ -41,6 +41,9 @@ from quant_signal.domain.strategy_lab import (
     LabMeta,
     LabMetric,
     LabPanel,
+    MarketFilterOut,
+    MarketPhase,
+    MarketTiming,
     StrategyFilterOut,
     StrategyHorizon,
     StrategyLimit,
@@ -54,7 +57,16 @@ from quant_signal.domain.strategy_lab import (
     VerdictCheck,
 )
 from quant_signal.quant import factor_study as maths
+from quant_signal.quant.market_phases import (
+    ZIGZAG_REVERSAL_PCT,
+    Basket,
+    choose_weighting,
+    confirmed_above_average,
+    market_series,
+    zigzag,
+)
 from quant_signal.quant.panel_history import min_history_dates, window_start
+from quant_signal.quant.portfolio_backtest import Rebalance, simulate
 from quant_signal.quant.screener import FACTOR_LABELS, METRICS, SCORE_KEYS, VERSION
 from quant_signal.quant.strategy_panel import PanelRow, decode_day
 from quant_signal.quant.strategy_prompt import (
@@ -67,10 +79,12 @@ from quant_signal.quant.strategy_prompt import (
     key_sets,
 )
 from quant_signal.quant.strategy_spec import (
+    CONFIRM_RANGE,
     HOLD_CHOICES,
     MAX_FILTERS,
     MAX_TOP,
     MIN_TOP,
+    WINDOW_RANGE,
     StrategySpec,
     parse_strategy,
 )
@@ -84,6 +98,23 @@ MAX_SPEC_CHARS = 6000  # a full real strategy is under 2,000 characters
 MAX_ERRORS = 12  # validation problems reported for one proposal
 STALE_AFTER = timedelta(minutes=15)  # a run "running" longer than this is put back once
 STRATEGY_KEY = "strategy"
+# The industries (官方產業別) the "tech" universe is made of.
+TECH_INDUSTRIES = frozenset(
+    {
+        "半導體業",
+        "電腦及週邊設備業",
+        "電子零組件業",
+        "光電業",
+        "通信網路業",
+        "其他電子業",
+        "電子通路業",
+        "資訊服務業",
+    }
+)
+# Calendar days of prices read before the first sample date, so that the longest moving
+# average has history (two calendar days per session, holidays included).
+WARMUP_DAYS = 2 * (WINDOW_RANGE[1] + CONFIRM_RANGE[1])
+TIMING_KEY = "market_filter"
 
 LAB_NOTES = [
     "回測用的是『因子成效』研究存下來的歷史選股快照，每個取樣日的條件只用當天以前的資料。",
@@ -225,6 +256,16 @@ def spec_out(spec: StrategySpec) -> StrategySpecOut:
         hold_sessions=spec.hold_sessions,
         rationale=spec.rationale,
         fingerprint=spec.fingerprint(),
+        universe=spec.universe,  # type: ignore[arg-type]
+        market_filter=(
+            None
+            if spec.market_filter is None
+            else MarketFilterOut(
+                kind="index_above_ma",
+                window=spec.market_filter.window,
+                confirm=spec.market_filter.confirm,
+            )
+        ),
     )
 
 
@@ -324,6 +365,12 @@ class _DayMeasure:
     universe: tuple[str, ...]
     picks: tuple[tuple[str, str], ...]  # (symbol, name)
     pick_days: dict[int, maths.PickDay | None]
+    caps: tuple[float | None, ...] = ()  # market value per ``universe`` symbol
+
+
+def _caps(universe: Sequence[Any]) -> tuple[float | None, ...]:
+    values = (row.metrics.get("market_cap") for row in universe)
+    return tuple(float(value) if _finite(value) else None for value in values)
 
 
 def _filter_dicts(spec: StrategySpec) -> list[dict[str, Any]]:
@@ -351,15 +398,20 @@ def measure_day(
     sample: int,
     forwards: dict[str, np.ndarray],
     spec: StrategySpec,
+    allowed: frozenset[str] | None = None,
 ) -> _DayMeasure:
     """One sample date: the strategy's list and what it earned against the liquid universe.
 
     Mirrors ``_Accumulator.add_day`` of the factor study, so the same rules measured here and
     there give the same numbers. Only symbols and numbers are returned, never the rows.
+    ``allowed`` narrows the stocks the list is picked from, never the universe it is compared
+    with.
     """
     must_be_false = [item.key for item in spec.filters if item.equals is False]
 
     def accept(row: Any) -> bool:
+        if allowed is not None and row.symbol not in allowed:
+            return False
         if not _finite(snapshot_value(row, spec.sort)):
             return False
         return all(snapshot_value(row, key) is False for key in must_be_false)
@@ -393,18 +445,26 @@ def measure_day(
         universe=tuple(row.symbol for row in universe),
         picks=tuple((row.symbol, row.name) for row in picked),
         pick_days=pick_days,
+        caps=_caps(universe),
     )
 
 
-def _empty_measure(day: date, universe: tuple[str, ...]) -> _DayMeasure:
+def _empty_measure(
+    day: date, universe: tuple[str, ...], caps: tuple[float | None, ...]
+) -> _DayMeasure:
     """A date before the strategy's metrics exist: no list, only the universe of the day."""
     return _DayMeasure(
-        day=day, universe=universe, picks=(), pick_days=dict.fromkeys(maths.HORIZONS)
+        day=day,
+        universe=universe,
+        picks=(),
+        pick_days=dict.fromkeys(maths.HORIZONS),
+        caps=caps,
     )
 
 
-def _universe_of(payload: bytes) -> tuple[str, ...]:
-    return tuple(row.symbol for row in decode_day(payload) if _in_universe(row))
+def _universe_of(payload: bytes) -> tuple[tuple[str, ...], tuple[float | None, ...]]:
+    universe = [row for row in decode_day(payload) if _in_universe(row)]
+    return tuple(row.symbol for row in universe), _caps(universe)
 
 
 @dataclass(frozen=True)
@@ -423,8 +483,10 @@ class Market:
     sessions: list[date]  # every complete session up to the newest sample date
     forwards: dict[str, np.ndarray]  # per symbol [sample date, horizon]
     daily: dict[str, np.ndarray]  # per symbol, aligned to ``sessions``
-    # Per sample date read so far, the liquid universe of that date (symbols only).
-    universe: dict[date, tuple[str, ...]] = field(default_factory=dict)
+    # Per sample date read so far, the liquid universe of that date (symbols, market values).
+    universe: dict[date, tuple[tuple[str, ...], tuple[float | None, ...]]] = field(
+        default_factory=dict
+    )
     # Per holding length used so far, the universe held that way (``hold_benchmarks``).
     benchmarks: dict[int, dict[int, np.ndarray]] = field(default_factory=dict)
 
@@ -451,9 +513,12 @@ async def load_market(repository: Any, report: Any, days: Sequence[date]) -> Mar
     # would give different numbers from one day to the next.
     if not days:
         raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
-    # Nothing before the first sample date is used, and the stored history can be several
+    # Little before the first sample date is used, and the stored history can be several
     # times longer than what the study covered.
-    sessions = await complete_sessions(repository, first_day=min(days), last_day=report.as_of)
+    # The sessions before the first sample date only warm up the market's moving average.
+    sessions = await complete_sessions(
+        repository, first_day=min(days) - timedelta(days=WARMUP_DAYS), last_day=report.as_of
+    )
     position = {day: index for index, day in enumerate(sessions)}
     if any(day not in position for day in days):
         raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
@@ -529,22 +594,41 @@ class StrategyBacktest:
                     if report.history[key] == start
                 ]
 
+        if spec.market_filter is not None:
+            # Like a metric that starts late: the test begins on the first sample date the
+            # moving average can be worked out.
+            need = spec.market_filter.window + spec.market_filter.confirm - 2
+            position = {day: index for index, day in enumerate(market.sessions)}
+            ready = next((i for i, day in enumerate(days) if position[day] >= need), len(days))
+            if ready >= len(days):
+                raise PanelUnavailable("股價歷史不夠長，算不出大盤均線，請縮短均線天數")
+            if ready > first:
+                first = ready
+                limits = [
+                    StrategyLimit(
+                        key=TIMING_KEY,
+                        label=f"大盤 {spec.market_filter.window} 日均線",
+                        first_day=days[ready],
+                    )
+                ]
+
+        allowed = await self._allowed(spec)
         measures: list[_DayMeasure] = []
         for sample, day in enumerate(days):
             known = market.universe.get(day)
             if sample < first and known is not None:
-                measures.append(_empty_measure(day, known))
+                measures.append(_empty_measure(day, *known))
                 continue
             payload = await self.repository.load_panel_day(batch, day)
             if payload is None:
                 raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
             if sample < first:
-                measure = _empty_measure(day, await asyncio.to_thread(_universe_of, payload))
+                measure = _empty_measure(day, *await asyncio.to_thread(_universe_of, payload))
             else:
                 measure = await asyncio.to_thread(
-                    self._measure, day, payload, sample, market.forwards, spec
+                    self._measure, day, payload, sample, market.forwards, spec, allowed
                 )
-            market.universe[day] = measure.universe
+            market.universe[day] = (measure.universe, measure.caps)
             measures.append(measure)
             del payload
             await self._pause()
@@ -575,11 +659,29 @@ class StrategyBacktest:
         )
         return BacktestOutcome(result=outcome[0], verdict=outcome[1], batch=batch)
 
+    async def _allowed(self, spec: StrategySpec) -> frozenset[str] | None:
+        """The stocks the universe lets the list pick from (None: all of them). The stored
+        history has no industry, so today's classification is used for every date."""
+        if spec.universe == "all":
+            return None
+        industries = await self.repository.list_market_industries()
+        if not industries:
+            raise PanelUnavailable("目前沒有產業分類資料，無法限定科技股或非科技股")
+        tech = spec.universe == "tech"
+        return frozenset(
+            item.symbol for item in industries if (item.industry_name in TECH_INDUSTRIES) is tech
+        )
+
     @staticmethod
     def _measure(
-        day: date, payload: bytes, sample: int, forwards: dict[str, np.ndarray], spec: StrategySpec
+        day: date,
+        payload: bytes,
+        sample: int,
+        forwards: dict[str, np.ndarray],
+        spec: StrategySpec,
+        allowed: frozenset[str] | None,
     ) -> _DayMeasure:
-        return measure_day(day, decode_day(payload), sample, forwards, spec)
+        return measure_day(day, decode_day(payload), sample, forwards, spec, allowed)
 
     @staticmethod
     def _summarize(
@@ -599,12 +701,20 @@ class StrategyBacktest:
         tested = days[first:]
         # A test that starts later than the history is split into its own two halves.
         split_day = tested[maths.split_index(len(tested))] if first else report.params.split_day
+        baskets = [Basket(day=m.day, symbols=m.universe, caps=m.caps) for m in measures]
+        weighting = choose_weighting(baskets)
+        levels = market_series(sessions, daily, baskets, weighting=weighting)
+        cash_days = _cash_days(spec, days[first:], sessions, levels)
         horizons: list[StrategyHorizon] = []
         for horizon in maths.HORIZONS:
             summary = maths.summarize_selection(
                 STRATEGY_KEY,
                 horizon,
-                [m.pick_days[horizon] for m in measures if m.pick_days[horizon] is not None],
+                [
+                    _held(m.pick_days[horizon], m.day in cash_days)
+                    for m in measures
+                    if m.pick_days[horizon] is not None
+                ],
                 split_day=split_day,
             )
             if summary is not None:
@@ -633,8 +743,15 @@ class StrategyBacktest:
             hold_sessions=spec.hold_sessions,
             top_n=spec.top_n,
             benchmarks=benchmarks,
+            cash_days=cash_days,
         )
         curve: StudyCurve | None = curves[0] if curves else None
+        lists = [(m.day, tuple(symbol for symbol, _ in m.picks)) for m in measures]
+        phases, timing = [], None
+        if curve is not None:
+            phases, timing = _phases_and_timing(
+                spec, sessions, daily, lists, cash_days, levels, days[-1]
+            )
         with_picks = sum(1 for m in measures[first:] if len(m.picks) >= maths.MIN_PICKS)
         avg_picks = round(float(np.mean([len(m.picks) for m in measures[first:]])), 4)
         result = StrategyResult(
@@ -650,7 +767,14 @@ class StrategyBacktest:
             horizons=horizons,
             curve=curve,
             latest_picks=[StrategyPick(symbol=s, name=n) for s, n in measures[-1].picks],
-            notes=[*STRATEGY_NOTES, period_note(tested[0], tested[-1])],
+            notes=[
+                *STRATEGY_NOTES,
+                period_note(tested[0], tested[-1]),
+                *_extra_notes(spec, weighting, bool(phases)),
+            ],
+            phases=phases,
+            market_weighting=weighting if phases else None,
+            market_timing=timing,
         )
         held = next((h for h in horizons if h.horizon == spec.hold_sessions), None)
         verdict = judge(
@@ -678,6 +802,102 @@ class StrategyBacktest:
             )
         )
         return result, verdict
+
+
+def _cash_days(
+    spec: StrategySpec, days: Sequence[date], sessions: list[date], levels: np.ndarray
+) -> frozenset[date]:
+    """The sample dates on which the market filter keeps the money in cash. Each decision
+    reads the market up to that day's close only."""
+    rule = spec.market_filter
+    if rule is None:
+        return frozenset()
+    position = {day: index for index, day in enumerate(sessions)}
+    return frozenset(
+        day
+        for day in days
+        if not confirmed_above_average(levels, position[day], rule.window, rule.confirm)
+    )
+
+
+def _held(pick_day: maths.PickDay, cash: bool) -> maths.PickDay:
+    """A date held in cash returns nothing, whatever the universe did."""
+    if not cash:
+        return pick_day
+    return replace(pick_day, mean_return=0.0, beat_median_share=0.0)
+
+
+def _phases_and_timing(
+    spec: StrategySpec,
+    sessions: list[date],
+    daily: dict[str, np.ndarray],
+    lists: list[tuple[date, tuple[str, ...]]],
+    cash_days: frozenset[date],
+    levels: np.ndarray,
+    newest: date,
+) -> tuple[list[MarketPhase], MarketTiming | None]:
+    """The curve's own simulation on every session, cut into the market's phases."""
+    every = max(spec.hold_sessions // maths.STEP, 1)
+    first = next(i for i, (_day, symbols) in enumerate(lists) if len(symbols) >= maths.MIN_PICKS)
+    rebalances = [
+        Rebalance(day=day, picks=() if day in cash_days else symbols)
+        for day, symbols in lists[first::every]
+    ]
+    held = simulate(sessions, daily, levels, rebalances, lag=maths.LAG)
+    if held is None:  # pragma: no cover - a curve exists, so the same lists simulate
+        return [], None
+    start = len(sessions) - len(held.points)
+    equity = [point.equity for point in held.points]
+    market = [float(value) for value in levels[start:]]
+
+    phases: list[MarketPhase] = []
+    for begin, end in zigzag(market):
+        market_return = (market[end] / market[begin] - 1.0) * 100.0
+        # The first phase is measured from the money put in, so it pays for the first buy.
+        base = 1.0 if begin == 0 else equity[begin]
+        own = (equity[end] / base - 1.0) * 100.0
+        phases.append(
+            MarketPhase(
+                direction="up" if market_return >= 0 else "down",
+                start=held.points[begin].day,
+                end=held.points[end].day,
+                market_return_pct=round(market_return, 4),
+                strategy_return_pct=round(own, 4),
+                excess_pct=round(own - market_return, 4),
+            )
+        )
+    if spec.market_filter is None:
+        return phases, None
+    position = {day: index for index, day in enumerate(sessions)}
+    counted = [r.day for r in rebalances if position[r.day] + maths.LAG < len(sessions) - 1]
+    return phases, MarketTiming(
+        periods=len(counted),
+        cash_periods=sum(1 for day in counted if day in cash_days),
+        latest_invested=newest not in cash_days,
+    )
+
+
+def _extra_notes(spec: StrategySpec, weighting: str, phased: bool) -> list[str]:
+    notes: list[str] = []
+    if spec.universe != "all":
+        notes.append(
+            "選股範圍依目前的產業分類（歷史快照沒有保存當時的分類）；對照的全體平均仍是"
+            "全部流動股，沒有跟著限定範圍。"
+        )
+    weights = "依市值加權" if weighting == "cap" else "市值資料不足，改為等權重"
+    if phased:
+        notes.append(
+            f"分段用的大盤是流動股組成的序列（{weights}），不是加權指數；從高點或低點反向 "
+            f"{ZIGZAG_REVERSAL_PCT:.0f}% 才換段，分段是事後劃分的。"
+        )
+    if spec.market_filter is not None:
+        rule = spec.market_filter
+        notes.append(
+            f"大盤擇時：取樣日收盤時，大盤序列（{weights}）須連續 {rule.confirm} 天收在 "
+            f"{rule.window} 日均線之上才持股，否則下一期持有現金（報酬 0）；"
+            "出場賣出的手續費與證交稅照算。"
+        )
+    return notes
 
 
 def _label(key: str) -> str:

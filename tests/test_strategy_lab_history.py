@@ -21,6 +21,7 @@ from strategy_lab_support import GOOD_SPEC, ME, NOW, FakeLLM, studied_market
 from quant_signal.application import factor_study as study_module
 from quant_signal.application.factor_study import study_due
 from quant_signal.application.strategy_lab import (
+    WARMUP_DAYS,
     LabInvalid,
     MarketCache,
     StrategyBacktest,
@@ -423,14 +424,14 @@ def test_a_stored_row_is_read_as_written_and_a_row_of_the_wrong_shape_is_corrupt
         decode_day(packed([1, 2, 3]))
 
 
-async def test_the_prices_are_loaded_from_the_first_sample_date_on() -> None:
-    """Sessions before the study's first sample date are never used by a backtest, so they
-    are not loaded either: the stored history can be several times longer than the study."""
+async def test_the_prices_are_loaded_from_shortly_before_the_first_sample_date() -> None:
+    """Only the sessions that warm up the market's moving average are read before the study's
+    first sample date: the stored history can be several times longer than the study."""
     repo, report = await studied_market()
     days = await repo.panel_days(report.id)
     reads = counting(repo, "iter_market_histories")
     market = await load_market(repo, report, days)
-    assert market.sessions[0] == min(days)
+    assert min(days) - timedelta(days=WARMUP_DAYS) <= market.sessions[0] <= min(days)
     assert market.sessions[-1] == report.as_of
     assert reads == [len(market.sessions)]
     assert all(len(values) == len(market.sessions) for values in market.daily.values())

@@ -345,9 +345,20 @@ one as the other AI routes). Refusals happen before the model is called and use 
 ### `POST /api/v1/strategy-lab/runs`
 
 Body `{"spec": {...}}`: a strategy written by hand (`name`, `filters`, `sort`, `order`, `top_n`,
-`hold_sessions`, `rationale`). No model call. Returns a `queued` `StrategyRun` (`source` =
+`hold_sessions`, `rationale`, and the optional `universe` and `market_filter`). No model call. Returns a `queued` `StrategyRun` (`source` =
 `manual`). A strategy using a metric with no history, or fewer sample dates than the holding period
 needs (`limits.min_history_dates`), is refused with **422** and the reasons.
+
+`universe` is `all` (default), `tech` (industries 半導體業, 電腦及週邊設備業, 電子零組件業, 光電業,
+通信網路業, 其他電子業, 電子通路業, 資訊服務業) or `non_tech` (every other known industry). It
+narrows what the list is picked from, not the liquid universe it is compared with; the stored
+history has no industry, so today's classification is used for every date.
+
+`market_filter` is `{"kind": "index_above_ma", "window": 20-120 (60), "confirm": 1-10 (3)}`: on a
+rebalance date the list is held only if the market series closed above its `window`-session
+average on each of the last `confirm` sessions, otherwise that period is cash (return 0; selling
+the previous list still costs its fee and tax). The test starts no earlier than the first sample
+date the average can be worked out.
 
 If the user already has a `done` run with the same rules (the fingerprint ignores name and
 rationale) computed on the current stored history, that run is returned instead of a new one.
@@ -358,6 +369,13 @@ rationale) computed on the current stored history, that run is returned instead 
 status, goal, name, verdict level and headline and the curve's total / excess return.
 
 ### `GET /api/v1/strategy-lab/runs/{id}`
+
+`result.phases` splits the backtest window where the market turns 15% from its running high or
+low: `{direction, start, end, market_return_pct, strategy_return_pct, excess_pct}`. The market
+series is the liquid universe, weighted by market value when at least 80% of it has one on every
+sample date and equally otherwise (`result.market_weighting`). `result.market_timing`
+(`periods`, `cash_periods`, `latest_invested`) is set when there is a market filter. Runs stored
+before these fields existed come back with `phases` empty.
 
 One `StrategyRun`: `spec` (labels resolved), `result` (horizons, equity curve, latest picks,
 `sample_dates` / `first_day` / `last_day` of the period really tested, `history_dates` (sample dates

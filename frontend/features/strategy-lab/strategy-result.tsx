@@ -1,4 +1,5 @@
 import type {
+  MarketPhase,
   StrategyResult,
   StrategyRun,
   StrategySpec,
@@ -7,7 +8,9 @@ import type {
 import { PresetCurve } from "@/features/screener/preset-curve";
 import {
   describeFilter,
+  describeMarketFilter,
   describeRanking,
+  describeUniverse,
   formatShare,
   formatSignedPct,
   isPending,
@@ -32,11 +35,13 @@ export function StrategyRules({ spec }: { spec: StrategySpec }) {
     <section className="lab-rules" aria-label="策略條件">
       <h3 className="lab-subheading">{spec.name}</h3>
       <ul className="lab-rule-list">
-        {spec.filters.length === 0 && <li>沒有篩選條件（全市場）</li>}
+        <li>{describeUniverse(spec.universe)}</li>
+        {spec.filters.length === 0 && <li>沒有篩選條件</li>}
         {spec.filters.map((filter) => (
           <li key={filter.key}>{describeFilter(filter)}</li>
         ))}
         <li>{describeRanking(spec)}</li>
+        <li>{describeMarketFilter(spec.market_filter)}</li>
       </ul>
       {spec.rationale && <p className="lab-rationale">AI 的說明：{spec.rationale}</p>}
       <p className="note">風險股（處置股）一律排除；排序值缺資料的股票不列入。</p>
@@ -100,6 +105,52 @@ export function limitedText(result: StrategyResult): string {
       ? ""
       : `（全部歷史有 ${result.history_dates} 個取樣日）`;
   return `${names}從 ${day} 才有資料，所以這個策略從那天開始回測${tail}。`;
+}
+
+/** How the held list did in each rising and falling stretch of the market. */
+function PhaseTable({ phases, weighting }: { phases: MarketPhase[]; weighting?: "cap" | "equal" | null }) {
+  const series = weighting === "equal" ? "流動股等權重" : "流動股市值加權";
+  return (
+    <div className="lab-table-scroll">
+      <table className="lab-horizon-table">
+        <caption>大盤上漲與下跌分段的表現（大盤＝{series}）</caption>
+        <thead>
+          <tr>
+            <th>走勢</th>
+            <th>期間</th>
+            <th>大盤</th>
+            <th>策略</th>
+            <th>超額</th>
+          </tr>
+        </thead>
+        <tbody>
+          {phases.map((phase) => (
+            <tr key={phase.start}>
+              <td>{phase.direction === "up" ? "上漲" : "下跌"}</td>
+              <td>
+                <span className="num">{phase.start}</span> 到 <span className="num">{phase.end}</span>
+              </td>
+              <td>
+                <span className={`num ${toneOf(phase.market_return_pct)}`}>
+                  {formatSignedPct(phase.market_return_pct)}
+                </span>
+              </td>
+              <td>
+                <span className={`num ${toneOf(phase.strategy_return_pct)}`}>
+                  {formatSignedPct(phase.strategy_return_pct)}
+                </span>
+              </td>
+              <td>
+                <span className={`num ${toneOf(phase.excess_pct)}`}>
+                  {formatSignedPct(phase.excess_pct)}
+                </span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 /** The measured result of one run: the sample, the curve, the horizons and the latest list. */
@@ -183,6 +234,15 @@ export function StrategyNumbers({ result, name }: { result: StrategyResult; name
         </>
       )}
       {!curve && <p className="note">選得出股票的日子太少，畫不出資金曲線。</p>}
+      {result.market_timing && (
+        <p className="note">
+          大盤擇時：<span className="num">{result.market_timing.periods}</span> 個持有期間中，有{" "}
+          <span className="num">{result.market_timing.cash_periods}</span> 期持有現金。
+        </p>
+      )}
+      {result.phases && result.phases.length > 0 && (
+        <PhaseTable phases={result.phases} weighting={result.market_weighting} />
+      )}
       {result.horizons.length > 0 && (
         <div className="lab-table-scroll">
           <table className="lab-horizon-table">
@@ -236,6 +296,9 @@ export function StrategyNumbers({ result, name }: { result: StrategyResult; name
       )}
       <section className="lab-picks" aria-label="最新名單">
         <h3 className="lab-subheading">最新一個取樣日（{result.as_of}）會選出的股票</h3>
+        {result.market_timing && !result.market_timing.latest_invested && (
+          <p className="note">依大盤擇時規則，這一天應持有現金；以下只是符合條件的股票。</p>
+        )}
         {result.latest_picks.length === 0 ? (
           <p className="note">這一天沒有股票符合條件。</p>
         ) : (

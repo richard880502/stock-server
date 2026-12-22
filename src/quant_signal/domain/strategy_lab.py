@@ -33,6 +33,12 @@ class StrategyFilterOut(BaseModel):
     equals: bool | None = None
 
 
+class MarketFilterOut(BaseModel):
+    kind: Literal["index_above_ma"]
+    window: int
+    confirm: int
+
+
 class StrategySpecOut(BaseModel):
     """A validated strategy in display form (labels resolved)."""
 
@@ -45,6 +51,8 @@ class StrategySpecOut(BaseModel):
     hold_sessions: int
     rationale: str
     fingerprint: str  # sha256 of the rules only
+    universe: Literal["all", "tech", "non_tech"] = "all"
+    market_filter: MarketFilterOut | None = None
 
 
 class StrategyHorizon(BaseModel):
@@ -78,6 +86,25 @@ class StrategyLimit(BaseModel):
     first_day: date
 
 
+class MarketPhase(BaseModel):
+    """One rising or falling stretch of the market inside the backtest window."""
+
+    direction: Literal["up", "down"]
+    start: date
+    end: date
+    market_return_pct: float
+    strategy_return_pct: float  # the held list (costs paid, cash periods included)
+    excess_pct: float  # strategy minus market, percentage points
+
+
+class MarketTiming(BaseModel):
+    """What the market filter did to the held list."""
+
+    periods: int  # holding periods of the curve
+    cash_periods: int  # of those, periods held in cash
+    latest_invested: bool  # whether the rule holds stocks on the newest sample date
+
+
 class StrategyResult(BaseModel):
     """What the deterministic backtest measured. Percent values are percent, not fractions."""
 
@@ -98,6 +125,10 @@ class StrategyResult(BaseModel):
     curve: StudyCurve | None
     latest_picks: list[StrategyPick]  # the list on the newest sample date
     notes: list[str] = Field(default_factory=list)
+    # Empty and None for runs stored before these existed.
+    phases: list[MarketPhase] = Field(default_factory=list)
+    market_weighting: Literal["cap", "equal"] | None = None  # how the market series is weighted
+    market_timing: MarketTiming | None = None  # None when the strategy has no market filter
 
 
 class VerdictCheck(BaseModel):
