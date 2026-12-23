@@ -17,6 +17,7 @@ from quant_signal.quant.strategy_spec import (
     HOLD_CHOICES,
     MARKET_FILTER_KINDS,
     MAX_FILTERS,
+    MAX_INDUSTRIES,
     MAX_NAME,
     MAX_RATIONALE,
     MAX_TOP,
@@ -68,6 +69,8 @@ metrics 裡若有 history_dates，它是該指標有資料的取樣日數（全�
 universe 是選股範圍："all" 全市場（預設）、"tech" 科技股
 （半導體、電腦週邊、電子零組件、光電、通信網路、其他電子、電子通路、資訊服務）、
 "non_tech" 其他產業。只有 goal 明確限定產業範圍時才用 tech 或 non_tech。
+goal 點名特定產業時，加上 industries：從 limits.industries 照抄完整名稱的清單
+（與 universe 同時使用時兩者都要符合）；沒有點名或沒有 limits.industries 就省略。
 market_filter 是大盤擇時，只有 goal 提到避開大盤下跌、空手或擇時才加，否則省略：
 {"kind": "index_above_ma", "window": 均線天數, "confirm": 連續天數}，
 意思是大盤收盤連續 confirm 天站上 window 日均線時才持股，否則那一期持有現金。
@@ -163,6 +166,7 @@ def build_payload(
     history_dates: Mapping[str, int] | None = None,
     sample_dates: int | None = None,
     min_history_dates: Mapping[int, int] | None = None,
+    industry_names: Sequence[str] = (),
 ) -> dict[str, object]:
     """The user message sent with SYSTEM_PROMPT: goal, metrics, limits and the expected shape.
 
@@ -172,6 +176,7 @@ def build_payload(
     ``history_dates`` (per metric key, the sample dates it has data on), ``sample_dates`` (all
     of them) and ``min_history_dates`` (per holding length, the fewest a strategy needs) tell
     the model how far back each metric can be tested; all three are left out when unknown.
+    ``industry_names`` are the exact names ``industries`` may use (left out when none are known).
     """
     limits: dict[str, object] = {
         "max_filters": MAX_FILTERS,
@@ -189,6 +194,9 @@ def build_payload(
     }
     if min_history_dates is not None:
         limits["min_history_dates"] = {str(hold): need for hold, need in min_history_dates.items()}
+    if industry_names:
+        limits["industries"] = list(industry_names)
+        limits["max_industries"] = MAX_INDUSTRIES
     metrics = [_metric_dict(entry) for entry in catalogue]
     if history_dates is not None:
         for item in metrics:
@@ -223,6 +231,8 @@ def build_payload(
             },
         },
     }
+    if industry_names:
+        payload["output_format"]["industries"] = ["<limits.industries 裡的名稱，可省略>"]  # type: ignore[index]
     if sample_dates is not None:
         payload["sample_dates"] = sample_dates
     if errors:

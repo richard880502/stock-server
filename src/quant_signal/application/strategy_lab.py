@@ -203,20 +203,39 @@ def storable(value: object) -> object:
     return value
 
 
-def parse_spec(raw: object) -> tuple[StrategySpec | None, list[str]]:
+def parse_spec(
+    raw: object, *, industry_names: frozenset[str] | None = None
+) -> tuple[StrategySpec | None, list[str]]:
     """Validate a proposal that has been through ``storable``. A proposal far larger than any
     real strategy is refused whole, and at most ``MAX_ERRORS`` problems are reported."""
     if isinstance(raw, dict) and len(str(raw)) > MAX_SPEC_CHARS:
         return None, ["策略內容太長：請減少條件或縮短說明"]
     numeric, boolean, sortable = key_sets(lab_catalogue())
-    spec, errors = parse_strategy(raw, numeric_keys=numeric, bool_keys=boolean, sort_keys=sortable)
+    spec, errors = parse_strategy(
+        raw,
+        numeric_keys=numeric,
+        bool_keys=boolean,
+        sort_keys=sortable,
+        industry_names=industry_names,
+    )
     return spec, errors[:MAX_ERRORS]
 
 
-def _checked(raw: object, history: PanelHistory | None) -> tuple[StrategySpec | None, list[str]]:
-    """``parse_spec``, then whether the stored history can test the rules at all."""
-    spec, errors = parse_spec(raw)
+def _universe_accepts(universe: str, industry: str) -> bool:
+    return universe == "all" or (industry in TECH_INDUSTRIES) is (universe == "tech")
+
+
+def _checked(
+    raw: object, history: PanelHistory | None, industry_names: frozenset[str]
+) -> tuple[StrategySpec | None, list[str]]:
+    """``parse_spec`` for a new proposal, then whether its industries and universe overlap
+    and whether the stored history can test the rules at all."""
+    spec, errors = parse_spec(raw, industry_names=industry_names)
     if spec is not None:
+        if spec.industries and not any(
+            _universe_accepts(spec.universe, name) for name in spec.industries
+        ):
+            return None, ["universe 和 industries 沒有任何交集，選不到股票，請調整其中一個"]
         problems = history_problems(spec, history)
         if problems:
             return None, problems[:MAX_ERRORS]
@@ -283,6 +302,7 @@ def spec_out(spec: StrategySpec) -> StrategySpecOut:
         rationale=spec.rationale,
         fingerprint=spec.fingerprint(),
         universe=spec.universe,  # type: ignore[arg-type]
+        industries=list(spec.industries),
         market_filter=market_filter,
     )
 
@@ -657,7 +677,7 @@ class StrategyBacktest:
                     )
                 ]
 
-        allowed = await self._allowed(spec.universe)
+        allowed = await self._allowed(spec.universe, spec.industries)
         other = _defensive(spec)
         other_allowed = None if other is None else await self._allowed(other.universe)
         measures: list[_DayMeasure] = []
@@ -713,17 +733,26 @@ class StrategyBacktest:
         )
         return BacktestOutcome(result=outcome[0], verdict=outcome[1], batch=batch)
 
-    async def _allowed(self, universe: str) -> frozenset[str] | None:
-        """The stocks the universe lets the list pick from (None: all of them). The stored
-        history has no industry, so today's classification is used for every date."""
-        if universe == "all":
+    async def _allowed(
+        self, universe: str, industries: tuple[str, ...] = ()
+    ) -> frozenset[str] | None:
+        """The stocks the universe and industries let the list pick from (None: all of them).
+        The stored history has no industry, so today's classification is used for every date."""
+        if universe == "all" and not industries:
             return None
-        industries = await self.repository.list_market_industries()
-        if not industries:
-            raise PanelUnavailable("目前沒有產業分類資料，無法限定科技股或非科技股")
-        tech = universe == "tech"
+        rows = await self.repository.list_market_industries()
+        if not rows:
+            raise PanelUnavailable("目前沒有產業分類資料，無法限定科技股、非科技股或產業")
+        gone = set(industries) - {item.industry_name for item in rows}
+        if gone:  # renamed or dropped since the strategy was submitted
+            raise PanelUnavailable(
+                f"目前的產業分類裡沒有{'、'.join(sorted(gone))}，請重新送出策略"
+            )
         return frozenset(
-            item.symbol for item in industries if (item.industry_name in TECH_INDUSTRIES) is tech
+            item.symbol
+            for item in rows
+            if _universe_accepts(universe, item.industry_name)
+            and (not industries or item.industry_name in industries)
         )
 
     @staticmethod
@@ -999,7 +1028,11 @@ def _timing(runs: Offsets, latest_invested: bool) -> MarketTiming:
 def _extra_notes(spec: StrategySpec, weighting: str, phased: bool) -> list[str]:
     notes: list[str] = []
     other = _defensive(spec)
-    if spec.universe != "all" or (other is not None and other.universe != "all"):
+    if (
+        spec.universe != "all"
+        or spec.industries
+        or (other is not None and other.universe != "all")
+    ):
         notes.append(
             "選股範圍依目前的產業分類（歷史快照沒有保存當時的分類）；對照的全體平均仍是"
             "全部流動股，沒有跟著限定範圍。"
@@ -1135,14 +1168,15 @@ class StrategyLab:
             raise LabNotConfigured("AI 策略功能尚未設定，目前無法使用")
         history = await panel_history(self.repository, await panel_state(self.repository))
         catalogue = lab_catalogue()
-        context = _prompt_history(history)
+        industries = await self._industry_names()
+        context = _prompt_history(history) | {"industry_names": sorted(industries)}
         raw = storable(
             await self.client.complete_json(
                 SYSTEM_PROMPT, build_payload(goal, catalogue, **context)
             )
         )
         attempts = 1
-        spec, errors = _checked(raw, history)
+        spec, errors = _checked(raw, history, industries)
         if spec is None:
             raw = storable(
                 await self.client.complete_json(
@@ -1151,7 +1185,7 @@ class StrategyLab:
                 )
             )
             attempts = 2
-            spec, errors = _checked(raw, history)
+            spec, errors = _checked(raw, history, industries)
         proposal = raw if isinstance(raw, dict) else None
         model = self.client.model_name
         if spec is None:
@@ -1173,9 +1207,13 @@ class StrategyLab:
             user_id, spec, source="ai", goal=goal, model=model, attempts=attempts, proposal=proposal
         )
 
+    async def _industry_names(self) -> frozenset[str]:
+        rows = await self.repository.list_market_industries()
+        return frozenset(item.industry_name for item in rows)
+
     async def submit(self, user_id: UUID, raw_spec: object) -> StrategyRun:
         history = await panel_history(self.repository, await panel_state(self.repository))
-        spec, errors = _checked(storable(raw_spec), history)
+        spec, errors = _checked(storable(raw_spec), history, await self._industry_names())
         if spec is None:
             raise LabInvalid(errors)
         return await self._queue(
