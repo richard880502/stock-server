@@ -454,19 +454,22 @@ export type ColumnDef = {
   sortable: boolean;
 };
 
+/** The one name of the composite score, whatever the server's catalogue calls it. */
+export const COMPOSITE_LABEL = "多因子參考分";
+
 export function resolveColumn(meta: ScreenerMeta | null, key: string): ColumnDef {
   const factor = meta?.factors.find((f) => f.key === key);
   if (factor || key === "composite") {
     return {
       key,
-      label: factor?.label ?? "綜合",
-      short: factor?.short ?? factor?.label ?? "綜合",
+      label: key === "composite" ? COMPOSITE_LABEL : (factor?.label ?? key),
+      short: key === "composite" ? COMPOSITE_LABEL : (factor?.short ?? factor?.label ?? key),
       kind: "score",
       unit: factor?.unit ?? "分",
       decimals: 0,
       signed: false,
       higherIsBetter: factor?.higher_is_better ?? true,
-      description: factor?.description ?? "各因子分數依權重合成的綜合分數（0–100）。",
+      description: factor?.description ?? "各因子分數依權重合成的分數（0–100），長期回測輸給平均，僅供參考。",
       sortable: true,
     };
   }
@@ -494,11 +497,16 @@ export function cellValue(entry: ScreenerEntry, key: string): number | boolean |
   return null;
 }
 
-/** The preset's columns plus the sort key; composite only leads a table when it is the sort key. */
+/**
+ * The preset's own sort key first, then its other columns, then the current sort key when it is
+ * none of them. Sorting by a shown column moves nothing, so a second click on the same header
+ * reverses it. The composite shows only when it is one of the two sort keys; the day's change
+ * already has a fixed column.
+ */
 export function visibleColumns(effective: Effective): string[] {
-  const keys = (effective.preset?.columns ?? []).filter((key) => key !== "composite");
-  if (effective.sort !== "composite" && !keys.includes(effective.sort)) keys.push(effective.sort);
-  return keys;
+  const { preset, sort } = effective;
+  const own = (preset?.columns ?? []).filter((key) => key !== "composite");
+  return [...new Set([...(preset ? [preset.sort] : []), ...own, sort])].filter((key) => key !== "change_pct");
 }
 
 export const codeOf = (symbol: string) => symbol.replace(/\.TWO?$/, "");

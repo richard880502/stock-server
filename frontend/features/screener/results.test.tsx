@@ -83,15 +83,18 @@ describe("ResultsTable", () => {
     expect(out).toContain('href="/stock/6488.TWO"');
     expect(out).toContain('href="/stock/3008.TW"');
   });
-  it("leads with the sort value and leaves the composite to the detail", () => {
+  it("marks the sort value and leaves the composite to the detail", () => {
     const out = html(createElement(ResultsTable, props("money_flow")));
-    expect(out).not.toContain("<span>綜合</span>");
+    expect(out).not.toContain("<span>多因子參考分</span>");
     expect(out.indexOf("<span>資金流向</span>")).toBeLessThan(out.indexOf("法人 20 日合計買賣超"));
     expect(out.match(/<td class="sc-col-lead"/g)).toHaveLength(ENTRIES.length);
-    // a metric sort leads even though the preset lists it later
+    // sorting by another column marks it where it is: a second click there must reverse it
     const byStreak = html(createElement(ResultsTable, props("money_flow", { sort: "foreign_streak" })));
-    expect(byStreak.indexOf("<span>外資連買賣</span>")).toBeLessThan(byStreak.indexOf("<span>資金流向</span>"));
-    expect(html(createElement(ResultsTable, props("balanced")))).toContain("<span>綜合</span>");
+    const headers = (table: string) => [...table.matchAll(/<th [^>]*>.*?<\/th>/g)].map(([cell]) => cell.replace(/<[^>]*>|，.*/g, ""));
+    expect(headers(byStreak)).toEqual(headers(out));
+    expect(byStreak.match(/<td class="sc-col-lead"/g)).toHaveLength(ENTRIES.length);
+    expect(byStreak).toMatch(/<th [^>]*class="[^"]*sc-col-lead"[^>]*><button[^>]*><span>外資連買賣/);
+    expect(html(createElement(ResultsTable, props("balanced")))).toContain("<span>多因子參考分</span>");
   });
   it("renders the detail row for expanded symbols", () => {
     const out = html(createElement(ResultsTable, props("balanced", { expanded: new Set(["2330.TW"]) })));
@@ -114,8 +117,11 @@ describe("ResultCards", () => {
     expect(out).toContain('title="法人 20 日買超佔成交量"'); // with the full label as tooltip
     expect(out).toContain("外資連買賣"); // the composite's old slot
     expect(out).not.toContain("投信連買賣"); // later columns are left to the detail
-    expect(out).not.toContain(">綜合</dt>");
+    expect(out).not.toContain(">多因子參考分</dt>");
     expect(out.match(/<dt/g)).toHaveLength(ENTRIES.length * 4);
+    // cards have no headers to click, so the current sort value always comes first
+    const byStreak = html(createElement(ResultCards, props("money_flow", { sort: "foreign_streak" })));
+    expect(byStreak.indexOf("外資連買賣</dt>")).toBeLessThan(byStreak.indexOf("資金流向</dt>"));
   });
 });
 
@@ -130,7 +136,9 @@ describe("RowDetail", () => {
     const out = detail(0);
     const visible = unfolded(out);
     expect(visible).toContain("入選條件與排序");
-    for (const label of ["資金流向", "綜合", "法人 20 日買超佔成交量", "20 日均成交值"]) expect(visible).toContain(label);
+    for (const label of ["資金流向", "法人 20 日買超佔成交量", "20 日均成交值"]) expect(visible).toContain(label);
+    expect(visible).not.toContain("多因子參考分"); // it did not choose this stock
+    expect(unfolded(detail(0, "balanced"))).toContain("多因子參考分");
     expect(visible).not.toContain("60 日最大回撤");
     expect(visible).not.toContain("投信連買 5 日");
     expect(out).not.toContain("<details open");
@@ -149,7 +157,7 @@ describe("RowDetail", () => {
     expect(out).toContain("<small>（越低越好）</small>");
     expect(out).toContain(" · 15%");
     expect(out).not.toContain("法人20日佔量"); // full labels stay in the detail panel
-    expect(out.match(/>綜合</g)).toHaveLength(1);
+    expect(out.match(/>多因子參考分</g)).toHaveLength(1);
     for (const group of ["價格動能", "資金流向", "信用交易", "營收", "風險", "流動性"]) expect(out).toContain(group);
     expect(out).toContain("是"); // trend_aligned
     expect(out).toContain("910 億");

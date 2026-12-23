@@ -42,7 +42,7 @@ _SCORE_GROUP = "score"
 _SCORE_UNIT = "分"
 _SCORE_DESCRIPTION = "0 到 100 分，分數越高代表這個面向在全市場的排名越前面"
 _COMPOSITE_KEY = "composite"
-_COMPOSITE_LABEL = "綜合評分"
+_COMPOSITE_LABEL = "多因子參考分"
 _LIQUIDITY_KEY = "avg_turnover_20d"
 
 SYSTEM_PROMPT = """\

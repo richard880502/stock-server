@@ -280,7 +280,7 @@ def test_the_defensive_list_is_checked_fingerprinted_and_shown() -> None:
     shown = spec_out(spec).market_filter.otherwise
     assert (shown.universe, shown.sort_label, shown.filters[0].label) == (
         "non_tech",
-        "綜合評分",
+        "多因子參考分",
         "60 日波動率",
     )
 

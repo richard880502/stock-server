@@ -213,7 +213,7 @@ describe("columns and highlights", () => {
     const eff = resolveEffective(selectPreset(INITIAL_STATE, "money_flow"), META);
     expect(visibleColumns(eff)).toEqual(["flow", "total_net_20d", "inst_flow_ratio_20d", "foreign_streak", "trust_streak", "margin_change_20d_pct"]);
     const sorted = resolveEffective({ ...INITIAL_STATE, preset: "balanced", sort: "ret_60d" }, META);
-    expect(visibleColumns(sorted)).toEqual(["momentum", "flow", "fundamental", "stability", "ret_60d"]);
+    expect(visibleColumns(sorted)).toEqual(["composite", "momentum", "flow", "fundamental", "stability", "ret_60d"]);
   });
   it("folds highlights past three into a count", () => {
     expect(splitHighlights(["a", "b", "c", "d", "e"])).toEqual({ shown: ["a", "b", "c"], hidden: 2 });
@@ -226,7 +226,7 @@ describe("short labels", () => {
     expect(resolveColumn(META, "inst_flow_ratio_20d")).toMatchObject({ label: "法人 20 日買超佔成交量", short: "法人20日佔量" });
     expect(resolveColumn(META, "foreign_streak").short).toBe("外資連買賣");
     expect(resolveColumn(META, "flow").short).toBe("資金流向");
-    expect(resolveColumn(META, "composite").short).toBe("綜合");
+    expect(resolveColumn(META, "composite").short).toBe("多因子參考分");
     const withShort = { ...META, factors: META.factors.map((f) => (f.key === "flow" ? { ...f, short: "資金" } : f)) };
     expect(resolveColumn(withShort, "flow")).toMatchObject({ label: "資金流向", short: "資金" });
   });

@@ -57,7 +57,7 @@ function PresetZone({
 }
 
 /**
- * 策略快選: the recommended presets on top, the rest behind 更多條件 (open by itself when the
+ * 策略快選: the presets that did better in the study on top, the rest behind 更多條件 (open by itself when the
  * selected preset is one of them, so a deep link shows its chip). Single choice across zones.
  */
 export function PresetRow({
@@ -83,7 +83,7 @@ export function PresetRow({
   return (
     <section className="sc-presets-wrap" aria-labelledby="sc-presets-title">
       <h2 id="sc-presets-title" className="sr-only">策略快選</h2>
-      <PresetZone label="推薦組合" presets={zones.recommended} selected={selected} onSelect={onSelect} />
+      <PresetZone label="研究中表現較好" presets={zones.recommended} selected={selected} onSelect={onSelect} />
       {rest.length > 0 && (
         <>
           <button

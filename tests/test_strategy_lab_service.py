@@ -69,7 +69,7 @@ async def test_a_valid_proposal_is_queued_with_the_model_and_the_raw_proposal(ma
     assert run.status == "queued" and run.source == "ai" and run.attempts == 1
     assert run.goal == "找流動性好、綜合分數高的股票" and run.model == "fake-strategist"
     assert run.proposal == GOOD_SPEC and run.errors == []
-    assert run.spec is not None and run.spec.sort_label == "綜合評分"
+    assert run.spec is not None and run.spec.sort_label == "多因子參考分"
     assert (run.spec.filters[0].label, run.spec.filters[0].unit) == ("20 日均成交值", "元")
     assert run.result is None and run.verdict is None and run.tried_before == 0
     assert len(llm.calls) == 1 and llm.calls[0][1]["goal"] == run.goal

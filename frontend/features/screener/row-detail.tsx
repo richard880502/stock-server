@@ -9,12 +9,12 @@ import { ColumnValue, HighlightChips, ScoreBar } from "./screener-parts";
 const MAX_KEY_NUMBERS = 12;
 
 /**
- * What put this stock on the list, most important first: the sort value, the composite, the
- * metrics the filters test and, when sorted by a score, that score's inputs.
+ * What put this stock on the list, most important first: the sort value, the metrics the
+ * filters test and, when sorted by a score, that score's inputs.
  */
 function keyNumbers(meta: ScreenerMeta, sort: string, conditions: string[]): string[] {
   const inputs = meta.factors.find((f) => f.key === sort)?.inputs ?? [];
-  const keys = [sort, "composite", ...conditions, ...inputs.map((input) => input.key.replace(/^-/, ""))];
+  const keys = [sort, ...conditions, ...inputs.map((input) => input.key.replace(/^-/, ""))];
   return [...new Set(keys)].slice(0, MAX_KEY_NUMBERS);
 }
 
@@ -62,9 +62,10 @@ export function RowDetail({
   conditions: string[];
 }) {
   const scoreKeys = [
+    "composite",
     ...meta.factors.map((f) => f.key),
     ...Object.keys(entry.scores).filter((key) => !meta.factors.some((f) => f.key === key)),
-  ].filter((key, i, all) => key !== "composite" && all.indexOf(key) === i);
+  ].filter((key, i, all) => all.indexOf(key) === i);
   const groups = meta.groups.filter((g) => g.key !== "score");
   return (
     <div className="sc-detail">
@@ -108,12 +109,12 @@ export function RowDetail({
           {scoreKeys.map((key) => (
             <li key={key}>
               <span className="sc-score-name">{resolveColumn(meta, key).label}</span>
-              <ScoreBar value={entry.scores[key] ?? null} digits={1} />
+              <ScoreBar value={key === "composite" ? entry.composite : (entry.scores[key] ?? null)} digits={1} />
               <Composition meta={meta} factorKey={key} />
             </li>
           ))}
         </ul>
-        <p className="note">綜合分數把有資料的因子依權重合成；缺資料的因子不計入，也不會被當成 0 分。</p>
+        <p className="note">多因子參考分把有資料的因子依權重合成；缺資料的因子不計入，也不會被當成 0 分。</p>
       </details>
 
       {groups.map((group) => {
