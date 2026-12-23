@@ -1,4 +1,4 @@
-"""The market series of a backtest, its up and down phases and the moving-average timing signal.
+"""The market series of a backtest, its up and down phases and the side of a moving average.
 
 Pure: numpy and the standard library only. Returns are fractions; levels start at 1 on the first
 sample date.
@@ -18,7 +18,6 @@ __all__ = [
     "ZIGZAG_REVERSAL_PCT",
     "Basket",
     "choose_weighting",
-    "confirmed_above_average",
     "market_series",
     "side_of_average",
     "zigzag",
@@ -130,15 +129,6 @@ def side_of_average(levels: np.ndarray, index: int, window: int) -> int | None:
         return None
     average = float(np.mean(levels[index - window + 1 : index + 1]))
     return int(levels[index] > average) - int(levels[index] < average)
-
-
-def confirmed_above_average(levels: np.ndarray, index: int, window: int, confirm: int) -> bool:
-    """True when each of the ``confirm`` sessions ending at ``index`` closed above its own
-    ``window``-session average. False when there is not enough history to say."""
-    return all(
-        side_of_average(levels, end, window) == 1
-        for end in range(index - confirm + 1, index + 1)
-    )
 
 
 def zigzag(

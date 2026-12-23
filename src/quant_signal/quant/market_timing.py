@@ -45,19 +45,34 @@ class _Signal:
     enter: bool
 
 
-def _signals(levels: np.ndarray) -> tuple[list[_Signal], bool, int]:
+def _signals(
+    levels: np.ndarray, window: int = WINDOW, confirm: int = CONFIRM
+) -> tuple[list[_Signal], bool, int]:
     """Every signal, whether the rule is holding after the last one, and the running streak
     towards the next."""
     signals: list[_Signal] = []
     holding, streak = True, 0
     for index in range(len(levels)):
         flipping_side = -1 if holding else 1
-        on_it = side_of_average(levels, index, WINDOW) == flipping_side
+        on_it = side_of_average(levels, index, window) == flipping_side
         streak = streak + 1 if on_it else 0
-        if streak == CONFIRM:
+        if streak == confirm:
             holding, streak = not holding, 0
             signals.append(_Signal(index=index, enter=holding))
     return signals, holding, streak
+
+
+def holding_by_session(
+    levels: Sequence[float], window: int = WINDOW, confirm: int = CONFIRM
+) -> list[bool]:
+    """Whether the rule is holding after each session's close (True before its first signal)."""
+    signals, _, _ = _signals(np.asarray(levels, dtype=float), window, confirm)
+    flips = {signal.index: signal.enter for signal in signals}
+    holding, states = True, []
+    for index in range(len(levels)):
+        holding = flips.get(index, holding)
+        states.append(holding)
+    return states
 
 
 def _round_trips(

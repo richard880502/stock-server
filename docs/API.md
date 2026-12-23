@@ -382,12 +382,20 @@ empty means no limit. A name not in today's classification, or a list with no ov
 `universe`, is refused with **422**. It does not apply to the `otherwise` list below.
 
 `market_filter` is `{"kind": "index_above_ma", "window": 20-120 (60), "confirm": 1-10 (3)}`: the
-list is held only while the market series has closed above its `window`-session average on each
-of the last `confirm` sessions. It is read on every sample date (about weekly): the first date it
-fails the list is sold (at the usual next-session close), the first date it passes again that
-date's list is bought, and the next change is on the starting week's usual date. Every purchase
-and sale pays its fee and tax. The test starts no earlier than the first sample date the average
-can be worked out. The `horizons` table only reads the filter on the day of purchase.
+market card's timing rule on the TAIEX closes. It leaves after `confirm` closes in a row below the
+`window`-session average and comes back after `confirm` closes in a row above it; in between it
+keeps the side it is on (it starts out holding, from the oldest stored close of the newest unbroken
+run). Its state is read on every sample date (about weekly): the first date it is out the list is
+sold (at the usual next-session close), the first date it is in again that date's list is bought,
+and the next change is on the starting week's usual date. Every purchase and sale pays its fee and
+tax. The test starts no earlier than the first sample date the average can be worked out; without
+index closes, or with closes that end more than 20 days before the newest sample date, the run
+fails with a message. The `horizons` table only reads the state on the day of purchase.
+
+The rule's version is part of the fingerprint of a strategy with a `market_filter`, so a result of
+the older rule (above the average of the liquid-stock series on each of the last `confirm`
+sessions) is not returned for a new submission. Those runs stay readable, with
+`result.market_timing.rule_version` = 1; new ones have 2.
 
 `market_filter.otherwise` (optional) is a defensive list held instead of cash while the filter
 fails: `{filters, sort, order, top_n, universe}`, checked like the main rule. It is renewed on
@@ -413,8 +421,8 @@ average, and the verdict reads those averages.
 `{direction, start, end, market_return_pct, strategy_return_pct, excess_pct, strategy_min_pct,
 strategy_max_pct}`. The market series is the liquid universe, weighted by market value when at
 least 80% of it has one on every sample date and equally otherwise (`result.market_weighting`).
-`result.market_timing` (`latest_invested`, and the averages `exits`, `reentries`, `cash_share`)
-is set when there is a market filter. Runs stored before these fields existed come back with
+`result.market_timing` (`latest_invested`, `rule_version`, and the averages `exits`, `reentries`,
+`cash_share`) is set when there is a market filter. Runs stored before these fields existed come back with
 `offsets` empty (and `phases` empty, or `periods` / `cash_periods` in `market_timing`).
 
 One `StrategyRun`: `spec` (labels resolved), `result` (horizons, equity curve, latest picks,

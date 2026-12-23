@@ -35,6 +35,10 @@ __all__ = [
 ]
 
 HOLD_CHOICES = (5, 20, 60)
+# Version of how ``market_filter`` is evaluated, part of the fingerprint so that a result of the
+# old rules is never answered for a new submission. 1: above the average of the liquid-stock
+# series on every confirming session. 2: the market card's rule with memory on the TAIEX closes.
+MARKET_RULE_VERSION = 2
 MIN_TOP, MAX_TOP = 5, 50
 MAX_FILTERS = 8
 MAX_INDUSTRIES = 8
@@ -157,6 +161,8 @@ class StrategySpec:
         body = self.canonical()
         body.pop("name")
         body.pop("rationale")
+        if self.market_filter is not None:
+            body["market_rule"] = MARKET_RULE_VERSION
         payload = json.dumps(body, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
