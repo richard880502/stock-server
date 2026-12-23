@@ -29,9 +29,14 @@ describe("AsOfControl", () => {
 });
 
 describe("navigation lists", () => {
-  it("follows the research journey and keeps 預測 out of the primary nav", () => {
-    expect(VIEWS.map((v) => v.href)).toEqual(["/", "/market", "/screener", "/watchlist", "/backtest", "/paper"]);
-    expect(VIEWS.map((v) => v.label)).not.toContain("預測");
-    expect(SECONDARY_VIEWS.map((v) => v.href)).toEqual(["/forecast", "/ai-review", "/data-health"]);
+  it("follows the research journey in six tabs", () => {
+    expect(VIEWS.map((v) => v.href)).toEqual(["/", "/market", "/screener", "/playbook", "/watchlist", "/paper"]);
+    expect(VIEWS.map((v) => v.short)).toEqual(["總覽", "市場", "選股", "進出場", "自選", "模擬"]);
+  });
+
+  it("keeps backtest and the price range study reachable from the command palette", () => {
+    expect(SECONDARY_VIEWS.map((v) => v.href)).toEqual(["/backtest", "/forecast", "/ai-review", "/data-health"]);
+    expect(SECONDARY_VIEWS.map((v) => v.label)).toContain("回測");
+    expect(SECONDARY_VIEWS.find((v) => v.href === "/forecast")?.label).toBe("波動範圍（研究用）");
   });
 });

@@ -1,0 +1,75 @@
+/* 進出場 page. Shared pieces (.pb-*) come from features/playbook/playbook.css. */
+
+.pbp-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.pbp-page > .lab-switch {
+  align-self: flex-start;
+  margin: 0;
+}
+.pbp-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.pbp-market {
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+  line-height: var(--leading-snug);
+}
+.pbp-entry {
+  min-width: 0;
+}
+.pbp-symbol {
+  font-weight: var(--weight-medium);
+}
+.pbp-reason {
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+.pbp-subhead {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.pbp-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: var(--space-3);
+}
+.pbp-filter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.pbp-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: var(--space-4);
+}
+.pbp-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.pbp-column h3 {
+  font-size: var(--text-base);
+}
+.data-table td.pbp-note-cell {
+  min-width: 12rem;
+  white-space: normal;
+  text-align: left;
+}
+.pbp-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}

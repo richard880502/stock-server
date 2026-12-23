@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChartIcon, FlaskIcon, MarketIcon, PulseIcon, ScreenerIcon, StarIcon } from "./icons";
+import { ChartIcon, CheckIcon, FlaskIcon, MarketIcon, PulseIcon, ScreenerIcon, StarIcon } from "./icons";
 import { PaperIcon } from "./paper-icon";
 
 /** Primary navigation, in the order of the research journey. */
@@ -10,14 +10,15 @@ export const VIEWS = [
   { href: "/", label: "總覽", short: "總覽", Icon: PulseIcon },
   { href: "/market", label: "市場", short: "市場", Icon: MarketIcon },
   { href: "/screener", label: "選股", short: "選股", Icon: ScreenerIcon },
+  { href: "/playbook", label: "進出場", short: "進出場", Icon: CheckIcon },
   { href: "/watchlist", label: "自選股", short: "自選", Icon: StarIcon },
-  { href: "/backtest", label: "回測", short: "回測", Icon: ChartIcon },
   { href: "/paper", label: "模擬交易", short: "模擬", Icon: PaperIcon },
 ] as const;
 
-/** Pages reached from a stock page or the command palette only; not in the nav. */
+/** Pages reached from a stock page, another page or the command palette; not in the nav. */
 export const SECONDARY_VIEWS = [
-  { href: "/forecast", label: "預測", Icon: FlaskIcon },
+  { href: "/backtest", label: "回測", Icon: ChartIcon },
+  { href: "/forecast", label: "波動範圍（研究用）", Icon: FlaskIcon },
   { href: "/ai-review", label: "AI 成績單", Icon: ChartIcon },
   { href: "/data-health", label: "資料健康狀態", Icon: PulseIcon },
 ] as const;
