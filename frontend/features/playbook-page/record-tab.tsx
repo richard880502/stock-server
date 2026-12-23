@@ -34,7 +34,7 @@ const loadRecord = (key: string, signal: AbortSignal) =>
 const EXIT_LABEL: Record<string, string> = {
   market_off: "大盤轉弱",
   rank_drop: "掉出名單",
-  time_stop: "持有期滿",
+  time_stop: "持有到期",
   take_profit: "停利",
   ma_break: "跌破均線",
   no_quote: "停牌或下市",

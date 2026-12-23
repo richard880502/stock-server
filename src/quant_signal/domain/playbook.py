@@ -386,7 +386,7 @@ class HoldingVerdict(BaseModel):
     """What the rules say about a stock the user says they hold."""
 
     status: HoldingState
-    headline: str
+    headline: str  # shown beside the word for ``status``, so it does not repeat it
     entry_date: date
     cost_price: float | None = None
     pnl_pct: float | None = None  # against the user's cost only
@@ -451,7 +451,7 @@ class PlaybookVerdict(BaseModel):
     setup: SetupMatch | None = None  # the one the advice is about
     also_matches: list[SetupMatch] = Field(default_factory=list)
     status: PlaybookStatus
-    headline: str
+    headline: str  # shown beside the word for ``status``
     status_reason: str
     entry: EntryPlan
     exits: ExitPlan

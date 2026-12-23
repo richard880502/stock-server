@@ -323,7 +323,7 @@ def _assess(context: _Context, symbol: str) -> _Assessment:
             out.avoid.append(AvoidReason(key=rule.kind, label=label, text=text))
     if out.avoid:
         out.status = "avoid"
-        out.headline = "避開：" + "、".join(item.label for item in out.avoid)
+        out.headline = "符合避開條件：" + "、".join(item.label for item in out.avoid)
         out.reason = "符合規則的避開條件，不進場。"
         return out
     if not matches:
@@ -429,12 +429,13 @@ def _exit_condition(
             keep_top = max(setup.keep_top for setup in setups)
             if not position.ranked:
                 status, actual = "unknown", "無資料"
-            elif position.rank is None:
-                status, actual = "pass", "失去名次"
             else:
-                status = "pass" if position.rank > keep_top else "fail"
-                actual = f"第 {position.rank} 名"
-                if status == "fail":
+                # The newest rank is only a warning: the rule looks at review days, whose
+                # result arrives as ``triggered_on``.
+                actual = "失去名次" if position.rank is None else f"第 {position.rank} 名"
+                if position.rank is None or position.rank > keep_top:
+                    needed = "週檢查日仍如此才觸發"
+                else:
                     needed = f"還差 {keep_top - position.rank + 1} 名"
         case TimeStopExit():
             if position.sessions_held is None:
@@ -1191,17 +1192,37 @@ class PlaybookService:
     ) -> HoldingVerdict | None:
         """What the active rules say about a holding; None while it cannot be judged."""
         symbol = await normalize_listed_symbol(self.repository, raw_symbol, include_etf=True)
+        current = await self._current(now)
+        if current is None:
+            return None
+        reader, context = current
+        return await self._holding(reader, self.active, symbol, entry_date, cost_price, context)
+
+    async def _current(self, now: datetime | None = None) -> tuple[_Reader, _Context] | None:
+        """The active rulebook on the newest day that can be judged; None without data."""
         reader = _Reader(self.repository)
         state = await self._data_state(reader, now or self.clock())
         if state is None:
             return None
-        context = await self._context(reader, self.active, state.day)
-        return await self._holding(reader, self.active, symbol, entry_date, cost_price, context)
+        return reader, await self._context(reader, self.active, state.day)
 
     async def holding_item(self, holding: Holding) -> HoldingItem:
-        verdict = await self.holding_status(
-            holding.symbol, holding.entry_date, holding.cost_price
-        )
+        return await self._holding_item(holding, await self._current())
+
+    async def _holding_item(
+        self, holding: Holding, current: tuple[_Reader, _Context] | None
+    ) -> HoldingItem:
+        verdict = None
+        if current is not None:
+            reader, context = current
+            verdict = await self._holding(
+                reader,
+                self.active,
+                holding.symbol,
+                holding.entry_date,
+                holding.cost_price,
+                context,
+            )
         rows = await self.repository.search_market_stocks(holding.symbol, limit=1)
         if is_etf_symbol(holding.symbol):
             rows = await self.repository.search_etf_instruments(
@@ -1218,7 +1239,10 @@ class PlaybookService:
 
     async def holdings(self, user_id: UUID) -> HoldingsResponse:
         stored = await self.repository.list_playbook_holdings(user_id)
-        return HoldingsResponse(items=[await self.holding_item(item) for item in stored])
+        if not stored:
+            return HoldingsResponse(items=[])
+        current = await self._current()  # the whole market's day, read once for all of them
+        return HoldingsResponse(items=[await self._holding_item(item, current) for item in stored])
 
     async def _purchase_setup(
         self, reader: _Reader, context: _Context, symbol: str, entry_date: date
@@ -1354,15 +1378,15 @@ class PlaybookService:
 
         if triggered:
             status = "exit"
-            headline = "出場條件已觸發：" + "、".join(
+            headline = "、".join(
                 f"{item.label}（{month_day(item.trigger_date)}）" for item in triggered
             )
         else:
             watch = self._watch(applicable, setups, position)
             status = "watch" if watch else "hold"
-            headline = watch or "續抱：目前沒有出場條件成立。"
+            headline = watch or "目前沒有出場條件成立。"
         if start is None:
-            headline = "續抱：還沒有買進日之後的收盤資料。"
+            headline = "還沒有買進日之後的收盤資料。"
             note = note or "買進日之後還沒有收盤資料。"
         return HoldingVerdict(
             status=status,
@@ -1381,7 +1405,8 @@ class PlaybookService:
     def _watch(
         applicable: Sequence[ExitRule], setups: Sequence[RulebookSetup], position: _Position
     ) -> str | None:
-        """The first exit that is close, in words; None when none is."""
+        """The first exit that is close, in words; None when none is. The word for the state
+        (留意) is not repeated: screens show it beside the sentence."""
         for rule in applicable:
             match rule:
                 case MarketOffExit():
@@ -1393,7 +1418,7 @@ class PlaybookService:
                         and position.market.exposure > 0
                     ):
                         return (
-                            f"留意：大盤已連續 {timing.streak_days} 日跌破均線，"
+                            f"大盤已連續 {timing.streak_days} 日跌破均線，"
                             f"再 {timing.days_needed} 日轉為空手。"
                         )
                 case RankDropExit():
@@ -1401,26 +1426,29 @@ class PlaybookService:
                     if not position.ranked:
                         continue
                     if position.rank is None:
-                        return "留意：最新已沒有名次，檢查日仍如此就符合出場條件。"
-                    if position.rank > keep_top * WATCH_RANK_SHARE:
+                        return "最新已沒有名次，檢查日仍如此就符合出場條件。"
+                    if position.rank > keep_top:
                         return (
-                            f"留意：名次第 {position.rank}，掉出前 {keep_top} 名就符合出場條件。"
+                            f"最新名次第 {position.rank}，已在前 {keep_top} 名之外，"
+                            "檢查日仍如此就符合出場條件。"
                         )
+                    if position.rank > keep_top * WATCH_RANK_SHARE:
+                        return f"名次第 {position.rank}，掉出前 {keep_top} 名就符合出場條件。"
                 case TimeStopExit():
                     if position.sessions_held is not None:
                         left = rule.sessions - position.sessions_held
                         if left <= WATCH_SESSIONS_LEFT:
-                            return f"留意：再 {left} 個交易日持有到期。"
+                            return f"再 {left} 個交易日持有到期。"
                 case TakeProfitExit():
                     gained = position.return_pct
                     if gained is not None and gained >= rule.pct * WATCH_TARGET_SHARE:
-                        return f"留意：已比買進價高 {gained:.1f}%，接近停利條件。"
+                        return f"已比買進價高 {gained:.1f}%，接近停利條件。"
                 case MaBreakExit():
                     if len(position.levels) >= rule.window:
                         recent = position.levels[-rule.window :]
                         line = float(recent.mean())
                         if 0 <= (float(recent[-1]) / line - 1) * 100 <= WATCH_LINE_PCT:
-                            return f"留意：收盤接近 {rule.window} 日均線（{price_text(line)}）。"
+                            return f"收盤接近 {rule.window} 日均線（{price_text(line)}）。"
         return None
 
     # ------------------------------------------------------------------ rules

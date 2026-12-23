@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { Direction } from "@/components/direction";
+import { listTitle } from "@/features/playbook-today/list-changes";
 import { OddsLine } from "@/features/playbook/odds-line";
 import { StatusTag } from "@/features/playbook/status-tag";
 import { usePlaybookResource } from "@/features/playbook/use-playbook";
@@ -114,7 +115,10 @@ export function ListView({ data, state }: { data: PlaybookToday; state: PageStat
             <p>{market.change_text}</p>
             <p className="note">{market.summary_text}</p>
             <h2 className="card-title">
-              {market.exposure > 0 ? "符合進場條件" : "觀察名單（等大盤轉為可進場才動作）"}
+              {listTitle(
+                market.exposure,
+                data.lists.some((list) => list.entries.some((entry) => entry.status === "enter")),
+              )}
             </h2>
           </>
         )}

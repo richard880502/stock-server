@@ -65,6 +65,12 @@ describe("list tab", () => {
     expect(out).toContain(TODAY.disclaimer);
   });
 
+  it("does not claim entry conditions are met when no stock passes", () => {
+    const waiting = { ...TODAY, market: TODAY_ENTER.market };
+    expect(list(waiting)).not.toContain("符合進場條件");
+    expect(list(TODAY_ENTER)).toContain("符合進場條件");
+  });
+
   it("filters by status", () => {
     expect(list(TODAY_ENTER, "tab=list&status=enter")).toContain("可進場（1 檔）");
     expect(list(TODAY_ENTER, "tab=list&status=avoid")).toContain("這個狀態目前沒有股票");

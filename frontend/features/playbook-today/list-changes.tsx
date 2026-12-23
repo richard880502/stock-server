@@ -14,6 +14,10 @@ export const ENTRY_TITLE = "符合進場條件";
 export const WATCH_TITLE_MARKET_OUT = "觀察名單（等大盤轉強才動作）";
 export const WATCH_TITLE = "觀察名單";
 
+/** What the list may be called: "entry" only when the market allows it and a stock passes. */
+export const listTitle = (exposure: number, anyEnter: boolean) =>
+  exposure <= 0 ? WATCH_TITLE_MARKET_OUT : anyEnter ? ENTRY_TITLE : WATCH_TITLE;
+
 export type ListRow = TodayEntry & { ranks: { label: string; rank: number }[] };
 
 /** One row per stock: on both lists first, then by best rank. */
@@ -91,7 +95,7 @@ export function ListChanges({
   const all = mergeLists(lists);
   const enterable = marketOut ? [] : all.filter((row) => row.status === "enter");
   const rows = enterable.length > 0 ? enterable : all;
-  const title = marketOut ? WATCH_TITLE_MARKET_OUT : enterable.length > 0 ? ENTRY_TITLE : WATCH_TITLE;
+  const title = listTitle(exposure, enterable.length > 0);
   const more = rows.length - LIST_ROWS;
   return (
     <section className="ta-block" aria-label="名單">

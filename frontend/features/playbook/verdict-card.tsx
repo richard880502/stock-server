@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import type { PlaybookVerdict, SetupMatch } from "@/lib/api/playbook";
+import { PLAYBOOK_STATUS_LABEL, type PlaybookVerdict, type SetupMatch } from "@/lib/api/playbook";
 import { shortDate } from "@/lib/format";
 import { isEtfSymbol } from "@/lib/symbols";
 import { ConditionList } from "./condition-list";
@@ -62,7 +62,7 @@ export function VerdictCard({
       <div className="pb-conclusion">
         <p className="pb-verdict">
           <StatusTag status={verdict.status} />
-          <strong>{verdict.headline}</strong>
+          {verdict.headline !== PLAYBOOK_STATUS_LABEL[verdict.status] && <strong>{verdict.headline}</strong>}
         </p>
         {holding && (
           <p className="pb-verdict">

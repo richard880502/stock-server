@@ -265,7 +265,7 @@ const ENTER: PlaybookVerdict = {
 const AVOID: PlaybookVerdict = {
   ...BASE,
   status: "avoid",
-  headline: "避開：處置股",
+  headline: "符合避開條件：處置股",
   status_reason: "規則遇到處置股不進場。",
   avoid: [{ key: "disposition", label: "處置股", text: "處置期間到 12/31。", fact_ids: [] }],
 };

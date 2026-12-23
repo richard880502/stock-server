@@ -441,7 +441,19 @@ async def test_near_the_rank_limit_it_says_watch():
     world = await World().fill(rows={})
     await world.set_snapshot(FRIDAY, {B: {"score": 71}})  # third of three
     holding = await world.service.holding_status(B, date(2026, 12, 14), now=at(FRIDAY))
-    assert holding.status == "watch" and "名次第" in holding.headline
+    assert holding.status == "watch" and holding.headline.startswith("名次第")
+
+
+async def test_a_rank_beyond_the_limit_between_reviews_is_a_warning_not_a_trigger():
+    wednesday = date(2026, 12, 23)
+    world = await World(last=wednesday).fill()
+    await world.set_snapshot(wednesday, {A: {"score": 1}})
+    holding = await world.service.holding_status(A, date(2026, 12, 21), now=at(wednesday))
+    assert holding.rule_bought and holding.status == "watch" and not holding.triggered
+    rank = next(c for c in holding.conditions if c.key == "rank_drop")
+    assert rank.status == "fail" and "檢查日" in rank.needed_text
+    verdict = await world.verdict(A)
+    assert next(c for c in verdict.exits.conditions if c.key == "rank_drop").status == "fail"
 
 
 async def test_the_market_turning_sells_only_where_the_rules_say_so():
@@ -466,6 +478,27 @@ async def test_holdings_of_a_user_appear_on_the_card():
     assert (await world.verdict(A, user_id=uuid4())).holding is None
     items = (await world.service.holdings(user)).items
     assert [(i.symbol, i.name) for i in items] == [(A, "股1111")]
+
+
+async def test_holdings_read_the_market_once_however_many_there_are(monkeypatch):
+    world = await World().fill()
+    user = uuid4()
+    calls = []
+    read = world.repo.list_market_factors
+
+    async def counted(day, version):
+        calls.append(day)
+        return await read(day, version)
+
+    monkeypatch.setattr(world.repo, "list_market_factors", counted)
+    for symbol in (A, B, C):
+        await world.repo.save_playbook_holding(
+            Holding(
+                user_id=user, symbol=symbol, entry_date=date(2026, 12, 14), updated_at=at(FRIDAY)
+            )
+        )
+    assert len((await world.service.holdings(user)).items) == 3
+    assert len(calls) == len(set(calls))
 
 
 # --------------------------------------------------------------------------- rules, no model
