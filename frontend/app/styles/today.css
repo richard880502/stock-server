@@ -348,6 +348,19 @@
   grid-template-columns: minmax(0, 1fr) 2.25rem auto;
 }
 
+/* The watchlist star sits beside the row's link, not inside it. */
+.today-cand-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.today-cand-item > .today-cand {
+  flex: 1;
+  min-width: 0;
+  margin-inline-end: 0;
+}
+
 .today-cands-body {
   min-height: 15rem;
 }

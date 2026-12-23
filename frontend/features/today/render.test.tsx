@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { describe, expect, it, vi } from "vitest";
 import type { MarketDerivatives } from "@/lib/api/profile";
 import type { ScreenerMeta, ScreenerResponse, SectorRotation, WatchlistItem } from "@/lib/api/types";
 import { CandidateRows } from "./candidates-card";
@@ -7,6 +8,11 @@ import { DerivativesBody, EnvironmentBody } from "./market-cards";
 import { PaperBody } from "./paper-card";
 import { SectorBody } from "./sectors-card";
 import { WatchlistBody } from "./watchlist-card";
+
+// The star needs the signed-in watchlist context; the rows only have to place it.
+vi.mock("@/components/watchlist-star", () => ({
+  WatchlistStar: ({ symbol }: { symbol: string }) => createElement("span", { "data-star": symbol }),
+}));
 
 const html = (node: React.ReactElement) => renderToStaticMarkup(node);
 const noop = () => {};
@@ -112,13 +118,15 @@ describe("candidates", () => {
         presetKey="momentum"
         meta={meta}
         data={data({
-          entries: [{ symbol: "3293.TWO", name: "鈊象", composite: 92.81, scores: {}, metrics: { ret_20d: 2.68 } } as never],
+          entries: [{ symbol: "3293.TWO", name: "鈊象", composite: 41, scores: { momentum: 92.81 }, metrics: { ret_20d: 2.68 } } as never],
         })}
       />,
     );
     expect(out).toContain('href="/stock/3293.TWO"');
     expect(out).toContain("93");
     expect(out).toContain("+2.7%");
+    // the star follows the link instead of sitting inside it
+    expect(out).toContain('</a><span data-star="3293.TWO">');
   });
   it("shows the server notice and an empty message", () => {
     const out = html(<CandidateRows presetKey="momentum" meta={meta} data={data({ notice: "日期超出範圍" })} />);

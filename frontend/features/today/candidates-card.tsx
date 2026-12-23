@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { Card } from "@/components/card";
 import { Direction } from "@/components/direction";
 import { SegmentedControl } from "@/components/segmented-control";
+import { WatchlistStar } from "@/components/watchlist-star";
 import { getScreener } from "@/lib/api/endpoints";
 import type { ScreenerMeta, ScreenerResponse } from "@/lib/api/types";
 import { stockHref } from "@/lib/stock-routes";
@@ -12,7 +13,6 @@ import { usePolled } from "@/features/paper/use-paper-data";
 import {
   buildScreenerQuery,
   codeOf,
-  formatScore,
   INITIAL_STATE,
   resolveEffective,
   withPage,
@@ -22,6 +22,7 @@ import {
   CANDIDATE_DISCLAIMER,
   CANDIDATE_ROWS,
   candidatePresets,
+  rankingScore,
   screenerHref,
   supportingMetric,
 } from "./today-model";
@@ -49,15 +50,16 @@ export function CandidateRows({
         <ol className="today-rows">
           {entries.map((entry) => {
             const support = supportingMetric(entry, presetKey, meta);
+            const score = rankingScore(entry, presetKey, meta);
             return (
-              <li key={entry.symbol}>
+              <li key={entry.symbol} className="today-cand-item">
                 <Link href={stockHref(entry.symbol)} className="today-row today-cand" aria-label={`${entry.name}（${codeOf(entry.symbol)}）個股頁`}>
                   <span className="today-row-id">
                     <span className="today-code mono">{codeOf(entry.symbol)}</span>
                     <span className="today-name">{entry.name}</span>
                   </span>
-                  <span className="today-score-cell num" title="綜合分數">
-                    {formatScore(entry.composite)}
+                  <span className="today-score-cell num" title={score.label}>
+                    {score.text}
                   </span>
                   <span className="today-support num">
                     {support ? (
@@ -72,6 +74,7 @@ export function CandidateRows({
                     ) : null}
                   </span>
                 </Link>
+                <WatchlistStar symbol={entry.symbol} variant="icon" />
               </li>
             );
           })}
@@ -81,11 +84,20 @@ export function CandidateRows({
   );
 }
 
-function CandidatesLoaded({ meta }: { meta: ScreenerMeta }) {
-  const presets = useMemo(() => candidatePresets(meta), [meta]);
-  const [chosen, setChosen] = useState<string | null>(null);
-  const presetKey = presets.find((p) => p.key === chosen)?.key ?? presets[0]?.key ?? null;
-  const preset = presets.find((p) => p.key === presetKey) ?? null;
+type CandidatePreset = ReturnType<typeof candidatePresets>[number];
+
+function CandidatesLoaded({
+  meta,
+  presets,
+  preset,
+  onChoose,
+}: {
+  meta: ScreenerMeta;
+  presets: CandidatePreset[];
+  preset: CandidatePreset | null;
+  onChoose: (key: string) => void;
+}) {
+  const presetKey = preset?.key ?? null;
 
   const query = useMemo(() => {
     if (!presetKey) return null;
@@ -107,7 +119,7 @@ function CandidatesLoaded({ meta }: { meta: ScreenerMeta }) {
         label="候選股策略"
         value={presetKey}
         options={presets.map((p) => ({ value: p.key, label: p.label }))}
-        onChange={setChosen}
+        onChange={onChoose}
         wrap
       />
       <p className="today-meta today-preset-desc">{preset?.description}</p>
@@ -133,14 +145,17 @@ function CandidatesLoaded({ meta }: { meta: ScreenerMeta }) {
 
 export function CandidatesCard() {
   const { meta, error, retry } = useScreenerMeta();
+  const presets = useMemo(() => candidatePresets(meta), [meta]);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const preset = presets.find((p) => p.key === chosen) ?? presets[0] ?? null;
   return (
-    <Card title="今日候選" sub="多因子選股的前五名" className="today-card today-cands">
+    <Card title="今日候選" sub={preset?.label} className="today-card today-cands">
       {error && !meta ? (
         <CardError message={error} onRetry={retry} />
       ) : !meta ? (
         <CardSkeleton label="選股策略載入中" lines={5} />
       ) : (
-        <CandidatesLoaded meta={meta} />
+        <CandidatesLoaded meta={meta} presets={presets} preset={preset} onChoose={setChosen} />
       )}
     </Card>
   );
