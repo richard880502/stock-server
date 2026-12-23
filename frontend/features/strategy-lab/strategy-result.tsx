@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { WatchlistStar } from "@/components/watchlist-star";
 import type {
   MarketPhase,
   StrategyPick,
@@ -23,6 +26,7 @@ import {
   levelTone,
   STATUS_TEXT,
 } from "./describe";
+import { elapsedText, WAIT_ESTIMATE } from "./lab-logic";
 
 /** Red for a positive number, green for a negative one (Taiwan convention). */
 function toneOf(value: number): string {
@@ -177,14 +181,30 @@ function PhaseTable({
   );
 }
 
+/** "已等 N 秒", counted from `since` (epoch ms) and updated every second. */
+export function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  // The ticking number is visual only: it must not be announced every second.
+  return (
+    <span className="num" aria-live="off">
+      {elapsedText(now - since)}
+    </span>
+  );
+}
+
 function PickList({ picks }: { picks: StrategyPick[] }) {
   return (
     <ul className="lab-pick-list">
       {picks.map((pick) => (
         <li key={pick.symbol}>
-          <a href={`/stock/${pick.symbol}`}>
+          <Link href={`/stock/${pick.symbol}`}>
             {pick.name}（{shortCode(pick.symbol)}）
-          </a>
+          </Link>
+          <WatchlistStar symbol={pick.symbol} variant="icon" />
         </li>
       ))}
     </ul>
@@ -375,7 +395,8 @@ export function StrategyRunView({ run }: { run: StrategyRun }) {
           {run.spec && <StrategyRules spec={run.spec} />}
           {isPending(run.status) && (
             <p className="lab-status" role="status">
-              {STATUS_TEXT[run.status]}：系統正在用固定的回測程式計算，通常幾十秒內完成。
+              {STATUS_TEXT[run.status]}：系統正在用固定的回測程式計算，通常{WAIT_ESTIMATE}，
+              <Elapsed since={Date.parse(run.created_at)} />。
             </p>
           )}
           {run.status === "failed" && (

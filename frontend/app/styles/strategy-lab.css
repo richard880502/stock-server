@@ -186,6 +186,12 @@
   list-style: none;
 }
 
+.lab-pick-list li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .lab-status {
   font-size: var(--text-sm);
   color: var(--text-2);
@@ -327,6 +333,12 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface);
+}
+
+.lab-quick-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: var(--space-3);
 }
 
 .lab-goal-input {

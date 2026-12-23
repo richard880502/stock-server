@@ -1,10 +1,14 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@/components/watchlist-star", () => ({
+  WatchlistStar: ({ symbol }: { symbol: string }) => createElement("span", { "data-star": symbol }),
+}));
 
 import { BacktestViewSwitch } from "@/features/backtest/backtest-switch";
 import type { LabMeta, StrategyRun } from "@/lib/api/strategy-lab-types";
-import { labGate, parseView } from "./lab-logic";
+import { labGate, parseView, QUICK_DEFAULT } from "./lab-logic";
 import { StrategyLabView, type StrategyLabViewProps } from "./strategy-lab-section";
 
 const META: LabMeta = {
@@ -89,6 +93,22 @@ function render(over: Partial<StrategyLabViewProps> = {}): string {
     onGoalChange: () => {},
     onSubmit: () => {},
     onSelect: () => {},
+    presets: [
+      {
+        key: "revenue_surprise",
+        label: "營收驚奇",
+        description: "研究用說明",
+        sort: "surprise",
+        order: "desc",
+        filters: [{ key: "avg_turnover_20d", min: 50_000_000 }],
+        columns: [],
+      },
+    ],
+    quick: QUICK_DEFAULT,
+    quickSubmitting: false,
+    quickError: null,
+    onQuickChange: () => {},
+    onQuickSubmit: () => {},
     ...over,
   };
   return renderToStaticMarkup(createElement(StrategyLabView, props));
@@ -106,14 +126,28 @@ describe("StrategyLabView", () => {
     expect(html).toContain('maxLength="200"');
     expect(html).toContain("請 AI 寫成條件並回測");
     expect(html).not.toContain("role=\"alert\"");
-    expect(html).not.toContain("大約需要一分鐘");
+    expect(html).not.toContain("AI 正在把你的需求");
     expect(html).toContain("研究工具，不構成投資建議。通過檢查只代表過去這段期間的表現，不代表未來。");
     // the submit button is enabled when there is text
-    expect(html).toMatch(/<button type="submit" class="button primary">/);
+    expect(html).toMatch(/<button type="submit" class="button primary">請 AI/);
   });
 
   it("empty goal keeps the submit button disabled", () => {
-    expect(render({ goal: "  " })).toMatch(/<button type="submit" class="button primary" disabled="">/);
+    expect(render({ goal: "  " })).toMatch(/<button type="submit" class="button primary" disabled="">請 AI/);
+  });
+
+  it("ready-made combinations can be run without typing, also with the AI off", () => {
+    const meta = { ...META, llm_enabled: false };
+    const html = render({ gate: labGate(true, meta), meta });
+    expect(html).toContain("營收驚奇");
+    expect(html).toContain("仍可直接回測現成組合");
+    expect(html).toMatch(/<button type="submit" class="button primary">直接回測現成組合<\/button>/);
+  });
+
+  it("the combinations stay off without the stored history or a Google session", () => {
+    const off = /<button type="submit" class="button primary" disabled="">直接回測現成組合/;
+    expect(render({ gate: "panel" })).toMatch(off);
+    expect(render({ gate: "guest", meta: null })).toMatch(off);
   });
 
   it("history not ready: notice and the form is disabled", () => {
@@ -123,7 +157,7 @@ describe("StrategyLabView", () => {
     expect(html).not.toContain("歷史到");
     expect(html).toContain("<textarea");
     expect(html).toMatch(/<textarea[^>]*disabled=""/);
-    expect(html).toMatch(/<button type="submit" class="button primary" disabled="">/);
+    expect(html).toMatch(/<button type="submit" class="button primary" disabled="">請 AI/);
   });
 
   it("AI off: notice and the form is disabled", () => {
@@ -205,8 +239,8 @@ describe("StrategyLabView", () => {
 
   it("submitting: status line, disabled button and example buttons", () => {
     const html = render({ goal: "低本益比", submitting: true });
-    expect(html).toContain("AI 正在把你的需求寫成條件，大約需要一分鐘…");
-    expect(html).toMatch(/<button type="submit" class="button primary" disabled="">/);
+    expect(html).toContain("AI 正在把你的需求寫成條件，接著回測，全部約 1–3 分鐘");
+    expect(html).toMatch(/<button type="submit" class="button primary" disabled="">請 AI/);
     expect(html).toMatch(/<button type="button" class="lab-example" disabled="">/);
   });
 
