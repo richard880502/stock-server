@@ -131,6 +131,8 @@ def test_unknown_stock_is_404_and_bad_record_arguments_are_refused(client) -> No
     assert _hold(client, "0000.TW").status_code == 404
     assert client.get(f"{BASE}/record", params={"limit": 201}).status_code == 422
     assert client.get(f"{BASE}/record", params={"book": "paper"}).status_code == 422
+    for name in ("version", "offset"):  # beyond a Postgres integer: refused, not a 500
+        assert client.get(f"{BASE}/record", params={name: 2**31}).status_code == 422
     assert client.get(f"{BASE}/record", params={"symbol": "0000"}).json()["total"] == 0
 
 

@@ -43,6 +43,7 @@ from quant_signal.settings import get_settings
 
 DEBATE_MODULE = "quant_signal.application.playbook_debate"
 DEBATE_CLOSED = "辯論功能尚未開放"
+MAX_INT = 2**31 - 1  # Postgres INTEGER; a larger argument would fail in the query
 
 Symbol = Annotated[str, Path(min_length=1, max_length=32)]
 
@@ -129,13 +130,13 @@ def install_playbook(app, get_repository: Callable) -> None:
     async def record(
         repository: Repository,
         rulebook: Annotated[str | None, Query(max_length=64)] = None,
-        version: int | None = None,
+        version: Annotated[int | None, Query(ge=1, le=MAX_INT)] = None,
         setup: Annotated[str | None, Query(max_length=64)] = None,
         state: TradeState | None = None,
         book: Book | None = None,
         symbol: Annotated[str | None, Query(max_length=32)] = None,
         limit: Annotated[int, Query(ge=1, le=MAX_RECORD_LIMIT)] = 50,
-        offset: Annotated[int, Query(ge=0)] = 0,
+        offset: Annotated[int, Query(ge=0, le=MAX_INT)] = 0,
     ) -> RecordResponse:
         """Every recorded trade, wins, losses and unfilled alike."""
         if symbol:
