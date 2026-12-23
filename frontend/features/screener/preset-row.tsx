@@ -1,32 +1,23 @@
 "use client";
 
-import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 import type { ScreenerPreset } from "@/lib/api/types";
+import { presetZones } from "./screener-model";
 
-/** 策略快選: one scrollable row of chips from the meta, single choice (radiogroup, arrows move and select). */
-export function PresetRow({
+/** One labelled radiogroup of chips; arrows move and select within it. */
+function PresetZone({
+  label,
   presets,
   selected,
   onSelect,
-  children,
 }: {
+  label: string;
   presets: ScreenerPreset[];
   selected: string | null;
   onSelect: (key: string) => void;
-  /** Extra content inside the section, after the description (the preset's past record). */
-  children?: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const index = presets.findIndex((p) => p.key === selected);
-
-  // Keep the selected chip visible: on phones it can sit off-screen after load or a deep link.
-  useEffect(() => {
-    const chip = ref.current?.querySelectorAll<HTMLElement>("button")[index];
-    const row = ref.current;
-    if (!chip || !row) return;
-    const left = chip.offsetLeft - (row.clientWidth - chip.offsetWidth) / 2;
-    row.scrollTo({ left: Math.max(0, left), behavior: "smooth" });
-  }, [index]);
 
   const onKeyDown = (event: KeyboardEvent) => {
     const last = presets.length - 1;
@@ -42,11 +33,11 @@ export function PresetRow({
     ref.current?.querySelectorAll<HTMLButtonElement>("button")[next]?.focus();
   };
 
-  const description = presets[index]?.description;
+  if (presets.length === 0) return null;
   return (
-    <section className="sc-presets-wrap" aria-labelledby="sc-presets-title">
-      <h2 id="sc-presets-title" className="sr-only">策略快選</h2>
-      <div ref={ref} className="sc-presets" role="radiogroup" aria-labelledby="sc-presets-title" onKeyDown={onKeyDown}>
+    <div className="sc-preset-zone">
+      <span className="sc-preset-zone-label" aria-hidden="true">{label}</span>
+      <div ref={ref} className="sc-presets" role="radiogroup" aria-label={label} onKeyDown={onKeyDown}>
         {presets.map((preset, i) => (
           <button
             key={preset.key}
@@ -61,6 +52,55 @@ export function PresetRow({
           </button>
         ))}
       </div>
+    </div>
+  );
+}
+
+/**
+ * 策略快選: the recommended presets on top, the rest behind 更多條件 (open by itself when the
+ * selected preset is one of them, so a deep link shows its chip). Single choice across zones.
+ */
+export function PresetRow({
+  presets,
+  selected,
+  onSelect,
+  children,
+}: {
+  presets: ScreenerPreset[];
+  selected: string | null;
+  onSelect: (key: string) => void;
+  /** Extra content inside the section, after the description (the preset's past record). */
+  children?: ReactNode;
+}) {
+  const zones = presetZones(presets);
+  const rest = [...zones.other, ...zones.data];
+  /** null = the user has not opened or closed it. */
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const open = userOpen ?? (zones.recommended.length === 0 || rest.some((p) => p.key === selected));
+  const moreId = useId();
+
+  const description = presets.find((p) => p.key === selected)?.description;
+  return (
+    <section className="sc-presets-wrap" aria-labelledby="sc-presets-title">
+      <h2 id="sc-presets-title" className="sr-only">策略快選</h2>
+      <PresetZone label="推薦組合" presets={zones.recommended} selected={selected} onSelect={onSelect} />
+      {rest.length > 0 && (
+        <>
+          <button
+            type="button"
+            className="button small sc-preset-more"
+            aria-expanded={open}
+            aria-controls={moreId}
+            onClick={() => setUserOpen(!open)}
+          >
+            {open ? "收起更多條件" : `更多條件（${rest.length}）`}
+          </button>
+          <div id={moreId} className="sc-preset-rest" hidden={!open}>
+            <PresetZone label="其他條件" presets={zones.other} selected={selected} onSelect={onSelect} />
+            <PresetZone label="僅陳列資料" presets={zones.data} selected={selected} onSelect={onSelect} />
+          </div>
+        </>
+      )}
       {description && <p className="sc-preset-desc">{description}</p>}
       {children}
     </section>

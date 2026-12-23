@@ -21,17 +21,37 @@
   min-width: 0;
 }
 
-/* One row of chips; scrolls sideways when they do not fit. */
-.sc-presets {
+.sc-preset-zone {
   display: flex;
-  gap: var(--space-2);
-  overflow-x: auto;
-  padding-block: 2px;
-  scrollbar-width: none;
-  scroll-snap-type: x proximity;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
-.sc-presets::-webkit-scrollbar {
+.sc-preset-zone-label {
+  font-size: var(--text-sm);
+  color: var(--text-3);
+}
+
+/* Chips wrap, so none of them hides off to the side. */
+.sc-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-block: 2px;
+}
+
+.sc-preset-more {
+  align-self: flex-start;
+}
+
+.sc-preset-rest {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sc-preset-rest[hidden] {
   display: none;
 }
 
@@ -46,7 +66,6 @@
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
   white-space: nowrap;
-  scroll-snap-align: center;
   transition:
     border-color var(--dur-fast) var(--ease-out),
     background var(--dur-fast) var(--ease-out);
