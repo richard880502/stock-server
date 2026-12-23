@@ -290,7 +290,6 @@ def _caveats(data: VerdictInput) -> tuple[str, ...]:
     """The standing warnings, then the ones this backtest earned."""
     notes = [
         "這是用過去資料回算的結果，不代表未來，也不是投資建議。",
-        "歷史只有一年多，而且以多頭為主，數字會隨資料累積而改變。",
     ]
     cost = _num(data.cost_paid_pct)
     if cost is not None:
