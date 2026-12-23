@@ -7,7 +7,7 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: () => {} }),
 }));
 
-import { RECORD, RULES, TODAY, TODAY_ENTER, TODAY_FIRST_RUN, ODDS } from "@/features/playbook/fixtures";
+import { RECORD, RULES, TODAY, TODAY_ENTER, TODAY_FIRST_RUN, TODAY_UNRANKED, ODDS, UNRANKED_NOTE } from "@/features/playbook/fixtures";
 import type { RecordResponse, RulesResponse } from "@/lib/api/playbook";
 import { ListView } from "./list-tab";
 import { type PageState, parsePageState, playbookHref, PlaybookPage, recordQuery } from "./playbook-page";
@@ -74,6 +74,16 @@ describe("list tab", () => {
   it("filters by status", () => {
     expect(list(TODAY_ENTER, "tab=list&status=enter")).toContain("可進場（1 檔）");
     expect(list(TODAY_ENTER, "tab=list&status=avoid")).toContain("這個狀態目前沒有股票");
+  });
+
+  it("says why a list could not be made instead of calling it empty", () => {
+    for (const query of ["tab=list", "tab=list&status=enter"]) {
+      const out = list(TODAY_UNRANKED, query);
+      expect(out.split(UNRANKED_NOTE)).toHaveLength(TODAY_UNRANKED.lists.length + 1);
+      expect(out).not.toContain("沒有股票。");
+    }
+    const empty = { ...TODAY, lists: TODAY.lists.map((item) => ({ ...item, entries: [] })) };
+    expect(list(empty)).toContain("目前的名單沒有股票。");
   });
 
   it("says the first computation is running", () => {

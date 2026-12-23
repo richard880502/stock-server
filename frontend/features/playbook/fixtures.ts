@@ -494,6 +494,16 @@ export const TODAY_ENTER: PlaybookToday = {
   ],
 };
 
+/** The review day's snapshot predates the lists' indicators: no list, and the reason why. */
+export const UNRANKED_NOTE =
+  "12/18 的選股資料沒有這份名單需要的指標（指標是之後才加入的），下一次名單更新後才會有名單。";
+
+export const TODAY_UNRANKED: PlaybookToday = {
+  ...TODAY,
+  lists: TODAY.lists.map((list) => ({ ...list, entries: [], note: UNRANKED_NOTE })),
+  dropped: [],
+};
+
 export const TODAY_INCOMPLETE: PlaybookToday = {
   ...TODAY,
   as_of: "2026-12-22",

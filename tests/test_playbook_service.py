@@ -445,6 +445,62 @@ async def test_new_and_dropped_names_and_weeks_on_the_list():
     assert "每週" in today.refresh_text
 
 
+# The snapshot of a review day from before the list's indicators existed.
+UNRANKED = {s: {"score": None, "metrics": {"revenue_surprise": None}} for s in STOCKS}
+
+
+async def test_a_review_day_older_than_the_indicators_says_so():
+    monday = date(2026, 12, 21)
+    world = await World(last=monday).fill()
+    await world.set_snapshot(FRIDAY, UNRANKED)
+    today = await world.today()
+    assert (today.review_date, today.lists[0].entries) == (FRIDAY, [])
+    assert today.lists[0].note == (
+        "12/18 的選股資料沒有這份名單需要的指標（指標是之後才加入的），"
+        "下一次名單更新後才會有名單。"
+    )
+    # The last list has not been replaced, so nothing dropped out of it.
+    assert today.dropped == []
+    for symbol in (A, C):
+        verdict = await world.verdict(symbol)
+        assert (verdict.status, verdict.headline) == ("insufficient", "資料不足")
+        assert verdict.status_reason == (
+            "12/18 的選股資料沒有名單需要的指標（指標是之後才加入的），"
+            "下一次名單更新後才能判斷。"
+        )
+        assert condition(verdict, "listed_surprise").status == "unknown"
+        assert verdict.odds is None
+
+
+async def test_a_list_nobody_qualifies_for_has_no_such_note():
+    world = await World().fill()
+    assert (await world.today()).lists[0].note is None
+    world = await World().fill(rows={s: {"metrics": {"avg_turnover_20d": 1.0}} for s in STOCKS})
+    today = await world.today()
+    assert (today.lists[0].entries, today.lists[0].note) == ([], None)
+    assert (await world.verdict(A)).status == "not_listed"
+
+
+async def test_a_day_stored_before_the_note_existed_still_loads():
+    world = await World().fill()
+    row = (await world.service.build_day(at(FRIDAY)))[0]
+    del row.payload["lists"][0]["note"]
+    await world.repo.save_playbook_day(row)
+    assert (await world.service.today(at(FRIDAY))).lists[0].note is None
+
+
+async def test_a_review_day_without_the_indicators_judges_no_holding():
+    monday = date(2026, 12, 21)
+    world = await World(last=monday).fill()
+    await world.set_snapshot(FRIDAY, UNRANKED)
+    # Bought from an earlier list: nobody lost a rank on a day nobody could be ranked.
+    held = await world.service.holding_status(A, date(2026, 12, 14), now=at(monday))
+    assert held.rule_bought and held.triggered == []
+    # Bought after that day: whether it followed the rules cannot be told.
+    bought = await world.service.holding_status(A, monday, now=at(monday))
+    assert not bought.rule_bought and "無法判斷" in bought.note
+
+
 # --------------------------------------------------------------------------- review days
 
 

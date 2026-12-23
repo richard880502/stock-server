@@ -331,9 +331,11 @@ class PlaybookLedger:
                 payload["ranks"] = {}
                 for setup in rulebook.setups:
                     ranks = await market.reader.ranks(rulebook, setup, review)
+                    if ranks is None:
+                        continue  # not rankable, which is not the same as nobody ranked
                     payload["ranks"][setup.key] = {
                         symbol: rank
-                        for symbol, rank in (ranks or {}).items()
+                        for symbol, rank in ranks.items()
                         if rank <= setup.keep_top
                     }
         await self.repository.save_playbook_day(

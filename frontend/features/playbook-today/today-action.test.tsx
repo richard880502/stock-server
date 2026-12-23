@@ -17,6 +17,8 @@ import {
   TODAY_ENTER,
   TODAY_FIRST_RUN,
   TODAY_INCOMPLETE,
+  TODAY_UNRANKED,
+  UNRANKED_NOTE,
 } from "@/features/playbook/fixtures";
 import { HOLDING_NEEDS_LOGIN } from "@/features/playbook/holding-form";
 import type { HoldingItem } from "@/lib/api/playbook";
@@ -92,6 +94,21 @@ describe("TodayActionView", () => {
     expect(out).toContain("名單每月更新一次");
     expect(out).toContain("本月新上榜");
     expect(out).not.toMatch(/每週|本週/);
+  });
+
+  it("says why a list could not be made instead of calling it empty", () => {
+    const out = html(<TodayActionView today={TODAY_UNRANKED} />);
+    for (const list of TODAY_UNRANKED.lists) expect(out).toContain(`${list.label}：${UNRANKED_NOTE}`);
+    expect(out).not.toContain("目前的名單沒有股票");
+
+    // One list is there, the other is not.
+    const mixed = { ...TODAY, lists: [TODAY.lists[0], TODAY_UNRANKED.lists[1]] };
+    const both = html(<TodayActionView today={mixed} />);
+    expect(both).toContain("2383");
+    expect(both).toContain(`強勢籌碼：${UNRANKED_NOTE}`);
+
+    const empty = { ...TODAY, lists: TODAY.lists.map((list) => ({ ...list, entries: [] })) };
+    expect(html(<TodayActionView today={empty} />)).toContain("目前的名單沒有股票。");
   });
 
   it("asks a signed-out visitor to sign in", () => {

@@ -119,7 +119,18 @@ COMPUTING_NOTE = "{latest} 的結論還在計算中，以下是 {shown} 的結�
 ETF_HOLDING = "ETF 不在規則範圍，沒有出場條件；大盤條件與參考價位仍可看。"
 EARLY_PURCHASE = "買進日早於保留的日資料，無法計算買進以來的報酬。"
 NOT_RULE_BOUGHT = "這檔不是依規則買的，歷史勝率不適用。"
-UNKNOWN_PURCHASE = "買進日早於名單保留期間，無法判斷是否依規則買進，歷史勝率不適用。"
+UNKNOWN_PURCHASE = (
+    "買進前的名單沒有資料可查（太早，或當時還沒有需要的指標），"
+    "無法判斷是否依規則買進，歷史勝率不適用。"
+)
+# The review day's snapshot predates the indicators a list is ranked by.
+UNRANKED_LIST = (
+    "{day} 的選股資料沒有這份名單需要的指標（指標是之後才加入的），"
+    "下一次名單更新後才會有名單。"
+)
+UNRANKED_STOCK = (
+    "{day} 的選股資料沒有名單需要的指標（指標是之後才加入的），下一次名單更新後才能判斷。"
+)
 
 # The active rulebook's newest day, shared between requests (it holds the whole market's
 # snapshots, so only the newest entries are kept). The key follows the stored data; the time
@@ -254,7 +265,7 @@ class _Memo:
     """What readers of the same stored day can share (no repository in it)."""
 
     calendar: list[date] | None = None
-    # (rulebook id, version, setup, day) -> ranks; None: no snapshot of that day
+    # (rulebook id, version, setup, day) -> ranks; None: that day cannot be ranked
     ranks: dict[tuple[str, int, str, date], dict[str, int] | None] = field(default_factory=dict)
     # (rulebook id, version) -> review day -> setup -> ranks, from the ledger's markers
     reviews: dict[tuple[str, int], dict[date, dict[str, dict[str, int]]]] = field(
@@ -290,11 +301,15 @@ class _Reader:
     async def ranks(
         self, rulebook: Rulebook, setup: RulebookSetup, day: date
     ) -> dict[str, int] | None:
-        """``rank_setup`` of ``day``; None without a snapshot of that day."""
+        """``rank_setup`` of ``day``; None when that day cannot be ranked: no snapshot, or one
+        in which no stock has the setup's inputs (they were added later). An empty dict means
+        the inputs are there and no stock qualifies."""
         key = (rulebook.id, rulebook.version, setup.key, day)
         if key not in self.memo.ranks:
             rows = await self.snapshot(day)
-            self.memo.ranks[key] = rank_setup(rulebook, setup, rows) if rows else None
+            ranks = rank_setup(rulebook, setup, rows)
+            rankable = ranks or any(_inputs_present(setup, row) for row in rows)
+            self.memo.ranks[key] = ranks if rankable else None
         return self.memo.ranks[key]
 
     async def review_ranks(
@@ -332,6 +347,7 @@ class _Context:
     review_rows: dict[str, MarketFactorSnapshot]
     ranks: dict[str, dict[str, int]]  # setup key -> ranks on the review date
     ranks_now: dict[str, dict[str, int]]
+    unranked: frozenset[str]  # setup keys the review date's snapshot cannot rank at all
     market: MarketState
     stats: PlaybookStats | None
     crowded: dict[str, bool | None]
@@ -411,6 +427,9 @@ def _assess(context: _Context, symbol: str) -> _Assessment:
             matches.append(((_GRADE_ORDER[grade], -expectancy, rank), match))
     matches = [match for _, match in sorted(matches, key=lambda item: item[0])]
 
+    if all(setup.key in context.unranked for setup in rulebook.setups):
+        reason = UNRANKED_STOCK.format(day=month_day(context.review_date))
+        return _Assessment("insufficient", "資料不足", reason)
     review_row = context.review_rows.get(symbol)
     if not matches and not any(
         review_row is not None and _inputs_present(setup, review_row) for setup in rulebook.setups
@@ -836,9 +855,12 @@ class PlaybookService:
         review_rows = await reader.snapshot(review_date) if review_date else []
         ranks: dict[str, dict[str, int]] = {}
         ranks_now: dict[str, dict[str, int]] = {}
+        unranked = set()
         for setup in rulebook.setups:
             found = await reader.ranks(rulebook, setup, review_date) if review_date else None
             ranks[setup.key] = found or {}
+            if review_date and found is None:
+                unranked.add(setup.key)
             found = await reader.ranks(rulebook, setup, snapshot_date) if snapshot_date else None
             ranks_now[setup.key] = found or {}
 
@@ -885,6 +907,7 @@ class PlaybookService:
             review_rows={row.symbol: row for row in review_rows},
             ranks=ranks,
             ranks_now=ranks_now,
+            unranked=frozenset(unranked),
             market=market,
             exposures=exposures,
             stats=stats,
@@ -985,6 +1008,7 @@ class PlaybookService:
         previous = [day for day in context.list_reviews if day != context.review_date]
         for setup in rulebook.setups:
             odds, _, grade, odds_state = context.odds(setup.key)
+            unranked = setup.key in context.unranked
             entries = []
             for symbol in sorted(listed[setup.key], key=context.ranks[setup.key].__getitem__):
                 row = context.rows.get(symbol) or context.review_rows[symbol]
@@ -1015,9 +1039,12 @@ class PlaybookService:
                     odds_state=odds_state,
                     evidence_grade=grade,
                     entries=entries,
+                    note=UNRANKED_LIST.format(day=month_day(context.review_date))
+                    if unranked
+                    else None,
                 )
             )
-            if previous:
+            if previous and not unranked:  # without a new list nothing has dropped out
                 before = await reader.ranks(rulebook, setup, previous[-1]) or {}
                 names = {row.symbol: row.name for row in await reader.snapshot(previous[-1])}
                 dropped += [

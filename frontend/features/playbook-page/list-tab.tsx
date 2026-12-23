@@ -85,7 +85,7 @@ function SetupList({
         );
       })}
       {!entries.length && (
-        <p className="note">{status ? "這個狀態目前沒有股票。" : "目前的名單沒有股票。"}</p>
+        <p className="note">{list.note ?? (status ? "這個狀態目前沒有股票。" : "目前的名單沒有股票。")}</p>
       )}
       {gone.length > 0 && (
         <p className="note">

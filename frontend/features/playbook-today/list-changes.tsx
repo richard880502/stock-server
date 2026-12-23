@@ -101,11 +101,12 @@ export function ListChanges({
   const rows = enterable.length > 0 ? enterable : all;
   const title = listTitle(exposure, enterable.length > 0);
   const more = rows.length - LIST_ROWS;
+  const unavailable = lists.filter((list) => list.note);
   return (
     <section className="ta-block" aria-label="名單">
       <h3>{title}</h3>
       {rows.length === 0 ? (
-        <p className="note">目前的名單沒有股票。</p>
+        unavailable.length === 0 && <p className="note">目前的名單沒有股票。</p>
       ) : (
         <ul className="ta-rows">
           {rows.slice(0, LIST_ROWS).map((row) => (
@@ -113,6 +114,11 @@ export function ListChanges({
           ))}
         </ul>
       )}
+      {unavailable.map((list) => (
+        <p key={list.setup} className="note">
+          {list.label}：{list.note}
+        </p>
+      ))}
       {dropped.length > 0 && (
         <p className="note">
           掉出名單：{[...new Set(dropped.map((item) => `${item.name} ${item.symbol.replace(/\.TWO?$/, "")}`))].join("、")}

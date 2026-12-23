@@ -500,6 +500,7 @@ class TodayList(BaseModel):
     odds_state: OddsState
     evidence_grade: OddsGrade | None = None
     entries: list[TodayEntry] = Field(default_factory=list)
+    note: str | None = None  # why there is no list (its inputs are missing on the review day)
 
 
 class DroppedEntry(BaseModel):

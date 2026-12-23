@@ -279,6 +279,8 @@ export type TodayList = {
   odds_state: OddsState;
   evidence_grade: OddsGrade | null;
   entries: TodayEntry[];
+  /** Why there is no list; absent in days stored before the field existed. */
+  note?: string | null;
 };
 
 export type DroppedEntry = {

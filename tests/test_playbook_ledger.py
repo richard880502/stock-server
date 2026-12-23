@@ -12,6 +12,7 @@ import numpy as np
 from test_playbook_service import (
     FRIDAY,
     STOCKS,
+    UNRANKED,
     A,
     B,
     C,
@@ -212,6 +213,27 @@ async def test_a_review_day_keeps_its_ranks_after_the_snapshots_are_gone():
         await w.repo.replace_market_factors(day, VERSION, [])
     holding = await w.service.holding_status(A, date(2026, 11, 30), now=at(FRIDAY))
     assert holding.rule_bought and holding.status == "hold"
+
+
+async def test_a_review_day_older_than_the_indicators_opens_and_sells_nothing():
+    second = date(2026, 12, 4)
+    for market_up in (True, False):
+        w = await world(market_up=market_up)
+        await w.set_snapshot(START, UNRANKED)
+        rulebooks = [w.book, book(id="trial", status="shadow")]
+        await daily(w, end=date(2026, 12, 3), rulebooks=rulebooks)
+        assert trades(w) == []
+        marked = await w.repo.get_playbook_day(marker_id(w.book.id), 1, START)
+        assert marked.payload["ranks"] == {}
+
+    # What was bought from an earlier list is kept through such a day.
+    w = await world()
+    await w.set_snapshot(second, UNRANKED)
+    await daily(w, end=date(2026, 12, 10))
+    assert {(t.symbol, t.review_date, t.state) for t in trades(w)} == {
+        (A, START, "open"),
+        (B, START, "open"),
+    }
 
 
 async def test_a_blocked_stock_bought_later_is_not_counted_twice():
