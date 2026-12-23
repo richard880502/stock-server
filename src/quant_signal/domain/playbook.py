@@ -235,6 +235,8 @@ class Odds(BaseModel):
     entry_dates: int = Field(ge=1)
     unfilled: int = Field(ge=0)
     open_trades: int = Field(ge=0)
+    # Left out because a price change was beyond the daily limits (not comparable).
+    void: int = Field(default=0, ge=0)
     win_rate_pct: float
     avg_win_pct: float
     avg_loss_pct: float  # negative
@@ -484,7 +486,8 @@ class TodayEntry(BaseModel):
     status: PlaybookStatus
     reason_text: str
     is_new: bool
-    weeks_on_list: int
+    weeks_on_list: int  # lists in a row with the stock in them (one a week or one a month)
+    listed_text: str = ""  # the same in words
     on_both_lists: bool
     close: float | None = None
     change_pct: float | None = None
@@ -525,6 +528,7 @@ class PlaybookToday(BaseModel):
     market: TodayMarket | None = None
     lists: list[TodayList] = Field(default_factory=list)
     dropped: list[DroppedEntry] = Field(default_factory=list)
+    refresh_text: str = ""  # when the lists change
     record_line: RecordLine | None = None
     disclaimer: str = DISCLAIMER
 

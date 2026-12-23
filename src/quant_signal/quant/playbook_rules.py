@@ -12,7 +12,7 @@ import hashlib
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from importlib import resources
 from importlib.resources.abc import Traversable
 from typing import assert_never
@@ -188,18 +188,20 @@ def describe_market(rule: MarketRule) -> str:
 
 def is_entry_review(entry: EntryRule, day: date, previous_review: date | None) -> bool:
     """Whether the weekly review on ``day`` opens new entries. ``previous_review`` is the
-    review day before it (None: there is none)."""
+    review day before it (None: not known, e.g. at the start of the stored history; then the
+    Friday before decides, so a history that starts late in a month opens nothing by guess)."""
     match entry.trigger:
         case "weekly_review":
             return True
         case "revenue_day":
             if day.day <= REVENUE_DEADLINE_DAY:
                 return False
-            return (
-                previous_review is None
-                or (previous_review.year, previous_review.month) != (day.year, day.month)
-                or previous_review.day <= REVENUE_DEADLINE_DAY
-            )
+            if previous_review is None:
+                previous_review = day - timedelta(days=day.weekday() + 3)
+            return (previous_review.year, previous_review.month) != (
+                day.year,
+                day.month,
+            ) or previous_review.day <= REVENUE_DEADLINE_DAY
         case _:
             assert_never(entry.trigger)
 
@@ -213,9 +215,38 @@ def describe_entry(entry: EntryRule) -> str:
         case _:
             assert_never(entry.trigger)
     return (
-        f"{when}，大盤可進場時在下一個交易日收盤買；"
-        f"名單 {entry.valid_sessions} 個交易日內有效。"
+        f"{when}，名單 {entry.valid_sessions} 個交易日內有效；"
+        "有效期內第一次符合進場條件時，規則的做法是在下一個交易日收盤買。"
     )
+
+
+def describe_refresh(entry: EntryRule) -> str:
+    """How often the list changes."""
+    match entry.trigger:
+        case "weekly_review":
+            return "名單每週最後一個交易日收盤後更新"
+        case "revenue_day":
+            return f"名單每月更新一次（{REVENUE_DEADLINE_DAY} 日後的第一個週檢查日收盤後）"
+        case _:
+            assert_never(entry.trigger)
+
+
+def list_unit(entry: EntryRule) -> str:
+    """How long one list stands, as the unit of "listed N in a row"."""
+    match entry.trigger:
+        case "weekly_review":
+            return "週"
+        case "revenue_day":
+            return "個月"
+        case _:
+            assert_never(entry.trigger)
+
+
+def describe_listed(entry: EntryRule, count: int) -> str:
+    """``count``: lists in a row with the stock in them, the current one included."""
+    if count > 1:
+        return f"連續上榜 {count} {list_unit(entry)}（未測試過預測力）"
+    return "本週新上榜" if entry.trigger == "weekly_review" else "本月新上榜"
 
 
 def describe_setup(setup: RulebookSetup) -> str:

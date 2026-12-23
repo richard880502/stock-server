@@ -1,9 +1,10 @@
 """Signals and trades of a rulebook, one session at a time (spec section 3).
 
 Pure: the history replay (statistics) and the live record call the same ``advance_trade``, so
-they cannot disagree. A trade starts on a weekly review day (``new_trade``) and is advanced once
-per session, the review day included. Every decision uses that session's close and earlier
-ones only; an order made after one close is filled at a later close.
+they cannot disagree. A trade starts from the list of a weekly review day (``new_trade``) and is
+advanced once per session from the one after whose close that list was known (the review day,
+except for a week that turned out to be over only later). Every decision uses that session's
+close and earlier ones only; an order made after one close is filled at a later close.
 
 Returns are daily ``change / (close - change)`` (``nan``: no quote), so an ex-dividend gap is
 not a fall. ``net_return_pct`` of a sale is ``growth x (1 - sell cost) / (1 + buy cost) - 1``;
@@ -55,6 +56,9 @@ class Session:
     is_review_day: bool = False
     rank: int | None = None  # in the trade's setup on a review day; None: not ranked
     close: float | None = None  # unadjusted, only recorded
+    # Trading days ``ret`` covers. Above 1 the stored history lacks sessions in between: the
+    # daily limit says nothing about such a move.
+    days: int = 1
     # Adjusted closes up to today, oldest first; needed by a ``ma_break`` exit only.
     levels: Sequence[float] | np.ndarray = ()
 
@@ -102,9 +106,20 @@ class Trade:
         return self.state not in ("pending", "open")
 
 
-def new_trade(setup: str, symbol: str, review_date: date) -> Trade:
-    """A listed stock on a review day. Advance it with that day's session first."""
-    return Trade(setup=setup, symbol=symbol, review_date=review_date)
+def new_trade(
+    setup: str,
+    symbol: str,
+    review_date: date,
+    *,
+    last_day: date | None = None,
+    waited: int = 0,
+) -> Trade:
+    """A listed stock before its first session. By default that is the review day (or the next
+    session); a trade decided later starts after ``last_day``, ``waited`` sessions after the
+    review day."""
+    return Trade(
+        setup=setup, symbol=symbol, review_date=review_date, last_day=last_day, waited=waited
+    )
 
 
 def net_return_pct(trade: Trade, cost: TradeCost) -> float:
@@ -129,19 +144,24 @@ def advance_trade(
     return _advance_open(trade, session, rulebook, ignore_market)
 
 
-def review_close(
-    trade: Trade, session: Session, rulebook: Rulebook, *, ignore_market: bool = False
-) -> Trade:
-    """An open trade judged again after its newest session turned out to be a review day (a
-    week that ended early is only known to have ended later). Changes the clock and the
-    order only; every other trade, or session, is returned unchanged."""
-    if trade.state != "open" or trade.last_day != session.day:
-        return trade
-    return _after_close(trade, session, rulebook, ignore_market)
-
-
 def _quoted(session: Session) -> bool:
     return math.isfinite(session.ret)
+
+
+def _limit(session: Session) -> int:
+    """1: locked at limit-up, -1: at limit-down, 0: tradable (or it cannot be told)."""
+    if session.days > 1 or abs(session.ret) < LIMIT_MOVE:
+        return 0
+    return 1 if session.ret > 0 else -1
+
+
+def _comparable(session: Session) -> bool:
+    """Whether the move is possible within the daily limits of the days it covers."""
+    return (
+        (1 - MAX_DAILY_MOVE) ** session.days
+        <= 1 + session.ret
+        <= (1 + MAX_DAILY_MOVE) ** session.days
+    )
 
 
 def _close_of(session: Session) -> float | None:
@@ -160,7 +180,7 @@ def _advance_pending(
         trade.signal_date is not None
         and waited <= valid
         and _quoted(session)
-        and session.ret < LIMIT_MOVE
+        and _limit(session) <= 0
     ):
         entered = replace(
             trade,
@@ -182,7 +202,7 @@ def _advance_open(
     trade: Trade, session: Session, rulebook: Rulebook, ignore_market: bool
 ) -> Trade:
     quoted = _quoted(session)
-    if quoted and abs(session.ret) > MAX_DAILY_MOVE:
+    if quoted and not _comparable(session):
         # Beyond the daily limit: the prices before and after are not comparable.
         return replace(
             trade, state="void", last_day=session.day, order=None, net_return_pct=None
@@ -204,7 +224,7 @@ def _advance_open(
     if trade.missing >= NO_QUOTE_SESSIONS:
         rest = 1 - sum(sale.fraction for sale in trade.sales)
         return _sell(trade, ExitSignal("no_quote", rest), session.day, rulebook)
-    if trade.order is not None and quoted and session.ret > -LIMIT_MOVE:
+    if trade.order is not None and quoted and _limit(session) >= 0:
         trade = _sell(trade, trade.order, session.day, rulebook)
         if trade.finished:
             return trade
@@ -351,17 +371,25 @@ class History:
     closes: Mapping[str, np.ndarray] = field(default_factory=dict)  # unadjusted, optional
     # Per review day, the listed symbols an avoid rule keeps out.
     avoided: Mapping[date, Collection[str]] = field(default_factory=dict)
+    # The session after whose close a review day was known to be one; absent: that day itself.
+    known_on: Mapping[date, date] = field(default_factory=dict)
+    # Trading days each session's return covers (``Session.days``); empty: always one.
+    spans: Sequence[int] = ()
 
 
 def replay(rulebook: Rulebook, history: History, *, ignore_market: bool = False) -> list[Trade]:
     """Every trade of every setup, in the order opened. A stock is not opened again in the same
-    setup while its trade is unfinished. ``ignore_market`` is the comparison: only the lists of
-    review days on which the market rule said no, bought anyway."""
+    setup while its trade is unfinished; a new list replaces the older one, so a stock the
+    market never allowed to be bought from that one is dropped. ``ignore_market`` is the
+    comparison: only the lists that came out while the market rule said no, bought anyway."""
     lists = {setup.key: history.ranks.get(setup.key, {}) for setup in rulebook.setups}
-    review_days = set().union(*lists.values())
+    # Session -> the review days first known after its close, oldest first (rarely two).
+    due: dict[date, list[date]] = {}
+    for review in sorted(set().union(*lists.values())):
+        due.setdefault(history.known_on.get(review, review), []).append(review)
     wants_levels = any(isinstance(rule, MaBreakExit) for rule in rulebook.exits)
     levels: dict[str, tuple[int, np.ndarray]] = {}
-    trades: list[Trade] = []
+    trades: list[Trade | None] = []  # None: dropped before it could be bought
     unfinished: dict[tuple[str, str], int] = {}  # (setup, symbol) -> place in ``trades``
     previous_review: date | None = None
 
@@ -369,7 +397,7 @@ def replay(rulebook: Rulebook, history: History, *, ignore_market: bool = False)
         symbol = trade.symbol
         series = history.returns.get(symbol)
         closes = history.closes.get(symbol)
-        ranked = lists[trade.setup].get(day)
+        ranked = lists[trade.setup].get(due[day][-1]) if day in due else None
         held: np.ndarray | tuple[()] = ()
         if wants_levels and series is not None:
             if symbol not in levels:
@@ -383,6 +411,7 @@ def replay(rulebook: Rulebook, history: History, *, ignore_market: bool = False)
             is_review_day=ranked is not None,
             rank=None if ranked is None else ranked.get(symbol),
             close=None if closes is None else float(closes[index]),
+            days=history.spans[index] if history.spans else 1,
             levels=held,
         )
 
@@ -399,32 +428,31 @@ def replay(rulebook: Rulebook, history: History, *, ignore_market: bool = False)
             del unfinished[key]
 
     for index, day in enumerate(history.sessions):
+        opening: date | None = None  # the entry list that is new today
+        for review in due.get(day, ()):
+            if is_entry_review(rulebook.entry, review, previous_review):
+                opening = review
+            previous_review = review
+        if opening is not None:
+            for key, place in list(unfinished.items()):
+                if trades[place].state == "pending" and not trades[place].signalled:
+                    trades[place] = None
+                    del unfinished[key]
         for key in list(unfinished):
             step(key, index, day)
-        if day not in review_days:
+        if opening is None or (ignore_market and history.exposure[index] > 0):
             continue
-        opens = is_entry_review(rulebook.entry, day, previous_review)
-        previous_review = day
-        if not opens or (ignore_market and history.exposure[index] > 0):
-            continue
-        avoided = history.avoided.get(day, ())
+        avoided = history.avoided.get(opening, ())
         for setup in rulebook.setups:
-            ranked = lists[setup.key].get(day, {})
+            ranked = lists[setup.key].get(opening, {})
             for symbol, rank in sorted(ranked.items(), key=lambda item: (item[1], item[0])):
                 key = (setup.key, symbol)
-                if rank > setup.top_n or symbol in avoided:
+                if rank > setup.top_n or symbol in avoided or key in unfinished:
                     continue
-                if key in unfinished:
-                    held_trade = trades[unfinished[key]]
-                    # Never bought and never allowed to be: the newer list replaces it.
-                    if held_trade.state != "pending" or held_trade.signalled:
-                        continue
-                    trades[unfinished[key]] = new_trade(setup.key, symbol, day)
-                else:
-                    unfinished[key] = len(trades)
-                    trades.append(new_trade(setup.key, symbol, day))
+                unfinished[key] = len(trades)
+                trades.append(new_trade(setup.key, symbol, opening))
                 step(key, index, day)
-    return trades
+    return [trade for trade in trades if trade is not None]
 
 
 def _levels(returns: np.ndarray) -> tuple[int, np.ndarray]:

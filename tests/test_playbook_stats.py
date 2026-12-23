@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -16,7 +16,7 @@ from strategy_lab_support import DAYS, GOOD_SPEC, ME, NOW, series, study_service
 
 from quant_signal.application.factor_study import study_rules
 from quant_signal.application.factor_study_inputs import snapshot_definition
-from quant_signal.application.playbook_stats import compute_playbook_stats
+from quant_signal.application.playbook_stats import _Inputs, compute_playbook_stats, replay_history
 from quant_signal.application.screener import PRESET_BY_KEY, VERSION
 from quant_signal.application.strategy_lab import MarketCache, StrategyLab, run_next_strategy
 from quant_signal.domain.market_position import IndexClose
@@ -137,6 +137,15 @@ async def test_active_and_shadow_rules_are_computed_once(repo, monkeypatch, capl
     changed = rulebook(min_turnover=60_000_000)
     assert await compute(repo, [changed, BOOKS[1]]) == 1
     assert await stored(repo, changed) is not None
+
+
+def test_the_replay_knows_late_reviews_and_days_missing_from_the_history() -> None:
+    # Thursday 2026-12-10 ended its week without notice; Tuesday the 15th is not stored.
+    days = [date(2026, 12, day) for day in (7, 8, 9, 10, 14, 16, 17, 18)]
+    book = BOOKS[0]
+    history = replay_history(_Inputs(book, np.ones(len(days))), days, {})
+    assert history.known_on == {days[3]: days[4], days[7]: days[7]}
+    assert list(history.spans) == [1, 1, 1, 1, 2, 2, 1, 1]
 
 
 async def test_a_new_batch_is_computed_again(repo) -> None:

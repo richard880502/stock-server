@@ -197,6 +197,43 @@ def test_a_move_beyond_the_daily_limit_voids_the_trade():
     assert (trade.state, trade.net_return_pct) == ("void", None)
 
 
+def test_a_return_over_several_days_is_not_judged_by_one_days_limit():
+    h = history([0.0, 0.12, 0.0, 0.2, -0.12, 0.0], exposure=[1, 1, 1, 0, 0, 0])
+    held = History(**{**h.__dict__, "spans": [1, 2, 1, 2, 2, 1]})
+    trade = only(replay(rulebook(), held))
+    # +12% over two days is no limit-up lock, +20% is possible, -12% is no limit-down lock.
+    assert (trade.entry_date, trade.exit_date) == (h.sessions[1], h.sessions[4])
+    assert trade.net_return_pct == pytest.approx((1.2 * 0.88 * RATIO - 1) * 100)
+    # +30% in two days is still impossible.
+    jump = history([0.0, 0.0, 0.3, 0.0])
+    odd = History(**{**jump.__dict__, "spans": [1, 1, 2, 1]})
+    assert only(replay(rulebook(), odd)).state == "void"
+
+
+def test_a_list_known_a_session_late_is_not_used_before_that():
+    # Session 3 was a review day, which only session 4 showed.
+    h = history([0.0] * 9, ranks={0: 1, 3: None, 5: 1})
+    late = {h.sessions[3]: h.sessions[4]}
+    sold, bought = replay(rulebook(), History(**{**h.__dict__, "known_on": late}))
+    assert sold.exit_date == h.sessions[5]
+    assert bought.review_date == h.sessions[5]
+    h = history([0.0] * 9, ranks={3: 1})
+    trade = only(replay(rulebook(), History(**{**h.__dict__, "known_on": late})))
+    assert (trade.review_date, trade.signal_date, trade.entry_date) == (
+        h.sessions[3],
+        h.sessions[4],
+        h.sessions[5],
+    )
+    # Its validity still counts from the review day.
+    off = [0.0] * 7 + [1.0] * 2
+    h = history([0.0] * 9, ranks={3: 1}, exposure=off)
+    trade = only(replay(rulebook(), History(**{**h.__dict__, "known_on": late})))
+    assert trade.signal_date == h.sessions[7]
+    h = history([0.0] * 10, ranks={3: 1}, exposure=[0.0] * 8 + [1.0] * 2)
+    trade = only(replay(rulebook(), History(**{**h.__dict__, "known_on": late})))
+    assert (trade.state, trade.signal_date) == ("unfilled", None)
+
+
 def test_rank_drop_is_checked_on_review_days_only():
     h = history([0.0] * 9, ranks={0: 1, 3: 2, 6: 3})
     trade = only(replay(rulebook(), h))

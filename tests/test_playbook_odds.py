@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tracemalloc
 from datetime import date, timedelta
 
 import numpy as np
@@ -159,3 +160,34 @@ def test_baseline_buys_the_universe_on_the_same_dates():
     second = (1.21 + 0.95) / 2 * ratio - 1
     assert done.baseline_pct == pytest.approx(50 * (first + second))
     assert skipped.baseline_pct is None
+
+
+def test_the_baseline_of_a_long_history_stays_small_in_memory():
+    """Production has about 250 review days of 700 liquid stocks over 1,900 sessions; one
+    full table per review day would be 2.9 GB."""
+    count, stocks, reviews = 1900, 700, 250
+    sessions = [date(2019, 1, 1) + timedelta(days=i) for i in range(count)]
+    block = np.zeros((stocks, count))
+    returns = {str(i): block[i] for i in range(stocks)}
+    trades, universe = [], {}
+    for place in range(reviews):
+        first = place * 7
+        review = sessions[first]
+        universe[review] = tuple(returns)
+        trades.append(
+            Trade(
+                setup="s",
+                symbol="1",
+                review_date=review,
+                state="closed",
+                entry_date=sessions[first + 1],
+                sales=(Sale(sessions[first + 60], 1.0, 1.0, "x"),),
+                last_day=sessions[first + 60],
+            )
+        )
+    tracemalloc.start()
+    done = with_baseline(trades, sessions, returns, universe, TradeCost(buy_pct=0, sell_pct=0))
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert [trade.baseline_pct for trade in done] == [0.0] * reviews
+    assert peak < 50_000_000

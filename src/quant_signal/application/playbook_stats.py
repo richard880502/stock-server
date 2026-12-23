@@ -14,7 +14,7 @@ import asyncio
 import logging
 import time
 from bisect import bisect_right
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
@@ -27,6 +27,7 @@ from quant_signal.application.playbook import (
     packaged_rulebooks,
     rank_setup,
     review_days,
+    review_known_on,
 )
 from quant_signal.application.strategy_lab import (
     Market,
@@ -38,6 +39,7 @@ from quant_signal.application.strategy_lab import (
 from quant_signal.domain.playbook import OddsSet, PlaybookStats, Rulebook
 from quant_signal.quant import playbook_rules as rules
 from quant_signal.quant.market_position import unbroken_tail
+from quant_signal.quant.paper_calendar import trading_days_between
 from quant_signal.quant.playbook_odds import evidence_grade, summarize, with_baseline
 from quant_signal.quant.playbook_replay import History
 from quant_signal.quant.playbook_replay import replay as replay_rulebook
@@ -134,20 +136,37 @@ def _add_day(todo: Sequence[_Inputs], day: date, payload: bytes, known: set[str]
         inputs.universe[day] = tuple(liquid_symbols(rulebook, rows))
 
 
+def replay_history(
+    inputs: _Inputs, sessions: Sequence[date], returns: Mapping[str, np.ndarray]
+) -> History:
+    """What the replay of one rulebook reads. The lab's sessions are the days both markets
+    published completely, so one of them may stand for more than one trading day."""
+    return History(
+        sessions=sessions,
+        returns=returns,
+        exposure=inputs.exposure[: len(sessions)],
+        ranks=inputs.ranks,
+        avoided=inputs.avoided,
+        known_on=review_known_on(sessions),
+        spans=[1]
+        + [
+            max(trading_days_between(before, day), 1)
+            for before, day in zip(sessions, sessions[1:], strict=False)
+        ],
+    )
+
+
 def _odds_sets(
     inputs: _Inputs, market: Market, *, ignore_market: bool
 ) -> dict[str, tuple[Any, str | None]]:
     """(odds, evidence grade) per setup key of one replay."""
     rulebook = inputs.rulebook
-    history = History(
-        sessions=market.sessions,
-        returns=market.daily,
-        exposure=inputs.exposure,
-        ranks=inputs.ranks,
-        avoided=inputs.avoided,
-    )
     trades = with_baseline(
-        replay_rulebook(rulebook, history, ignore_market=ignore_market),
+        replay_rulebook(
+            rulebook,
+            replay_history(inputs, market.sessions, market.daily),
+            ignore_market=ignore_market,
+        ),
         market.sessions,
         market.daily,
         inputs.universe,

@@ -156,8 +156,22 @@ def test_revenue_day_is_the_first_review_after_the_tenth():
         if rules.is_entry_review(entry, day, previous)
     ]
     assert opened == [date(2025, 1, 17), date(2025, 2, 14)]
+    # A history that starts late in a month does not know whether that month's list is out.
+    assert not rules.is_entry_review(entry, date(2020, 3, 27), None)
+    assert rules.is_entry_review(entry, date(2020, 4, 17), date(2020, 4, 10))
+    assert rules.is_entry_review(entry, date(2020, 4, 17), None)
     weekly = EntryRule(trigger="weekly_review", valid_sessions=5)
     assert all(rules.is_entry_review(weekly, day, None) for day in reviews)
+
+
+def test_the_words_about_the_list_follow_the_trigger():
+    weekly = EntryRule(trigger="weekly_review", valid_sessions=5)
+    monthly = EntryRule(trigger="revenue_day", valid_sessions=5)
+    assert "每週" in rules.describe_refresh(weekly) and "每月" in rules.describe_refresh(monthly)
+    assert rules.describe_listed(weekly, 1) == "本週新上榜"
+    assert rules.describe_listed(monthly, 1) == "本月新上榜"
+    assert "3 週" in rules.describe_listed(weekly, 3)
+    assert "3 個月" in rules.describe_listed(monthly, 3)
 
 
 def context(**changes) -> rules.ExitContext:

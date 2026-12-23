@@ -36,13 +36,13 @@ from quant_signal.application.playbook import (
     rank_setup,
     review_days,
 )
-from quant_signal.application.playbook_stats import _add_day, _exposure, _Inputs
+from quant_signal.application.playbook_stats import _add_day, _exposure, _Inputs, replay_history
 from quant_signal.application.screener import PRESET_BY_KEY, snapshot_value
 from quant_signal.application.strategy_lab import load_market, panel_state
 from quant_signal.domain.playbook import AlwaysMarket, Rulebook
 from quant_signal.domain.tw_trading import MAX_DAILY_MOVE
 from quant_signal.quant import playbook_rules as rules
-from quant_signal.quant.playbook_replay import LIMIT_MOVE, History, is_entry_review, replay
+from quant_signal.quant.playbook_replay import LIMIT_MOVE, is_entry_review, replay
 from quant_signal.quant.strategy_panel import decode_day
 
 # The research engine's own liquidity floor (arena.MIN_TURNOVER).
@@ -164,14 +164,7 @@ async def export_replay(
 
     sessions = market.sessions[:stop]
     returns = {symbol: series[:stop] for symbol, series in market.daily.items()}
-    history = History(
-        sessions=sessions,
-        returns=returns,
-        exposure=exposure[:stop],
-        ranks=inputs.ranks,
-        avoided=inputs.avoided,
-    )
-    trades = replay(rulebook, history)
+    trades = replay(rulebook, replay_history(inputs, sessions, returns))
 
     events = []
     for symbol, series in returns.items():

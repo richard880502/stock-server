@@ -39,37 +39,49 @@ def with_baseline(
     """The trades with ``baseline_pct``: what buying every liquid stock of the trade's review
     day in equal parts would have returned, bought and sold (in the same parts) on the trade's
     dates, at the same costs. A stock without a quote on the entry day could not be bought;
-    a later gap keeps its last price. ``returns`` are aligned to ``sessions``."""
+    a later gap keeps its last price. ``returns`` are aligned to ``sessions``.
+
+    One review day's table is held at a time, and only for the sessions its trades span: the
+    whole history has hundreds of review days with hundreds of stocks each."""
     position = {day: index for index, day in enumerate(sessions)}
     ratio = (1 - cost.sell_pct / 100) / (1 + cost.buy_pct / 100)
-    lists: dict[date, tuple[np.ndarray, np.ndarray]] = {}  # (quoted, chained growth)
-
-    def of_day(day: date) -> tuple[np.ndarray, np.ndarray]:
-        if day not in lists:
-            symbols = sorted(universe.get(day, ()))
-            rows = [returns[symbol] for symbol in symbols if symbol in returns]
-            table = np.array(rows, dtype=float).reshape(len(rows), len(sessions))
-            lists[day] = (np.isfinite(table), np.cumprod(1.0 + np.nan_to_num(table), axis=1))
-        return lists[day]
-
-    result = []
-    for trade in trades:
-        value: float | None = None
+    by_review: dict[date, list[int]] = {}
+    for place, trade in enumerate(trades):
         if trade.entry_date is not None and trade.state in ("open", "closed"):
-            entry = position[trade.entry_date]
-            quoted, chain = of_day(trade.review_date)
-            bought = quoted[:, entry] if len(quoted) else np.zeros(0, dtype=bool)
-            if bought.any():
-                parts = [(sale.fraction, sale.day) for sale in trade.sales]
-                rest = 1 - sum(fraction for fraction, _day in parts)
-                if rest > 1e-9:
-                    parts.append((rest, trade.last_day))
-                value = 0.0
-                for fraction, day in parts:
-                    held = chain[bought, position[day]] / chain[bought, entry]
-                    value += fraction * float(held.mean() * ratio - 1) * 100
-        result.append(replace(trade, baseline_pct=value))
-    return result
+            by_review.setdefault(trade.review_date, []).append(place)
+
+    values: list[float | None] = [None] * len(trades)
+    for review, places in by_review.items():
+        parts = {place: _parts(trades[place]) for place in places}
+        first = min(position[trades[place].entry_date] for place in places)
+        last = max(position[day] for found in parts.values() for _, day in found)
+        rows = [
+            returns[symbol][first : last + 1]
+            for symbol in sorted(universe.get(review, ()))
+            if symbol in returns
+        ]
+        table = np.array(rows, dtype=float).reshape(len(rows), last + 1 - first)
+        chain = np.cumprod(1.0 + np.nan_to_num(table), axis=1)
+        for place in places:
+            entry = position[trades[place].entry_date] - first
+            bought = np.isfinite(table[:, entry])
+            if not bought.any():
+                continue
+            value = 0.0
+            for fraction, day in parts[place]:
+                held = chain[bought, position[day] - first] / chain[bought, entry]
+                value += fraction * float(held.mean() * ratio - 1) * 100
+            values[place] = value
+    return [replace(trade, baseline_pct=value) for trade, value in zip(trades, values, strict=True)]
+
+
+def _parts(trade: Trade) -> list[tuple[float, date]]:
+    """(fraction, day) of each sale; what is still held counts at the newest session."""
+    parts = [(sale.fraction, sale.day) for sale in trade.sales]
+    rest = 1 - sum(fraction for fraction, _ in parts)
+    if rest > 1e-9:
+        parts.append((rest, trade.last_day))
+    return parts
 
 
 def _counted(trades: Sequence[Trade]) -> list[Trade]:
@@ -161,6 +173,7 @@ def summarize(trades: Sequence[Trade], *, designed_on: date) -> Odds | None:
         entry_dates=len(days),
         unfilled=sum(1 for trade in trades if trade.state == "unfilled" and trade.signalled),
         open_trades=sum(1 for trade in counted if trade.state == "open"),
+        void=sum(1 for trade in trades if trade.state == "void"),
         win_rate_pct=_rounded(np.mean(values > 0) * 100),
         avg_win_pct=_rounded(avg_win),
         avg_loss_pct=_rounded(avg_loss),
