@@ -100,7 +100,7 @@ async def run_forever() -> None:
         from quant_signal.workers import social as social_worker
 
         jobs.append(asyncio.create_task(social_worker.run_forever(), name="social-ptt"))
-    if settings.advice_review_enabled:
+    if settings.advice_review_enabled or settings.playbook_enabled:
         from quant_signal.workers import advice as advice_worker
 
         jobs.append(asyncio.create_task(advice_worker.run_forever(), name="advice-review"))

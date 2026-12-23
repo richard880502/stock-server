@@ -168,6 +168,12 @@ def install_playbook(app, get_repository: Callable) -> None:
             symbol = await _listed_symbol(repository, user_id, symbol)
         except StockNotFound as exc:
             raise _not_found(exc) from exc
+        held = {item.symbol for item in await repository.list_playbook_holdings(user_id)}
+        limit = get_settings().playbook_max_holdings
+        if symbol not in held and len(held) >= limit:
+            raise HTTPException(
+                status_code=409, detail=f"最多標記 {limit} 檔持股，請先移除已賣出的再新增"
+            )
         holding = Holding(
             user_id=user_id,
             symbol=symbol,

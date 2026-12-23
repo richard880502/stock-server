@@ -159,6 +159,7 @@ class Settings(BaseSettings):
     quota_sync_per_day: int = Field(default=50, ge=0)
     quota_backtest_per_day: int = Field(default=50, ge=0)
     watchlist_max_items: int = Field(default=25, ge=1, le=500)
+    playbook_max_holdings: int = Field(default=50, ge=1, le=500)
     dashboard_api_key: SecretStr = SecretStr("")
     quotes_enabled: bool = False
     quotes_redis_url: SecretStr = SecretStr("redis://127.0.0.1:6379/0")

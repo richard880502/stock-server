@@ -228,6 +228,23 @@ def test_both_compose_files_pass_the_settings_to_the_app(name) -> None:
     assert "PLAYBOOK_DEBATE_ENABLED: ${PLAYBOOK_DEBATE_ENABLED:-false}" in app_env
 
 
+@pytest.mark.parametrize("name", ["api", "mcp", "worker", "quotes"])
+def test_the_split_deployment_can_switch_the_playbook_too(name) -> None:
+    path = ROOT / "deploy" / "coolify" / "split" / f"{name}.yml"
+    text = path.read_text(encoding="utf-8")
+    assert "PLAYBOOK_ENABLED: ${PLAYBOOK_ENABLED:-true}" in text
+    if name in ("api", "mcp"):
+        assert "PLAYBOOK_DEBATE_ENABLED: ${PLAYBOOK_DEBATE_ENABLED:-false}" in text
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.coolify.yml"])
+def test_the_ingest_service_gets_the_switch(name) -> None:
+    """The daily record runs in ``quotes``, which has an environment of its own."""
+    text = (ROOT / name).read_text(encoding="utf-8")
+    quotes = text.split("\n  quotes:\n", 1)[1].split("\n  postgres:\n", 1)[0]
+    assert "PLAYBOOK_ENABLED: ${PLAYBOOK_ENABLED:-true}" in quotes
+
+
 # --------------------------------------------------------------------------- storage
 # ``repo`` is a PlaybookRepository; ``tag`` keeps rows of one run apart in a shared database.
 
@@ -312,6 +329,13 @@ async def check_trades(repo, tag: str) -> None:
     assert await repo.list_playbook_trades(rulebook_id=tag, state="closed") == ([older], 1)
     assert await repo.list_playbook_trades(rulebook_id=tag, symbol="2345.TW") == ([older], 1)
     assert await repo.list_playbook_trades(rulebook_id=tag, setup="chips") == ([], 0)
+    # The same trades without the stored evidence and rulebook.
+    assert await repo.list_playbook_results(rulebook_id=tag) == [t.public() for t in trades]
+    assert await repo.list_playbook_results(rulebook_id=tag, version=1, book="live") == [
+        first.public(),
+        older.public(),
+    ]
+    assert await repo.list_playbook_results(rulebook_id=tag, setup="chips") == []
     unfinished = [
         t for t in await repo.list_unfinished_playbook_trades() if t.rulebook_id == tag
     ]

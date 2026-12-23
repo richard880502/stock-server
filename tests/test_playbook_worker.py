@@ -16,7 +16,9 @@ EVENING = datetime(2026, 12, 18, 20, tzinfo=ZoneInfo("Asia/Taipei"))
 
 
 class Harness:
-    def __init__(self, monkeypatch, *, advice_error=None, ledger_error=None, enabled=True):
+    def __init__(
+        self, monkeypatch, *, advice_error=None, ledger_error=None, enabled=True, review=True
+    ):
         self.calls: list[str] = []
         self.sessions = 0
         harness = self
@@ -53,7 +55,11 @@ class Harness:
         monkeypatch.setattr(worker, "PlaybookService", Service)
         monkeypatch.setattr(worker, "PlaybookLedger", Ledger)
         monkeypatch.setattr(
-            worker, "get_settings", lambda: Settings(_env_file=None, playbook_enabled=enabled)
+            worker,
+            "get_settings",
+            lambda: Settings(
+                _env_file=None, playbook_enabled=enabled, advice_review_enabled=review
+            ),
         )
 
     @asynccontextmanager
@@ -84,6 +90,12 @@ async def test_switched_off_the_playbook_is_not_touched(monkeypatch):
     harness = Harness(monkeypatch, enabled=False)
     await harness.tick()
     assert harness.calls == ["advice"]
+
+
+async def test_the_playbook_runs_without_the_advice_review(monkeypatch):
+    harness = Harness(monkeypatch, review=False)
+    await harness.tick()
+    assert harness.calls == ["build", "ledger", "build"]
 
 
 async def test_nothing_runs_while_the_market_is_open(monkeypatch):

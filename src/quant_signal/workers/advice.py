@@ -3,8 +3,8 @@
 Every 30 minutes, outside the trading session, it measures stored AI advice against the
 prices we already hold (``AdviceReconciler``), then stores the playbook's day and brings its
 record up to it (``PlaybookService.build_day``, ``PlaybookLedger``). DB only: no network, no
-model calls. The two jobs fail separately: a failure is logged and retried on the next round;
-it never touches the price sync or the collector.
+model calls. Each job has its own switch, and they fail separately: a failure is logged and
+retried on the next round; it never touches the price sync or the collector.
 """
 
 from __future__ import annotations
@@ -26,6 +26,8 @@ SESSION_RECHECK_SECONDS = 60  # while the session is open, look again soon
 
 
 async def _review_advice(now: datetime, open_repo) -> None:
+    if not get_settings().advice_review_enabled:
+        return
     async with open_repo() as repository:
         stats = await AdviceReconciler(repository).run(now)
     logger.info("advice review: %s", stats)

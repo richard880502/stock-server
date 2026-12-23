@@ -184,6 +184,15 @@ def test_holding_input_is_checked(client) -> None:
     assert client.repo.playbook_holdings == {}
 
 
+def test_the_number_of_holdings_is_limited(client) -> None:
+    _sign_in(client, "a@x.com")
+    client.settings.playbook_max_holdings = 1
+    assert _hold(client, A).status_code == 200
+    refused = _hold(client, "2222.TW")
+    assert refused.status_code == 409 and "最多標記 1 檔" in refused.json()["detail"]
+    assert _hold(client, A, cost_price=1).status_code == 200  # changing one is no new one
+
+
 def test_the_cost_price_stays_out_of_logs_and_shared_answers(client, caplog) -> None:
     caplog.set_level(logging.DEBUG)
     _sign_in(client, "a@x.com")
