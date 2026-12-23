@@ -142,11 +142,11 @@ def signal_alert(
     label = SIGNAL_LABEL[now_action]
     if dropped:
         text = (
-            f"量化訊號從買進前一個交易日的「{SIGNAL_LABEL[open_action or '']}」"
+            f"技術訊號從買進前一個交易日的「{SIGNAL_LABEL[open_action or '']}」"
             f"（{open_score:.0f} 分）降到「{label}」（{now_score:.0f} 分）。"
         )
     else:
-        text = f"量化訊號目前是「{label}」（{now_score:.0f} 分）。"
+        text = f"技術訊號目前是「{label}」（{now_score:.0f} 分）。"
     return Alert("signal_turn", severity, text)
 
 

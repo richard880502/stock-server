@@ -17,22 +17,23 @@ export const marketFactorLabels: Record<keyof MarketEnvironment["factors"], stri
   leverage_quality: "槓桿品質",
 };
 
-export const actionCopy: Record<SignalAction, { label: string; guide: string }> = {
+/** The server's name for each score band; quant/paper_review.py and paper_proposal.py use the same words. */
+export const actionCopy: Record<SignalAction, { label: string; band: string }> = {
   increase: {
     label: "偏多配置",
-    guide: "訊號支持偏多，但仍應等待價格確認並依風險承受度調整曝險。",
+    band: "70 分以上",
   },
   hold: {
     label: "維持觀察",
-    guide: "多空證據尚未形成壓倒性方向，保留部位並等待條件確認。",
+    band: "50 分以上、未滿 70 分",
   },
   reduce: {
     label: "降低風險",
-    guide: "這檔股票的技術面轉弱，優先控制曝險，避免在波動擴張時增加部位。",
+    band: "35 分以上、未滿 50 分",
   },
   avoid: {
     label: "暫停進場",
-    guide: "目前風險報酬不具優勢，等待訊號回到可接受區間。",
+    band: "未滿 35 分",
   },
 };
 
@@ -42,6 +43,14 @@ export const signalScoreCopy = {
   score: "訊號分數",
   note: "僅供參考，不是進出場結論。",
 };
+
+/** Which band the score falls in, said as a description and never as an instruction. */
+export const scoreBandText = (action: SignalAction): string =>
+  `分數區間：${actionCopy[action].label}（${actionCopy[action].band}）。只描述這檔股票近期的價量，不看大盤進退場，也不是買賣建議。`;
+
+/** Tooltip of the small score badges, which have no room for the note. */
+export const scoreBadgeTitle = (score: number, asOf: string): string =>
+  `${signalScoreCopy.score} ${score.toFixed(0)}（${asOf}）。${signalScoreCopy.note}`;
 
 export const regimeCopy: Record<Regime, string> = {
   risk_on: "Risk-on",
@@ -63,13 +72,6 @@ export const regimeTone: Record<Regime, Tone> = {
   risk_on: "up",
   neutral: "flat",
   risk_off: "down",
-};
-
-export const actionTone: Record<SignalAction, Tone> = {
-  increase: "up",
-  hold: "flat",
-  reduce: "down",
-  avoid: "down",
 };
 
 export const stanceCopy: Record<Judgement["stance"], { label: string; tone: Tone }> = {

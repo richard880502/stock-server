@@ -110,7 +110,7 @@ export function AiRail({
     <aside className={variant === "terminal" ? "terminal-ai ai-rail" : "ai-rail ai-rail-page"} aria-label="AI 交易建議">
       <header className="ai-head">
         <h2>AI 交易建議</h2>
-        <span className="ai-model mono" title={configured ? (llmStatus?.model ?? undefined) : undefined}>{configured ? (llmStatus?.model ?? "LLM") : "量化訊號"}</span>
+        <span className="ai-model mono" title={configured ? (llmStatus?.model ?? undefined) : undefined}>{configured ? (llmStatus?.model ?? "LLM") : "技術訊號"}</span>
       </header>
 
       {showSignal && (
@@ -130,7 +130,7 @@ export function AiRail({
         </h3>
 
         {unconfigured ? (
-          <p className="ai-empty">LLM 尚未設定；量化訊號不受影響。後端設定模型後，這裡會提供 AI 判讀與多空辯論。</p>
+          <p className="ai-empty">LLM 尚未設定；技術訊號不受影響。後端設定模型後，這裡會提供 AI 判讀與多空辯論。</p>
         ) : (
           <>
             <div className="ai-actions">

@@ -5,7 +5,6 @@
    ====================================================================== */
 
 .hero {
-  --hero-tone: var(--tone, var(--text-3));
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) minmax(16rem, 1fr);
@@ -18,13 +17,13 @@
   overflow: hidden;
 }
 
-/* Tone stripe: direction colour plus an icon and label in the heading, never colour alone. */
+/* Neutral stripe: the score is a reference, so it carries no direction colour. */
 .hero::before {
   content: "";
   position: absolute;
   inset: 0 auto 0 0;
   width: 5px;
-  background: var(--hero-tone);
+  background: var(--text-3);
 }
 
 .hero-main {
@@ -64,23 +63,9 @@
 }
 
 .hero-action {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  font-size: clamp(2.25rem, 1.6rem + 2.6vw, 3.5rem);
-  line-height: 1.1;
-  letter-spacing: -0.02em;
-  color: var(--hero-tone);
-}
-
-.hero-action-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: clamp(2.25rem, 1.8rem + 1.6vw, 3rem);
-  height: clamp(2.25rem, 1.8rem + 1.6vw, 3rem);
-  border-radius: var(--radius-md);
-  background: var(--tone-soft, var(--flat-soft));
+  font-size: var(--text-xl);
+  line-height: 1.2;
+  color: var(--text);
 }
 
 .hero-guide {
@@ -112,19 +97,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-}
-
-.hero-score-line {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-}
-
-.hero-score-num {
-  font-size: var(--text-hero);
-  font-weight: var(--weight-strong);
-  line-height: 1;
-  letter-spacing: -0.03em;
 }
 
 .hero-score-max {

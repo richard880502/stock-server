@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { SignalSection } from "@/features/terminal/ai-parts";
+import { QuoteHeader } from "@/features/terminal/quote-header";
+import type { LiveState } from "@/features/terminal/types";
 import type { Regime, Signal } from "@/lib/api/types";
 import { FactorsCard } from "./evidence-cards";
 import { VerdictHero } from "./verdict-hero";
@@ -40,5 +42,24 @@ describe("a stock's own score", () => {
       expect(out).toContain("不是進出場結論");
       expect(out).not.toContain("綜合分數");
     }
+  });
+
+  it("leads with the number; the band is a description, not an instruction", () => {
+    for (const out of views("risk_off")) {
+      expect(out).toContain("分數區間：降低風險（35 分以上、未滿 50 分）");
+      expect(out).toContain("不看大盤進退場，也不是買賣建議");
+      expect(out).not.toMatch(/控制曝險|<strong[^>]*>降低風險|tone-(up|down)/);
+    }
+    const [hero] = views("risk_off");
+    expect(hero.match(/<h2[\s\S]*?<\/h2>/)?.[0].replace(/<[^>]*>/g, "")).toBe("2330.TW：訊號分數 38 / 100");
+  });
+
+  it("shows a neutral, named score in the quote header badge", () => {
+    const out = renderToStaticMarkup(
+      <QuoteHeader symbol="2330.TW" name="台積電" signal={signal("neutral")} live={{ enabled: false, status: "idle", quotes: new Map() } as unknown as LiveState} />,
+    );
+    expect(out).toContain(">訊號 38</span>");
+    expect(out).toContain('title="訊號分數 38（2026-11-27）。僅供參考，不是進出場結論。"');
+    expect(out).not.toMatch(/降低風險|確定性訊號/);
   });
 });

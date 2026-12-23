@@ -308,7 +308,7 @@ export function QuickStockPanel({
           <InfoIcon className="notice-icon" size={20} />
           <div className="notice-body" role="status">
             <strong>這檔 ETF 目前只有官方日行情</strong>
-            <p>尚未追蹤它的歷史行情，所以沒有量化訊號、回測與波動範圍；財報與籌碼資料不適用 ETF。仍可在模擬交易下單。</p>
+            <p>尚未追蹤它的歷史行情，所以沒有技術訊號、回測與波動範圍；財報與籌碼資料不適用 ETF。仍可在模擬交易下單。</p>
           </div>
         </div>
       ) : (

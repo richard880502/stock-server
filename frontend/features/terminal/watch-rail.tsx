@@ -6,7 +6,7 @@ import { XIcon } from "@/components/icons";
 import { SymbolCombobox } from "@/components/symbol-combobox";
 import type { AddNote } from "@/features/watchlist/use-watchlist-add";
 import type { WatchlistToggleResult } from "@/lib/use-watchlist";
-import { actionCopy, actionTone } from "@/lib/copy";
+import { scoreBadgeTitle } from "@/lib/copy";
 import { useDashboard } from "@/lib/dashboard-context";
 import { directionOf, formatPrice, formatSignedPct } from "@/lib/format";
 import type { Signal } from "@/lib/api/types";
@@ -166,8 +166,8 @@ function RailRow({
       </span>
       <span className="rail-sub">
         {signal ? (
-          <span className={`rail-badge tone-${actionTone[signal.action]}`} title={`${actionCopy[signal.action].label}，評分 ${signal.score.toFixed(0)}（${signal.as_of}）`}>
-            {actionCopy[signal.action].label} {signal.score.toFixed(0)}
+          <span className="rail-badge" title={scoreBadgeTitle(signal.score, signal.as_of)}>
+            訊號 {signal.score.toFixed(0)}
           </span>
         ) : (
           <span className="rail-badge-empty" aria-hidden="true" />

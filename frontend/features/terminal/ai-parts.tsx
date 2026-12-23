@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { EvidenceColumns, ScenarioRow } from "@/features/llm/judgement-detail";
 import type { ChipFlow, DebateCase, DebateReport, MarketEnvironment, Signal } from "@/lib/api/types";
-import { actionCopy, actionTone, severityCopy, signalScoreCopy } from "@/lib/copy";
+import { scoreBandText, severityCopy, signalScoreCopy } from "@/lib/copy";
 import { backtestHref } from "@/lib/stock-routes";
 import { directionOf, formatNumber, formatPct, formatPrice, formatSignedPct } from "@/lib/format";
 import { changeSinceGeneration } from "./ai-price";
@@ -74,19 +74,18 @@ export function SignalSection({
           {signalScoreCopy.title}
         </h3>
         {loading || syncing ? (
-          <div className="ai-skeleton" role="status" aria-label="正在計算量化訊號">
+          <div className="ai-skeleton" role="status" aria-label="正在計算技術訊號">
             <span className="skeleton line" style={{ width: "50%" }} />
             <span className="skeleton line" />
             <span className="skeleton line" style={{ width: "80%" }} />
           </div>
         ) : (
-          <p className="ai-empty">目前沒有這檔的量化訊號。</p>
+          <p className="ai-empty">目前沒有這檔的技術訊號。</p>
         )}
       </section>
     );
   }
 
-  const tone = actionTone[signal.action];
   const factors = topFactors(signal.factors, 3);
   const alerts = collectAlerts(signal, chipFlow, marketEnvironment);
   const shown = alerts.slice(0, 3);
@@ -106,9 +105,6 @@ export function SignalSection({
         {signalScoreCopy.title}
         <small className="num">截止 {signal.as_of}</small>
       </h3>
-      <div className="ai-signal-head">
-        <strong className={`ai-action ai-tone-${tone}`}>{actionCopy[signal.action].label}</strong>
-      </div>
       <dl className="ai-stats">
         <div>
           <dt>{signalScoreCopy.score}</dt>
@@ -123,6 +119,7 @@ export function SignalSection({
         </div>
       </dl>
       <p className="ai-note">{signalScoreCopy.note}</p>
+      <p className="ai-note">{scoreBandText(signal.action)}</p>
       <ul className="ai-factors" aria-label="得分最高的三項因子">
         {factors.map((factor) => (
           <li key={factor.key}>

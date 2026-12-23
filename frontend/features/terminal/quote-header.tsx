@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Direction } from "@/components/direction";
 import type { Signal } from "@/lib/api/types";
-import { actionCopy, actionTone } from "@/lib/copy";
+import { scoreBadgeTitle } from "@/lib/copy";
 import { paperLink } from "@/features/paper/paper-math";
 import { directionOf, formatLots, formatPrice, formatSigned, formatSignedPct } from "@/lib/format";
 import type { LiveQuote } from "@/lib/live-quotes";
@@ -49,8 +49,8 @@ export function QuoteHeader({
           個股頁 →
         </Link>
         {signal && (
-          <span className={`rail-badge tone-${actionTone[signal.action]}`} title={`確定性訊號（${signal.as_of}）`}>
-            {actionCopy[signal.action].label} {signal.score.toFixed(0)}
+          <span className="rail-badge" title={scoreBadgeTitle(signal.score, signal.as_of)}>
+            訊號 {signal.score.toFixed(0)}
           </span>
         )}
       </header>

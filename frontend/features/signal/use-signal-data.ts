@@ -64,7 +64,7 @@ export function useSignalData(onError: (message: string | null) => void) {
         setSignal(null);
         setMarketEnvironment(null);
         setChipFlow(null);
-        onError(error instanceof Error ? error.message : "無法取得量化訊號");
+        onError(error instanceof Error ? error.message : "無法取得技術訊號");
       }
     },
     [onError, run],

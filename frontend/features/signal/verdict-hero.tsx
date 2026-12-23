@@ -1,14 +1,6 @@
-import { ArrowDownIcon, ArrowUpIcon, MinusIcon, PauseIcon } from "@/components/icons";
-import type { Signal, SignalAction } from "@/lib/api/types";
-import { actionCopy, actionTone, factorLabels, signalScoreCopy } from "@/lib/copy";
+import type { Signal } from "@/lib/api/types";
+import { factorLabels, scoreBandText, signalScoreCopy } from "@/lib/copy";
 import { formatNumber, formatPct } from "@/lib/format";
-
-const actionIcon: Record<SignalAction, typeof ArrowUpIcon> = {
-  increase: ArrowUpIcon,
-  hold: MinusIcon,
-  reduce: ArrowDownIcon,
-  avoid: PauseIcon,
-};
 
 /** One-sentence evidence summary: strongest / weakest factor and alert count. */
 function evidenceSummary(signal: Signal, alertCount: number) {
@@ -32,15 +24,12 @@ export function VerdictHero({
   /** False where the page header already shows the code and name; only the as-of date stays. */
   showIdentity?: boolean;
 }) {
-  const copy = actionCopy[signal.action];
-  const tone = actionTone[signal.action];
-  const Icon = actionIcon[signal.action];
   const { strongest, weakest } = evidenceSummary(signal, alertCount);
   const score = Math.round(signal.score);
 
   return (
     <section
-      className={`hero tone-${tone}${refreshing ? " is-refreshing" : ""}`}
+      className={`hero${refreshing ? " is-refreshing" : ""}`}
       aria-labelledby="hero-title"
     >
       <div className="hero-main">
@@ -51,13 +40,11 @@ export function VerdictHero({
         </div>
         <p className="hero-kicker">{signalScoreCopy.title}</p>
         <h2 id="hero-title" className="hero-action">
-          <span className="hero-action-icon" aria-hidden="true">
-            <Icon size={28} />
-          </span>
           <span className="sr-only">{signal.symbol}：</span>
-          {copy.label}
+          {signalScoreCopy.score} <span className="num">{score}</span>{" "}
+          <span className="hero-score-max">/ 100</span>
         </h2>
-        <p className="hero-guide">{copy.guide}</p>
+        <p className="hero-guide">{scoreBandText(signal.action)}</p>
         <div className="hero-chips">
           <span className="chip plain">{formatNumber(signal.observations, 0)} 筆觀察</span>
         </div>
@@ -65,19 +52,11 @@ export function VerdictHero({
 
       <div className="hero-metrics">
         <div className="hero-score">
-          <div className="hero-score-line">
-            <span className="hero-score-num num" aria-label={`${signalScoreCopy.score} ${score}，滿分 100`}>
-              {score}
-            </span>
-            <span className="hero-score-max" aria-hidden="true">
-              / 100
-            </span>
-          </div>
+          <span className="stat-label">{signalScoreCopy.score}</span>
           <div className="score-track" aria-hidden="true">
             <span className="score-tick" style={{ left: "50%" }} />
             <span className="score-fill" style={{ width: `${Math.max(2, Math.min(100, signal.score))}%` }} />
           </div>
-          <span className="stat-label">{signalScoreCopy.score}</span>
           <p className="note">{signalScoreCopy.note}</p>
         </div>
         <div className="hero-confidence">
