@@ -10,7 +10,7 @@ import { taipeiClock } from "@/features/terminal/rail-session";
 import { referencePrice } from "@/features/terminal/rail-stale";
 import { directionOf, formatPrice, formatSigned, formatSignedPct } from "@/lib/format";
 import { isEtfSymbol, marketOf } from "@/lib/symbols";
-import { backtestHref, forecastHref } from "@/lib/stock-routes";
+import { backtestHref } from "@/lib/stock-routes";
 import { bareCode, type HeaderPrice } from "./model";
 
 const MARKET_LABEL = { TW: "上市", TWO: "上櫃" } as const;
@@ -23,9 +23,6 @@ export function StockActions({ symbol }: { symbol: string }) {
       </Link>
       <Link href={backtestHref(symbol)} className="button small">
         回測
-      </Link>
-      <Link href={forecastHref(symbol)} className="button small">
-        情境預測
       </Link>
       <Link href="/watchlist?view=terminal" className="button small" title="在看盤工作區開啟即時報價與 K 線">
         在看盤開啟
