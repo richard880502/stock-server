@@ -98,6 +98,11 @@ EXCLUDED_TABLES: dict[str, str] = {
     "dividend_events": "由「股利與除權息公告」的收錄紀錄監看",
     "market_events": "由「重大訊息」的收錄紀錄監看",
     "market_risk_flags": "由「風險註記」的收錄紀錄監看",
+    "playbook_days": "進出場建議每日的運算結果，不是收錄的資料",
+    "playbook_trades": "進出場建議的記帳，不是收錄的資料",
+    "playbook_stats": "進出場規則的歷史統計，運算結果",
+    "playbook_holdings": "使用者的持有標記",
+    "playbook_debates": "多空辯論的結果快取，不是收錄的資料",
 }
 
 

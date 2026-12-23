@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { VERDICTS } from "@/features/playbook/fixtures";
 import type { Signal } from "@/lib/api/types";
 
 const dashboard = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
@@ -9,6 +10,9 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: () => {}, push:
 vi.mock("@/lib/api/session", () => ({ useSession: () => ({ config: { quotes: false } }) }));
 vi.mock("@/lib/live-quotes", () => ({ useLiveQuotes: () => ({ status: "disabled", quotes: new Map() }) }));
 vi.mock("./use-stock-overview", () => ({ useStockOverview: () => ({ data: null, error: null, loading: true }) }));
+vi.mock("@/features/playbook/use-playbook", () => ({
+  usePlaybookStock: () => ({ data: VERDICTS.wait, error: null, loading: false, reload: () => {} }),
+}));
 vi.mock("./price-chart-card", () => ({ PriceChartCard: () => <div data-testid="chart" /> }));
 vi.mock("./profile/profile-section", () => ({ StockProfileSection: () => <div data-testid="profile" /> }));
 vi.mock("./quick-stock-panel", () => ({ QuickStockPanel: () => <div data-testid="quick-panel" /> }));
@@ -149,5 +153,18 @@ describe("StockPage states", () => {
     const out = html("2330.TW");
     expect(out).toContain("正在計算訊號");
     expect(out).not.toContain('data-testid="quick-panel"');
+  });
+
+  it.each([
+    ["ready", {}, "hero-action"],
+    ["preparing", { signal: null, error: "boom" }, 'data-testid="quick-panel"'],
+    ["loading", { signal: null, loading: true }, "正在計算訊號"],
+  ])("puts the playbook card above everything in #summary when %s", (_name, state, after) => {
+    setDashboard(state);
+    const out = html("2330.TW");
+    const card = out.indexOf('aria-label="進出場"');
+    expect(card).toBeGreaterThan(out.indexOf('id="summary"'));
+    expect(out.indexOf(after)).toBeGreaterThan(card);
+    expect(out).toContain(VERDICTS.wait.headline);
   });
 });

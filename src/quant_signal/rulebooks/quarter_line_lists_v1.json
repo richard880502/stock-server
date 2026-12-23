@@ -1,0 +1,28 @@
+{
+  "id": "quarter_line_lists",
+  "version": 1,
+  "status": "active",
+  "label": "季線＋雙名單 v1",
+  "designed_on": "2026-12-23",
+  "active_since": null,
+  "stats_checked": false,
+  "min_turnover": 50000000,
+  "market": {"kind": "quarter_line", "index": "TW", "window": 60, "confirm": 3},
+  "setups": [
+    {"key": "surprise", "label": "營收驚奇", "preset": "revenue_surprise", "top_n": 20, "keep_top": 60},
+    {"key": "chips", "label": "強勢籌碼", "preset": "chip_momentum", "top_n": 20, "keep_top": 60}
+  ],
+  "entry": {"trigger": "weekly_review", "valid_sessions": 5},
+  "exits": [{"kind": "market_off"}, {"kind": "rank_drop"}],
+  "avoid": [
+    {"kind": "disposition"},
+    {"kind": "margin_crowded_weak", "usage_top_pct": 10, "ret_60d_bottom_pct": 30}
+  ],
+  "cost": {"buy_pct": 0.2425, "sell_pct": 0.5425},
+  "gate": {"min_trades": 150, "min_entry_dates": 30},
+  "evidence_grades": {
+    "stock.rank.surprise": "tested_useful",
+    "stock.rank.chips": "tested_useful",
+    "flow.trust_streak": "tested_useless"
+  }
+}

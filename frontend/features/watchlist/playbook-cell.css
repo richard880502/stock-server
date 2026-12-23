@@ -1,0 +1,46 @@
+/* 自選股「進出場」欄. Neutral colours only, as in features/playbook/playbook.css. */
+
+.watch-playbook {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 8rem;
+  max-width: 18rem;
+  overflow-wrap: anywhere;
+}
+.watch-playbook small {
+  color: var(--text-3);
+}
+/* The holding form is a card section elsewhere; in a cell it needs no rule or heading. */
+.watch-playbook .pb-section {
+  padding-top: 0;
+  border-top: 0;
+}
+.watch-playbook .pb-section h3 {
+  display: none;
+}
+
+/* Card layout (phones): the column gets a row of its own, so the form has room. */
+@container (max-width: 46rem) {
+  .watch-table .watch-row {
+    grid-template-areas:
+      "stock stock remove"
+      "close change change"
+      "playbook playbook playbook"
+      "live live live"
+      "spark spark spark"
+      "flow1 flow5 flow5"
+      "strategy strategy strategy";
+  }
+  .watch-table .watch-row .col-playbook {
+    grid-area: playbook;
+    justify-self: stretch;
+  }
+  .watch-table .watch-row .col-playbook::before {
+    content: attr(data-label);
+    display: block;
+    font-size: var(--text-xs);
+    color: var(--text-3);
+  }
+}

@@ -26,6 +26,9 @@ ODD_LOT_MAX_SHARES = BOARD_LOT - 1
 DEFAULT_ODD_LOT_MIN_COMMISSION = 1
 PRICE_LIMIT_PCT = Decimal("0.10")
 LEVERAGED_ETF_LIMIT_PCT = Decimal("0.20")
+# A close-to-close move beyond this cannot come from the daily limit: a split, a capital reduction
+# or similar, so prices before and after it are not comparable.
+MAX_DAILY_MOVE = 0.11
 
 # 證券交易稅條例 §2-1: 債券 ETF（受益憑證，代號尾碼 B）賣出時停徵證券交易稅，現行法定期限
 # 至民國 115 年 12 月 31 日（2026-12-31）。行政院 2026-10 已通過再延 10 年的修正草案，

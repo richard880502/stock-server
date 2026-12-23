@@ -42,6 +42,8 @@ services:
       SEARXNG_PROXY_KEY: ${SEARXNG_PROXY_KEY:-}
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
       DASHBOARD_API_KEY: ${DASHBOARD_API_KEY:-}
+      PLAYBOOK_ENABLED: ${PLAYBOOK_ENABLED:-true}
+      PLAYBOOK_DEBATE_ENABLED: ${PLAYBOOK_DEBATE_ENABLED:-false}
     command: "sh -c \"alembic upgrade head &&\n       uvicorn quant_signal.adapters.rest.main:app\
       \ --host 0.0.0.0 --port 8000\"\n"
     healthcheck:

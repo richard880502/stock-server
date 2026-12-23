@@ -7,11 +7,11 @@ import { Sparkline } from "@/components/charts/sparkline";
 import { EmptyState } from "@/components/empty-state";
 import { SymbolCombobox } from "@/components/symbol-combobox";
 import { AlertIcon, InfoIcon, StarIcon, XIcon } from "@/components/icons";
-import { JobStatusChip } from "@/components/status-chip";
 import type { WatchlistItem } from "@/lib/api/types";
 import { useSession } from "@/lib/api/session";
+import { PlaybookCell, PlaybookFootnote, type StockPlaybook, useWatchlistPlaybook, type WatchlistPlaybook } from "./playbook-cell";
 import { StrategyCell } from "./strategy-cell";
-import { DEFAULT_SORT, nextSort, SORT_OPTIONS, sortItems, sortToValue, valueToSort } from "./sort";
+import { actionRank, DEFAULT_SORT, nextSort, SORT_OPTIONS, sortItems, sortToValue, valueToSort } from "./sort";
 import type { Sort, SortKey } from "./sort";
 import { stockHref } from "@/lib/stock-routes";
 import { formatPrice, formatSignedPct, shortDate } from "@/lib/format";
@@ -68,8 +68,12 @@ function Row({
   removing,
   onRemove,
   quote, liveStatus, now, onChart, showLive,
+  playbook,
+  stockPlaybook,
 }: {
   item: WatchlistItem;
+  playbook: WatchlistPlaybook;
+  stockPlaybook: StockPlaybook | undefined;
   quote?: LiveQuote; liveStatus: LiveQuoteStatus; now: number; onChart: (symbol: string) => void;
   /** False when the server has live quotes switched off. */
   showLive: boolean;
@@ -121,13 +125,7 @@ function Row({
       <td className="col-flow5 num" data-label="三大法人 5 日（張）">
         <Lots value={item.total_net_5d_lots} empty="—" />
       </td>
-      <td className="col-status">
-        {item.full_analysis === "ready" ? (
-          <JobStatusChip status="completed">可完整分析</JobStatusChip>
-        ) : (
-          <JobStatusChip status="running">分析準備中</JobStatusChip>
-        )}
-      </td>
+      <PlaybookCell item={item} info={stockPlaybook} playbook={playbook} />
       <StrategyCell item={item} userId={userId} />
       <td className="col-remove">
         <button
@@ -207,7 +205,16 @@ export function WatchlistView({ switcher, onOpenTerminal }: { switcher?: ReactNo
   const [chartSymbol, setChartSymbol] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 5000); return () => window.clearInterval(timer); }, []);
-  const sortedItems = useMemo(() => sortItems(items, sort), [items, sort]);
+  // Nothing to ask for until there is a list to annotate.
+  const playbook = useWatchlistPlaybook(user && items.length > 0 ? user.id : "");
+  const ranks = useMemo(
+    () => new Map([...playbook.stocks].map(([symbol, stock]) => [
+      symbol,
+      actionRank(stock.holding?.holding?.status ?? (stock.holding ? "hold" : null), stock.listed.map((row) => row.entry.status)),
+    ])),
+    [playbook.stocks],
+  );
+  const sortedItems = useMemo(() => sortItems(items, sort, ranks), [items, sort, ranks]);
   const { phase, count, limit } = watchlist;
   const full = phase === "ready" && count >= limit;
   const memberSymbols = useMemo(
@@ -302,9 +309,7 @@ export function WatchlistView({ switcher, onOpenTerminal }: { switcher?: ReactNo
                 <SortHeader label="20 日走勢" sortKey="change_20d_pct" sort={sort} onSort={onSort} className="col-spark" />
                 <SortHeader label="外資 1 日（張）" sortKey="foreign_net_1d_lots" sort={sort} onSort={onSort} className="col-flow1" />
                 <SortHeader label="三大法人 5 日（張）" sortKey="total_net_5d_lots" sort={sort} onSort={onSort} className="col-flow5" />
-                <th scope="col" className="col-status">
-                  分析狀態
-                </th>
+                <SortHeader label="進出場" sortKey="action" sort={sort} onSort={onSort} className="col-status" />
                 <th scope="col" className="col-strategy">策略研究</th>
                 <th scope="col" className="col-remove">
                   <span className="sr-only">移除</span>
@@ -324,6 +329,8 @@ export function WatchlistView({ switcher, onOpenTerminal }: { switcher?: ReactNo
                   now={now}
                   onChart={setChartSymbol}
                   showLive={liveEnabled}
+                  playbook={playbook}
+                  stockPlaybook={playbook.stocks.get(item.symbol.toUpperCase())}
                 />
               ))}
             </tbody>
@@ -331,6 +338,7 @@ export function WatchlistView({ switcher, onOpenTerminal }: { switcher?: ReactNo
         </Card>
         <footer className="market-foot" aria-label="資料說明">
           <p className="num">{dataFootnote(items)}</p>
+          <PlaybookFootnote playbook={playbook} />
           <p>
             買賣超單位為張（1 張 = 1,000 股）；外資 1 日是各檔最新已公布的一個交易日，三大法人 5 日是最近 5 個已公布交易日的合計。
             {WATCHLIST_COVERAGE_NOTE}

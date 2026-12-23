@@ -159,6 +159,7 @@ class Settings(BaseSettings):
     quota_sync_per_day: int = Field(default=50, ge=0)
     quota_backtest_per_day: int = Field(default=50, ge=0)
     watchlist_max_items: int = Field(default=25, ge=1, le=500)
+    playbook_max_holdings: int = Field(default=50, ge=1, le=500)
     dashboard_api_key: SecretStr = SecretStr("")
     quotes_enabled: bool = False
     quotes_redis_url: SecretStr = SecretStr("redis://127.0.0.1:6379/0")
@@ -318,6 +319,10 @@ class Settings(BaseSettings):
     # AI advice review (AI 成績單): the daily DB-only job that measures stored advice against
     # what the stock did afterwards. No network, no model calls.
     advice_review_enabled: bool = True
+    # 進出場建議 (playbook): the rule verdicts and their record (no model involved), and the
+    # optional bull/bear debate on top of them, off until it has been tried on real stocks.
+    playbook_enabled: bool = True
+    playbook_debate_enabled: bool = False
 
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

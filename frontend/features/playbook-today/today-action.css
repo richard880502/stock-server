@@ -1,0 +1,61 @@
+/* 今日行動: kept tight so the market rule and the held stocks fit the first phone screen. */
+
+.ta-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.ta-block + .ta-block {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.ta-block h3 {
+  font-size: var(--text-base);
+}
+.ta-state {
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+  line-height: var(--leading-snug);
+}
+.ta-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ta-stock-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+.ta-name {
+  min-width: 0;
+  font-weight: var(--weight-medium);
+}
+.ta-price {
+  margin-left: auto;
+  font-size: var(--text-sm);
+}
+.ta-odds {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.ta-background > summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--touch);
+  font-weight: var(--weight-strong);
+  cursor: pointer;
+}
+.ta-background-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding-top: var(--space-3);
+}

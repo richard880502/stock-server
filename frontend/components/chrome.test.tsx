@@ -29,9 +29,21 @@ describe("AsOfControl", () => {
 });
 
 describe("navigation lists", () => {
-  it("follows the research journey and keeps 預測 out of the primary nav", () => {
-    expect(VIEWS.map((v) => v.href)).toEqual(["/", "/market", "/screener", "/watchlist", "/backtest", "/paper"]);
-    expect(VIEWS.map((v) => v.label)).not.toContain("預測");
+  it("follows the research journey in seven tabs", () => {
+    expect(VIEWS.map((v) => v.href)).toEqual([
+      "/",
+      "/market",
+      "/screener",
+      "/playbook",
+      "/watchlist",
+      "/backtest",
+      "/paper",
+    ]);
+    expect(VIEWS.map((v) => v.short)).toEqual(["總覽", "市場", "選股", "進出場", "自選", "回測", "模擬"]);
+  });
+
+  it("keeps the price range study reachable from the command palette only", () => {
     expect(SECONDARY_VIEWS.map((v) => v.href)).toEqual(["/forecast", "/ai-review", "/data-health"]);
+    expect(SECONDARY_VIEWS.find((v) => v.href === "/forecast")?.label).toBe("波動範圍");
   });
 });

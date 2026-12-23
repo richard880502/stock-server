@@ -60,12 +60,6 @@
   }
 }
 
-.today-side {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
 /* ---- Card chrome -------------------------------------------------------- */
 
 .today-card {

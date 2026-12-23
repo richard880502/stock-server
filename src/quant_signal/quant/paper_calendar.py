@@ -59,6 +59,14 @@ def previous_trading_day(day: date) -> date:
     return current
 
 
+def trading_days_between(previous: date, day: date) -> int:
+    """How many trading days ``previous`` (not counted) to ``day`` (counted) covers."""
+    return sum(
+        is_trading_day(previous + timedelta(days=offset))
+        for offset in range(1, (day - previous).days + 1)
+    )
+
+
 def local(moment: datetime) -> datetime:
     return moment.astimezone(TAIPEI)
 

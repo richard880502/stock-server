@@ -606,4 +606,4 @@ async def test_worker_tick_waits_for_the_session_to_end() -> None:
     assert await advice_worker.tick(monday_session, open_repo=Scope) is False
     assert opened == []
     assert await advice_worker.tick(NOW, open_repo=Scope) is True
-    assert opened == [1]
+    assert opened == [1, 1]  # the advice review, then the playbook record
