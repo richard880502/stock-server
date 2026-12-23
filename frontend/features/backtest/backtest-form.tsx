@@ -109,7 +109,7 @@ export function BacktestForm() {
             aria-invalid={invalidThreshold || undefined}
           />
           <p className="field-hint field-row-full">
-            訊號分數是單一股票依價量等算出的 0–100 分（個股頁標為「綜合分數」），和選股頁用來排名的分數算法不同。
+            訊號分數是單一股票依價量等算出的 0–100 分，和個股頁的「訊號分數」相同；選股頁用來排名的分數算法不同。
           </p>
           {invalidThreshold && (
             <p className="field-hint field-row-full">退出分數必須低於進場分數。</p>

@@ -118,8 +118,8 @@ TECH_INDUSTRIES = frozenset(
         "資訊服務業",
     }
 )
-# Calendar days of prices read before the first sample date, so that the longest moving
-# average has history (two calendar days per session, holidays included).
+# Calendar days of prices read before the first sample date, over which the market series is
+# worked back (two calendar days per session, holidays included).
 WARMUP_DAYS = 2 * (WINDOW_RANGE[1] + CONFIRM_RANGE[1])
 TIMING_KEY = "market_filter"
 TIMING_INDEX = "TW"  # the TAIEX, the index the market card's timing rule reads
@@ -584,7 +584,7 @@ async def load_market(repository: Any, report: Any, days: Sequence[date]) -> Mar
         raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
     # Little before the first sample date is used, and the stored history can be several
     # times longer than what the study covered.
-    # The sessions before the first sample date only work the market series of the phases back.
+    # The sessions before the first sample date only carry the market series back.
     sessions = await complete_sessions(
         repository, first_day=min(days) - timedelta(days=WARMUP_DAYS), last_day=report.as_of
     )
@@ -753,7 +753,7 @@ class StrategyBacktest:
         # The first close on which the rule could have confirmed anything.
         first_known = rule.window + rule.confirm - 2
         states = {
-            day: holding[at]
+            day: bool(holding[at])
             for day in days
             if (at := bisect_right(dates, day) - 1) >= first_known
         }

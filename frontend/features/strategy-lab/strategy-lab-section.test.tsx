@@ -144,6 +144,12 @@ describe("StrategyLabView", () => {
     expect(html).toMatch(/<button type="submit" class="button primary">直接回測現成組合<\/button>/);
   });
 
+  it("words the market rule as the market card's own", () => {
+    expect(render()).not.toContain("同一套規則");
+    const html = render({ quick: { ...QUICK_DEFAULT, marketRule: true } });
+    expect(html).toContain("同一套規則：加權指數連 3 日跌破 60 日均線出場、連 3 日站上進場");
+  });
+
   it("the combinations stay off without the stored history or a Google session", () => {
     const off = /<button type="submit" class="button primary" disabled="">直接回測現成組合/;
     expect(render({ gate: "panel" })).toMatch(off);

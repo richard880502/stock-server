@@ -308,7 +308,7 @@ export function QuickStockPanel({
           <InfoIcon className="notice-icon" size={20} />
           <div className="notice-body" role="status">
             <strong>這檔 ETF 目前只有官方日行情</strong>
-            <p>尚未追蹤它的歷史行情，所以沒有量化訊號、回測與預測；財報與籌碼資料不適用 ETF。仍可在模擬交易下單。</p>
+            <p>尚未追蹤它的歷史行情，所以沒有量化訊號、回測與波動範圍；財報與籌碼資料不適用 ETF。仍可在模擬交易下單。</p>
           </div>
         </div>
       ) : (
@@ -320,7 +320,7 @@ export function QuickStockPanel({
       <p className="note quick-foot">
         {etf
           ? "ETF 行情取自交易所每日收盤行情。"
-          : "快速檢視取自全市場每日快照，只含行情、三大法人與融資融券；訊號、回測與預測需完整歷史資料。"}
+          : "快速檢視取自全市場每日快照，只含行情、三大法人與融資融券；訊號、回測與波動範圍需完整歷史資料。"}
         {WATCHLIST_COVERAGE_NOTE}{" "}
         <Link className="button link" href="/market">
           看看市場排行

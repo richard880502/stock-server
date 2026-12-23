@@ -28,7 +28,7 @@ export const actionCopy: Record<SignalAction, { label: string; guide: string }> 
   },
   reduce: {
     label: "降低風險",
-    guide: "環境轉弱，優先控制曝險，避免在波動擴張時增加部位。",
+    guide: "這檔股票的技術面轉弱，優先控制曝險，避免在波動擴張時增加部位。",
   },
   avoid: {
     label: "暫停進場",

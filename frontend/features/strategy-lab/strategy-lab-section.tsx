@@ -27,6 +27,7 @@ import {
   pollDecision,
   presetSpec,
   QUICK_DEFAULT,
+  QUICK_MARKET_FILTER,
   QUICK_TOP_CHOICES,
   type QuickChoice,
   RUN_PARAM,
@@ -155,14 +156,14 @@ function QuickRunForm({
             onChange={(event) => onQuickChange({ ...quick, marketRule: event.target.value === "on" })}
           >
             <option value="off">不加，一直持股</option>
-            <option value="on">加大盤濾網</option>
+            <option value="on">加「大盤進退場」規則</option>
           </select>
         </label>
       </div>
       {preset && <p className="note">{preset.description}</p>}
       {quick.marketRule && (
         <p className="note">
-          大盤濾網：最近 3 天收盤都在 60 日均線之上才持股，否則持有現金。判定方式和市場頁的「大盤進退場」不同。
+          和市場頁的「大盤進退場」同一套規則：加權指數連 {QUICK_MARKET_FILTER.confirm} 日跌破 {QUICK_MARKET_FILTER.window} 日均線出場、連 {QUICK_MARKET_FILTER.confirm} 日站上進場，出場期間持有現金。回測約每週檢查一次。
         </p>
       )}
       <div className="lab-actions">

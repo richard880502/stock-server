@@ -3,6 +3,7 @@
 import { ApiError } from "@/lib/api/errors";
 import type { LabMeta, LabMetric, StrategyStatus } from "@/lib/api/strategy-lab-types";
 import type { ScreenerPreset } from "@/lib/api/types";
+import { DEFAULT_PRESET, presetZones } from "@/features/screener/screener-model";
 import { isPending } from "./describe";
 
 export const POLL_INTERVAL_MS = 3000;
@@ -50,27 +51,23 @@ export function runHref(current: URLSearchParams, id: string): string {
 
 // ---- Ready-made combinations (the screener's presets, no model call) --------------------------
 
-/** Offered first, in this order; the other presets follow in the server's order. */
-export const FEATURED_PRESETS: readonly string[] = ["revenue_surprise", "chip_momentum"];
 export const QUICK_TOP_CHOICES: readonly number[] = [10, 20, 30];
-/** The lab's own market filter: every one of the last `confirm` closes above the average. */
+/** The market card's rule (大盤進退場) with its own window and confirmation. */
 export const QUICK_MARKET_FILTER = { kind: "index_above_ma", window: 60, confirm: 3 } as const;
 
 export type QuickChoice = { presetKey: string; holdSessions: number; topN: number; marketRule: boolean };
 
 export const QUICK_DEFAULT: QuickChoice = {
-  presetKey: FEATURED_PRESETS[0],
+  presetKey: DEFAULT_PRESET,
   holdSessions: 20,
   topN: 20,
   marketRule: false,
 };
 
+/** The screener picker's order: recommended first, then the rest, then the data-only lists. */
 export function orderPresets(presets: readonly ScreenerPreset[]): ScreenerPreset[] {
-  const rank = (preset: ScreenerPreset) => {
-    const index = FEATURED_PRESETS.indexOf(preset.key);
-    return index === -1 ? FEATURED_PRESETS.length : index;
-  };
-  return [...presets].sort((a, b) => rank(a) - rank(b));
+  const zones = presetZones(presets);
+  return [...zones.recommended, ...zones.other, ...zones.data];
 }
 
 /** The chosen preset, or the first offered one when the choice is not among them. */
@@ -89,7 +86,7 @@ export function presetSpec(preset: ScreenerPreset, choice: QuickChoice): Record<
       ...(typeof filter.max === "number" ? { max: filter.max } : {}),
     };
   });
-  const tail = choice.marketRule ? "・大盤濾網" : "";
+  const tail = choice.marketRule ? "・大盤規則" : "";
   return {
     name: `${preset.label}・${choice.holdSessions}日・${choice.topN}檔${tail}`,
     filters,

@@ -200,8 +200,9 @@ describe("labErrorMessage", () => {
 });
 
 describe("ready-made combinations", () => {
-  const preset = (key: string, filters: ScreenerPreset["filters"] = []): ScreenerPreset => ({
+  const preset = (key: string, filters: ScreenerPreset["filters"] = [], tier?: ScreenerPreset["tier"]): ScreenerPreset => ({
     key,
+    tier,
     label: key,
     description: "",
     sort: "surprise",
@@ -210,13 +211,20 @@ describe("ready-made combinations", () => {
     columns: [],
   });
 
-  it("offers the featured presets first and keeps the rest in order", () => {
-    const list = [preset("balanced"), preset("chip_momentum"), preset("stable"), preset("revenue_surprise")];
+  it("offers the recommended presets first and keeps the rest in order", () => {
+    const list = [
+      preset("balanced"),
+      preset("chip_transfer", [], "data"),
+      preset("revenue_surprise", [], "recommended"),
+      preset("chip_momentum", [], "recommended"),
+      preset("stable", [], "other"),
+    ];
     expect(orderPresets(list).map((item) => item.key)).toEqual([
       "revenue_surprise",
       "chip_momentum",
       "balanced",
       "stable",
+      "chip_transfer",
     ]);
     expect(chosenPreset(orderPresets(list), "gone")?.key).toBe("revenue_surprise");
     expect(chosenPreset([], "stable")).toBeNull();

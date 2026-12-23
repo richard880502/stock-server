@@ -63,16 +63,15 @@ def _signals(
 
 
 def holding_by_session(
-    levels: Sequence[float], window: int = WINDOW, confirm: int = CONFIRM
-) -> list[bool]:
-    """Whether the rule is holding after each session's close (True before its first signal)."""
+    levels: Sequence[float] | np.ndarray, window: int = WINDOW, confirm: int = CONFIRM
+) -> np.ndarray:
+    """For each session, whether the rule is holding after that close (it starts out holding,
+    so sessions before anything can be confirmed are True). Uses no later session."""
     signals, _, _ = _signals(np.asarray(levels, dtype=float), window, confirm)
-    flips = {signal.index: signal.enter for signal in signals}
-    holding, states = True, []
-    for index in range(len(levels)):
-        holding = flips.get(index, holding)
-        states.append(holding)
-    return states
+    holding = np.ones(len(levels), dtype=bool)
+    for signal in signals:
+        holding[signal.index :] = signal.enter
+    return holding
 
 
 def _round_trips(

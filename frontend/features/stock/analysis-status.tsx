@@ -30,7 +30,7 @@ export function AnalysisStatus({
         <span className="spinner" aria-hidden="true" />
         <div className="notice-body">
           <div role="status">
-            <strong>完整分析（訊號、回測、預測）準備中，完成後會自動顯示</strong>
+            <strong>完整分析（訊號、回測、波動範圍）準備中，完成後會自動顯示</strong>
             <p>下方先提供行情、法人與融資融券快照；不需要重新整理頁面。</p>
           </div>
           <div className="sync-progress">
@@ -65,7 +65,7 @@ export function AnalysisStatus({
         <div className="notice-body" role="status">
           <strong>上市時間不足，暫無法計算訊號</strong>
           <p>
-            這檔股票的歷史交易日還不夠，訊號、回測與預測都需要更長的資料。下方的行情與籌碼快照仍可參考，累積足夠資料後即可使用完整分析。
+            這檔股票的歷史交易日還不夠，訊號、回測與波動範圍都需要更長的資料。下方的行情與籌碼快照仍可參考，累積足夠資料後即可使用完整分析。
           </p>
         </div>
       </div>

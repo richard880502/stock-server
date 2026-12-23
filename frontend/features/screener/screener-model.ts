@@ -133,9 +133,9 @@ export function findPreset(meta: ScreenerMeta | null, key: string): ScreenerPres
 export type PresetZones = Record<NonNullable<ScreenerPreset["tier"]>, ScreenerPreset[]>;
 
 /** The picker's three zones, each in catalogue order; a preset without a tier counts as "other". */
-export function presetZones(presets: ScreenerPreset[]): PresetZones {
+export function presetZones(presets: readonly ScreenerPreset[]): PresetZones {
   const zones: PresetZones = { recommended: [], other: [], data: [] };
-  for (const preset of presets) zones[preset.tier ?? "other"].push(preset);
+  for (const preset of presets) (zones[preset.tier ?? "other"] ?? zones.other).push(preset);
   return zones;
 }
 
