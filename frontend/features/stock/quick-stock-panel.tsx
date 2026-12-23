@@ -10,7 +10,6 @@ import { AlertIcon, InfoIcon } from "@/components/icons";
 import { ResearchTable } from "@/components/research-table";
 import { SegmentedControl } from "@/components/segmented-control";
 import { Stat, StatGrid } from "@/components/stat";
-import { WatchlistStar } from "@/components/watchlist-star";
 import type { StockDayPoint, StockOverview } from "@/lib/api/types";
 import {
   formatLots,
@@ -25,7 +24,6 @@ import { AnalysisStatus } from "./analysis-status";
 import { flowsLagNote, Lots, PctChange } from "./flow-format";
 import { useStockOverview } from "./use-stock-overview";
 
-const marketLabel = { TW: "上市", TWO: "上櫃" } as const;
 const RECENT_SESSIONS = 15;
 
 const RANGE_OPTIONS = [
@@ -238,8 +236,8 @@ function OverviewBody({ data }: { data: StockOverview }) {
 
 /**
  * Instant view of any listed stock, built from the whole-market snapshot, while
- * the full signal is prepared in the background. Rendered by the signal view
- * in place of the bare "waiting" notice.
+ * the full signal is prepared in the background. Rendered inside the stock page, whose
+ * header already shows the code, name and price, so none of them are repeated here.
  */
 export function QuickStockPanel({
   symbol,
@@ -302,36 +300,9 @@ export function QuickStockPanel({
     );
   }
 
-  const close = data.summary.last_close;
   const etf = data.kind === "etf";
   return (
     <>
-      <section className="card quick-head" aria-labelledby="quick-title">
-        <div className="quick-id">
-          <h1 id="quick-title" className="quick-title">
-            <span className="mono quick-symbol">{data.symbol}</span>
-            <span className="quick-name">{data.name}</span>
-          </h1>
-          <span className="chip plain">{marketLabel[data.market]}</span>
-          {etf && <span className="chip plain">ETF</span>}
-          <span className="chip tone-warn" title="先用全市場快照顯示行情與籌碼">
-            快速檢視
-          </span>
-          {!etf && (
-            <div className="quick-actions">
-              <WatchlistStar symbol={data.symbol} />
-            </div>
-          )}
-        </div>
-        <div className="quick-price">
-          <span className="quick-close num">{formatPrice(close)}</span>
-          <span className="quick-change num">
-            <PctChange value={data.summary.day_change_pct} />
-          </span>
-          <span className="quick-asof num">收盤 {data.data_through}</span>
-        </div>
-      </section>
-
       {etf ? (
         <div className="notice">
           <InfoIcon className="notice-icon" size={20} />
