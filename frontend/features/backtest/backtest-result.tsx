@@ -24,7 +24,7 @@ function ResultSkeleton({ status }: { status: string }) {
 
 export function BacktestResult() {
   const { backtest, query } = useDashboard();
-  const { job, loading, run } = backtest;
+  const { job, loading, stalled, run, recheck } = backtest;
   const result = job?.result;
 
   return (
@@ -64,6 +64,18 @@ export function BacktestResult() {
             </EmptyState>
           </div>
         )
+      ) : !result && stalled ? (
+        <EmptyState
+          icon={<InfoIcon size={22} />}
+          title="回測還沒跑完"
+          action={
+            <button type="button" className="button" onClick={() => void recheck()} disabled={loading}>
+              再查一次
+            </button>
+          }
+        >
+          工作已保留，不用重新送出；過一會兒再查就能拿到結果。
+        </EmptyState>
       ) : !result ? (
         <ResultSkeleton status={job.status === "queued" ? "排隊中" : "計算中"} />
       ) : (
@@ -75,7 +87,7 @@ export function BacktestResult() {
               value={
                 <Direction value={result.total_return}>{formatSignedPct(result.total_return)}</Direction>
               }
-              note={`${result.observations} 個交易日 · ${result.trades} 次換倉`}
+              note={`${result.equity_curve[0]?.trading_date ?? "—"} 起 · ${result.observations} 個交易日 · ${result.trades} 次換倉`}
             />
             <Stat
               label="同標的買入持有"

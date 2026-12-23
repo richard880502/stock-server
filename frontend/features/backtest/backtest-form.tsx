@@ -2,7 +2,9 @@
 
 import { Card } from "@/components/card";
 import { ChevronDownIcon } from "@/components/icons";
+import { SegmentedControl } from "@/components/segmented-control";
 import { useDashboard } from "@/lib/dashboard-context";
+import { PERIOD_OPTIONS, periodStart } from "./backtest-logic";
 
 function NumberField({
   label,
@@ -28,7 +30,8 @@ export function BacktestForm() {
     (series) => series.key === query.market && series.is_real,
   );
   const invalidThreshold = form.exitScore >= form.entryScore;
-  const invalidRange = !form.start || form.start >= query.asOf;
+  const start = periodStart(form.period, form.start, query.asOf);
+  const invalidRange = !start || start >= query.asOf;
   const filterCount = Number(form.useMarketFilter) + Number(form.useChipFilter);
 
   return (
@@ -62,21 +65,34 @@ export function BacktestForm() {
           </div>
         </div>
 
-        <label className="field">
-          <span className="field-label">回測起始日</span>
+        <div className="field">
+          <span className="field-label">回測期間</span>
+          <SegmentedControl
+            label="回測期間"
+            value={form.period}
+            options={PERIOD_OPTIONS}
+            onChange={(period) => updateForm({ period })}
+          />
           <input
             className="input"
             type="date"
-            value={form.start}
+            aria-label="回測起始日"
+            value={form.period === "all" ? "" : start}
             max={query.asOf}
-            onChange={(event) => updateForm({ start: event.target.value })}
+            onChange={(event) => updateForm({ period: "custom", start: event.target.value })}
             aria-invalid={invalidRange || undefined}
           />
-          {invalidRange && <span className="field-hint">起始日必須早於資料截止日。</span>}
-        </label>
+          <span className="field-hint">
+            {invalidRange
+              ? "起始日必須早於資料截止日。"
+              : form.period === "all"
+                ? "從站內最早的日線開始算；也可以自己填起始日。"
+                : "起始日；可以自己改。"}
+          </span>
+        </div>
 
         <fieldset className="field-row">
-          <legend className="field-label">進出場門檻（綜合分數）</legend>
+          <legend className="field-label">進出場門檻（訊號分數）</legend>
           <NumberField
             label="進場 ≥"
             min="1"
@@ -92,6 +108,9 @@ export function BacktestForm() {
             onChange={(event) => updateForm({ exitScore: Number(event.target.value) })}
             aria-invalid={invalidThreshold || undefined}
           />
+          <p className="field-hint field-row-full">
+            訊號分數是單一股票依價量等算出的 0–100 分（個股頁標為「綜合分數」），和選股頁用來排名的分數算法不同。
+          </p>
           {invalidThreshold && (
             <p className="field-hint field-row-full">退出分數必須低於進場分數。</p>
           )}
