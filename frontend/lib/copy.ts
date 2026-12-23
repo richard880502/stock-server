@@ -36,6 +36,13 @@ export const actionCopy: Record<SignalAction, { label: string; guide: string }> 
   },
 };
 
+/** Names for one stock's own score, so it is not read as a market call or an entry/exit verdict. */
+export const signalScoreCopy = {
+  title: "技術訊號分數（參考）",
+  score: "訊號分數",
+  note: "僅供參考，不是進出場結論。",
+};
+
 export const regimeCopy: Record<Regime, string> = {
   risk_on: "Risk-on",
   neutral: "Neutral",

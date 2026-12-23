@@ -1,7 +1,6 @@
 import { ArrowDownIcon, ArrowUpIcon, MinusIcon, PauseIcon } from "@/components/icons";
-import { RegimeChip } from "@/components/status-chip";
 import type { Signal, SignalAction } from "@/lib/api/types";
-import { actionCopy, actionTone, factorLabels } from "@/lib/copy";
+import { actionCopy, actionTone, factorLabels, signalScoreCopy } from "@/lib/copy";
 import { formatNumber, formatPct } from "@/lib/format";
 
 const actionIcon: Record<SignalAction, typeof ArrowUpIcon> = {
@@ -50,7 +49,7 @@ export function VerdictHero({
           {showIdentity && name && <span className="hero-name">{name}</span>}
           <span className="hero-asof num">資料截止 {signal.as_of}</span>
         </div>
-        <p className="hero-kicker">量化訊號</p>
+        <p className="hero-kicker">{signalScoreCopy.title}</p>
         <h2 id="hero-title" className="hero-action">
           <span className="hero-action-icon" aria-hidden="true">
             <Icon size={28} />
@@ -60,17 +59,14 @@ export function VerdictHero({
         </h2>
         <p className="hero-guide">{copy.guide}</p>
         <div className="hero-chips">
-          <RegimeChip regime={signal.regime} />
-          <span className="chip plain">
-            {formatNumber(signal.observations, 0)} 筆觀察 · {signal.strategy_version}
-          </span>
+          <span className="chip plain">{formatNumber(signal.observations, 0)} 筆觀察</span>
         </div>
       </div>
 
       <div className="hero-metrics">
         <div className="hero-score">
           <div className="hero-score-line">
-            <span className="hero-score-num num" aria-label={`綜合分數 ${score}，滿分 100`}>
+            <span className="hero-score-num num" aria-label={`${signalScoreCopy.score} ${score}，滿分 100`}>
               {score}
             </span>
             <span className="hero-score-max" aria-hidden="true">
@@ -81,7 +77,8 @@ export function VerdictHero({
             <span className="score-tick" style={{ left: "50%" }} />
             <span className="score-fill" style={{ width: `${Math.max(2, Math.min(100, signal.score))}%` }} />
           </div>
-          <span className="stat-label">綜合分數</span>
+          <span className="stat-label">{signalScoreCopy.score}</span>
+          <p className="note">{signalScoreCopy.note}</p>
         </div>
         <div className="hero-confidence">
           <div className="hero-confidence-line">

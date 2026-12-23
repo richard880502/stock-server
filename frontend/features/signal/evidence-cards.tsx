@@ -10,7 +10,7 @@ import { formatNumber } from "@/lib/format";
 export function FactorsCard({ signal }: { signal: Signal }) {
   const rows = Object.entries(signal.factors) as [keyof Signal["factors"], number][];
   return (
-    <Card title="因子分數" sub={`0–100 分，策略 ${signal.strategy_version}`} className="factors-card">
+    <Card title="因子分數" sub="0–100 分" className="factors-card">
       <ul className="factor-list">
         {rows.map(([key, value]) => (
           <li className="factor-row" key={key}>
