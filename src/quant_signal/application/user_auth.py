@@ -241,7 +241,7 @@ def cookie_secure(settings: Settings) -> bool:
 
 QUOTA_LABELS = {
     "llm": "LLM 分析",
-    "forecast": "價格預測",
+    "forecast": "波動範圍",
     "sync": "資料同步",
     "backtest": "策略回測",
 }

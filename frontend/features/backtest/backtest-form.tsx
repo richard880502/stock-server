@@ -196,7 +196,7 @@ export function BacktestForm() {
               />
               <span className="switch-copy">
                 啟用市場環境濾網
-                <small>Risk-off 時退出持股</small>
+                <small>大盤環境評分轉為「風險趨避」時退出持股；和市場頁的「大盤進退場」（季線規則）不是同一套</small>
               </span>
             </label>
             {form.useMarketFilter && !hasRealMarketData && (

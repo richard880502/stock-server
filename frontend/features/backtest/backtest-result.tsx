@@ -11,6 +11,7 @@ import { EquityChart } from "@/components/charts/equity-chart";
 import { PriceChartCard } from "@/features/stock/price-chart-card";
 import { useDashboard } from "@/lib/dashboard-context";
 import { formatNumber, formatPct, formatSignedPct } from "@/lib/format";
+import { coverageNotice } from "./backtest-logic";
 
 function ResultSkeleton({ status }: { status: string }) {
   return (
@@ -26,6 +27,7 @@ export function BacktestResult() {
   const { backtest, query } = useDashboard();
   const { job, loading, stalled, run, recheck } = backtest;
   const result = job?.result;
+  const shortHistory = coverageNotice(job?.spec?.start, result?.equity_curve[0]?.trading_date);
 
   return (
     <Card
@@ -113,6 +115,13 @@ export function BacktestResult() {
               note="策略 − 買入持有"
             />
           </div>
+
+          {shortHistory && (
+            <p className="callout">
+              <InfoIcon size={16} />
+              <span>{shortHistory}</span>
+            </p>
+          )}
 
           {result.provisional_bar && (
             <p className="callout">

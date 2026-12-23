@@ -23,6 +23,28 @@ export function periodStart(period: BacktestPeriod, customStart: string, asOf: s
   return `${Number(year) - PERIOD_YEARS[period]}-${monthDay}`;
 }
 
+/** The last falling year of the market: a test that starts after it began only saw a rising one. */
+const BEAR_START = "2022-01-31";
+/** A start this much later than asked is a gap in the data, not a holiday. */
+const START_SLACK_DAYS = 14;
+
+/**
+ * Says when the test really starts well after the requested date, because the stored daily bars
+ * of this stock (or the 60 sessions the first score needs) do not go back that far.
+ */
+export function coverageNotice(requested: string | undefined, first: string | undefined): string | null {
+  if (!requested || !first) return null;
+  if (requested === ALL_HISTORY_START) {
+    return first > BEAR_START
+      ? `站內這檔的日線只夠從 ${first} 開始算，沒有完整涵蓋 2022 年的空頭，成績可能只反映上漲期間。`
+      : null;
+  }
+  const late = (Date.parse(first) - Date.parse(requested)) / 86_400_000;
+  return late > START_SLACK_DAYS
+    ? `站內這檔的日線不足所選期間：選的是 ${requested} 起，實際只從 ${first} 開始算。`
+    : null;
+}
+
 /** Once a second while a job is young, then every three seconds; about three minutes in all. */
 export const POLL_DELAYS_MS: readonly number[] = [
   ...Array<number>(30).fill(1_000),

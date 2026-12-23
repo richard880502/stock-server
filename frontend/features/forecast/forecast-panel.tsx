@@ -40,6 +40,9 @@ export function RangeResult({ report }: { report: ForecastReport }) {
           note={`過去 ${windows} 個不重疊窗口中，實際收盤落在範圍內的比例`}
         />
       </div>
+      <p className="note">
+        範圍偏上或偏下，只是反映觀察窗口內已經發生的漲跌，不代表接下來會往那邊走。
+      </p>
 
       {windows < MIN_WINDOWS && (
         <p className="callout">

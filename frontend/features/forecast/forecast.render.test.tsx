@@ -32,6 +32,7 @@ describe("volatility range page", () => {
     const out = renderToStaticMarkup(<RangeResult report={report} />);
     expect(out).toContain("10–90% 範圍");
     expect(out).toContain("涵蓋率");
+    expect(out).toContain("範圍偏上或偏下，只是反映觀察窗口內已經發生的漲跌");
     expect(out).toContain("79");
     for (const leak of ["104.56", "4.56", "54.17", "3.21", "中位", "命中", "預測"]) {
       expect(out).not.toContain(leak);
