@@ -89,7 +89,11 @@ MIN_CURVE_PERIODS = 6  # holding periods a curve needs before it is shown
 
 # Presets whose rules were chosen after looking at the history up to that day: their record up
 # to it is in-sample (it flatters them), only the sample dates after it are a fair test.
-PRESET_DESIGNED_ON = {"potential": date(2026, 12, 5), "potential_early": date(2026, 12, 7)}
+PRESET_DESIGNED_ON = {
+    "potential": date(2026, 12, 5),
+    "potential_early": date(2026, 12, 7),
+    "revenue_surprise": date(2026, 12, 23),
+}
 # The picks' own figures a preset record reports as "already risen when chosen": the horizon
 # they are stored under and the snapshot metric (a return over that many sessions, percent).
 ENTRY_METRICS = ((20, "ret_20d"), (60, "ret_60d"))

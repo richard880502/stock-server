@@ -482,6 +482,7 @@ async def test_snapshot_carries_official_metrics_flag_and_drops_old_versions(see
         "value",
         "stability",
         "potential",
+        "surprise",
     }
     # a stock with no feed rows: everything official is unknown, the futures flag is False
     assert b.metrics["pe_ratio"] is None and b.metrics["pledge_ratio_pct"] is None
@@ -510,7 +511,8 @@ async def test_new_presets_filter_and_sort_on_the_official_metrics(seeded) -> No
     short_group = next(g for g in meta["groups"] if g["key"] == "short")
     assert "不計入" in short_group["note"]
     assert "value" in {f["key"] for f in meta["factors"]}
-    for key in ("value_yield", "earnings_growth", "sbl_high_inst_buy", "futures_oi_up"):
+    presets = ("value_yield", "earnings_growth", "sbl_high_inst_buy", "futures_oi_up")
+    for key in (*presets, "revenue_surprise"):
         assert PRESET_BY_KEY[key]["exclude_risk"] is True
         result = await service.screen(preset=key)
         assert result.version == "screener_v3"

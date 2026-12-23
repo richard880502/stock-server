@@ -1141,11 +1141,22 @@ holiday week and the partial week, streaks, shares, ranking, REST) and
 ## Screener and its track record (因子成效)
 
 `GET /api/v1/market/screener` ranks every listed and OTC stock on a daily snapshot of about
-75 metrics, eight 0-100 family scores (`momentum`, `trend`, `flow`, `accumulation`,
-`fundamental`, `value`, `stability`, `potential`), a composite and 14 presets. `potential`
+75 metrics, nine 0-100 family scores (`momentum`, `trend`, `flow`, `accumulation`,
+`fundamental`, `value`, `stability`, `potential`, `surprise`), a composite and 15 presets. `potential`
 (法人近 60 日連續買超 + 營收連續年增，三項都要有值) is not part of the composite. The
 `potential_early` preset (潛力股・近月未漲) is `potential` with one more rule, the 20-session
 return within ±8%, for people who want the list before the price has moved in the last month.
+
+`surprise` (營收驚奇分數, preset `revenue_surprise`, 20-session average turnover of at least
+NT$50M) is the equal-weight percentile of `revenue_surprise`, `revenue_vs_12m_high_pct`,
+`ret_5d` and `high_52w_gap_pct`; all four are needed and it is not part of the composite.
+`revenue_surprise` is how unusual the latest month is for that company: with
+`ly = ln(clip(revenue / revenue a year earlier, 0.05, 20))`, it is the latest `ly` minus the mean
+of the previous 12, over their sample standard deviation (at least 8 of the 12; a full window
+takes 25 months of revenue). `revenue_vs_12m_high_pct` is the latest revenue against the highest
+of the previous 12 months (at least 11 of them), in percent. The preset was chosen after looking
+at the history (2026-12-23), so its record up to then is in-sample. For research; not a
+recommendation to buy.
 The stored scores change shape with the version (`screener_v3`); older versions are dropped.
 scores change shape with the version (`screener_v3`); older versions are dropped.
 

@@ -213,6 +213,27 @@ PRESETS: list[dict[str, Any]] = [
         ],
     },
     {
+        "key": "revenue_surprise",
+        "label": "營收驚奇",
+        "description": (
+            "最新月營收年增相對公司自己過去 12 個月有多反常、營收相對前 12 個月高點、"
+            "5 日報酬與距 52 週高點四項排名平均，且近 20 日均成交值 5,000 萬元以上。"
+            "研究用，不是買進建議；這組條件是看過歷史研究後才訂的，過去的成績會偏樂觀。"
+        ),
+        "sort": "surprise",
+        "order": "desc",
+        "filters": [_LIQUID_5E7],
+        "requires": ["avg_turnover_20d", "revenue_surprise", "revenue_vs_12m_high_pct"],
+        "columns": [
+            "surprise",
+            "revenue_surprise",
+            "revenue_vs_12m_high_pct",
+            "revenue_yoy_pct",
+            "ret_5d",
+            "high_52w_gap_pct",
+        ],
+    },
+    {
         "key": "value_yield",
         "label": "低估值高殖利率",
         "description": (

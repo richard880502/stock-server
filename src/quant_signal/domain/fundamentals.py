@@ -102,6 +102,8 @@ class RevenueTrend(BaseModel):
     is_history_high: bool | None = None  # latest is the max of every month we hold
     history_months: int = 0
     growth_streak_months: int = 0  # consecutive months (ending latest) with YoY > 0
+    surprise: float | None = None  # latest log YoY vs its own past 12, in standard deviations
+    vs_12m_high_pct: float | None = None  # latest vs the highest of the 12 months before
 
 
 class QuarterlyFinancial(BaseModel):
