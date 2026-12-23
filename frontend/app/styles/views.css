@@ -654,6 +654,19 @@
   box-shadow: var(--shadow-2);
 }
 
+/* The single-stock backtest keeps its heading short so the form is on the first screen. */
+.lab-heading.compact {
+  padding: var(--space-5);
+}
+
+.lab-heading.compact h1 {
+  font-size: var(--text-xl);
+}
+
+.lab-heading.compact .lab-eyebrow {
+  margin-bottom: var(--space-1);
+}
+
 .lab-heading::after {
   content: "";
   position: absolute;
@@ -891,6 +904,24 @@
 
   .lab-steps li:not([data-active="true"]) {
     display: none;
+  }
+
+  .lab-heading.compact {
+    gap: var(--space-3);
+    padding: var(--space-4);
+  }
+
+  .lab-heading.compact::after,
+  .lab-heading.compact .lab-eyebrow,
+  .lab-heading.compact > div > p:not(.lab-eyebrow),
+  .lab-heading.compact .lab-principles,
+  .lab-heading.compact ~ .lab-steps {
+    display: none;
+  }
+
+  /* Target line spacing without the description above it. */
+  .lab-heading.compact .target-line {
+    margin-top: var(--space-2);
   }
 }
 

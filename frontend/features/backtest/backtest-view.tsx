@@ -15,7 +15,7 @@ export function BacktestView() {
   useScrollIntoViewOnStart(backtest.loading, "backtest-result");
   return (
     <>
-      <section className="lab-heading" aria-labelledby="lab-title">
+      <section className="lab-heading compact" aria-labelledby="lab-title">
         <div>
           <p className="lab-eyebrow"><FlaskIcon size={16} /> Quant Signal Lab</p>
           <h1 id="lab-title">你的股票回測實驗室</h1>
