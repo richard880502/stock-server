@@ -110,10 +110,16 @@ FAMILY_INPUTS: dict[str, list[tuple[str, float, Transform]]] = {
         ("inst_buy_days_60d", 1 / 3, "id"),
         ("revenue_growth_streak_months", 1 / 3, "id"),
     ],
+    "surprise": [
+        ("revenue_surprise", 0.25, "id"),
+        ("revenue_vs_12m_high_pct", 0.25, "id"),
+        ("ret_5d", 0.25, "id"),
+        ("high_52w_gap_pct", 0.25, "id"),
+    ],
 }
 # Families that need every input: one missing percentile gives no score (the others
 # re-weight what is available).
-STRICT_FAMILIES = frozenset({"potential"})
+STRICT_FAMILIES = frozenset({"potential", "surprise"})
 COMPOSITE_WEIGHTS: dict[str, float] = {
     "momentum": 0.20,
     "trend": 0.10,
@@ -384,6 +390,25 @@ METRICS: tuple[MetricDef, ...] = (
         "最新月營收為近 12 個月最高（需連續 12 個月資料）",
         True,
         "bool",
+    ),
+    _m(
+        "revenue_surprise",
+        "營收驚奇",
+        "fundamental",
+        "個標準差",
+        2,
+        "這個月營收年增，比這家公司前 12 個月的水準高出幾個標準差；"
+        "看的是對它自己有多反常，不是年增率高低"
+        "（以年增倍數的對數計算；前 12 個月至少要有 8 個月可比）",
+    ),
+    _m(
+        "revenue_vs_12m_high_pct",
+        "營收相對前12月高點",
+        "fundamental",
+        "%",
+        1,
+        "最新月營收比它之前 12 個月的最高月營收高或低多少；大於 0 代表超過前高"
+        "（前 12 個月至少要有 11 個月）",
     ),
     _m("eps_ttm", "近四季 EPS", "fundamental", "元", 2, "最近四季每股盈餘合計（累計財報推算）"),
     _m(
@@ -678,6 +703,11 @@ FACTOR_LABELS: dict[str, tuple[str, str]] = {
         "法人近 60 日買超佔量、買超日占比與營收連續年增月數的全市場百分位平均"
         "（三項都要有值才有分數；不看股價是否已上漲，不計入綜合評分）",
     ),
+    "surprise": (
+        "營收驚奇分數",
+        "營收驚奇、營收相對前 12 月高點、5 日報酬與距 52 週高點的全市場百分位平均"
+        "（四項都要有值才有分數；不計入綜合評分）",
+    ),
 }
 
 # Compact column headers (at most 8 full-width characters) for narrow tables; ``label`` stays
@@ -692,6 +722,9 @@ SHORT_LABELS: dict[str, str] = {
     "value": "估值",
     "stability": "穩定度",
     "potential": "潛力",
+    "surprise": "營收驚奇分數",
+    "revenue_surprise": "營收驚奇",
+    "revenue_vs_12m_high_pct": "營收比前高",
     "change_pct": "單日漲跌",
     "ret_5d": "5日報酬",
     "ret_20d": "20日報酬",
@@ -1088,7 +1121,8 @@ EX_KINDS = frozenset({"ex_dividend", "ex_rights", "ex_rights_dividend"})
 OFFICIAL_KEYS = (
     "pledge_ratio_pct pe_ratio pb_ratio dividend_yield_pct pe_percentile_250d "
     "pb_percentile_250d yield_percentile_250d revenue_yoy_3m_pct revenue_yoy_12m_pct "
-    "revenue_growth_streak_months revenue_is_12m_high eps_ttm eps_yoy_pct gross_margin_pct "
+    "revenue_growth_streak_months revenue_is_12m_high revenue_surprise revenue_vs_12m_high_pct "
+    "eps_ttm eps_yoy_pct gross_margin_pct "
     "gross_margin_change_pct operating_margin_pct roe_ttm_pct sbl_pct_of_shares "
     "sbl_change_5d_pct sbl_change_20d_pct days_to_cover day_trade_ratio_pct "
     "day_trade_ratio_20d_pct has_futures futures_oi_change_5d_pct futures_basis_pct "
@@ -1130,6 +1164,8 @@ def official_metrics(
         out["revenue_yoy_12m_pct"] = trend.yoy_12m_pct
         out["revenue_growth_streak_months"] = trend.growth_streak_months
         out["revenue_is_12m_high"] = trend.is_12m_high
+        out["revenue_surprise"] = trend.surprise
+        out["revenue_vs_12m_high_pct"] = trend.vs_12m_high_pct
     if earnings is not None:
         out["eps_ttm"] = earnings.eps_ttm
         out["eps_yoy_pct"] = earnings.eps_yoy_pct

@@ -1,12 +1,22 @@
-"""Monthly revenue trend: rolling YoY, highs and growth streak. Pure arithmetic."""
+"""Monthly revenue trend: rolling YoY, highs, growth streak and surprise. Pure arithmetic."""
 
 from __future__ import annotations
+
+import math
+import statistics
 
 from quant_signal.domain.fundamentals import MonthRevenuePoint, RevenueTrend
 from quant_signal.domain.models import MonthlyRevenue
 from quant_signal.quant.revenue import _ordinal, latest_by_period, revenue_metrics
 
 MAX_MONTHS = 36
+
+# Surprise: the latest month's log year-on-year ratio against the company's own past year.
+SURPRISE_WINDOW = 12  # months before the latest that form the baseline
+SURPRISE_MIN_MONTHS = 8
+SURPRISE_CLIP = (0.05, 20.0)  # bounds of one month's revenue / year-earlier revenue
+_FLAT_STD = 1e-9  # equal ratios leave only floating-point noise
+HIGH_MIN_MONTHS = 11  # of the 12 months before the latest
 
 
 def _growth(current: float, base: float) -> float | None:
@@ -24,6 +34,39 @@ def _rolling_yoy(by_month: dict[int, MonthlyRevenue], position: int, span: int) 
     )
 
 
+def _log_yoy(by_month: dict[int, MonthlyRevenue], position: int) -> float | None:
+    now, before = by_month.get(position), by_month.get(position - 12)
+    if now is None or before is None or now.revenue <= 0 or before.revenue <= 0:
+        return None
+    low, high = SURPRISE_CLIP
+    return math.log(min(max(now.revenue / before.revenue, low), high))
+
+
+def _surprise(by_month: dict[int, MonthlyRevenue], position: int) -> float | None:
+    """(latest log YoY - mean of the previous twelve) / their sample standard deviation."""
+    latest = _log_yoy(by_month, position)
+    past = [
+        value
+        for offset in range(1, SURPRISE_WINDOW + 1)
+        if (value := _log_yoy(by_month, position - offset)) is not None
+    ]
+    if latest is None or len(past) < SURPRISE_MIN_MONTHS:
+        return None
+    spread = statistics.stdev(past)
+    if spread <= _FLAT_STD:
+        return None
+    return round((latest - statistics.fmean(past)) / spread, 4)
+
+
+def _vs_prior_high(by_month: dict[int, MonthlyRevenue], position: int) -> float | None:
+    """Latest revenue against the highest of the twelve months before it, in percent."""
+    prior = [row.revenue for o in range(1, 13) if (row := by_month.get(position - o))]
+    latest = by_month[position].revenue
+    if len(prior) < HIGH_MIN_MONTHS or latest <= 0:
+        return None
+    return _growth(latest, max(prior))
+
+
 def revenue_trend(
     rows: list[MonthlyRevenue], *, include_months: bool = True
 ) -> RevenueTrend | None:
@@ -34,6 +77,8 @@ def revenue_trend(
     ``yoy_12m_pct`` need all 3 / 12 months and their year-earlier twins. The streak counts
     consecutive months ending at the latest with YoY > 0; ``is_12m_high`` needs twelve
     consecutive months, ``is_history_high`` at least twelve months held in total.
+    ``surprise`` uses up to 25 months (see ``_surprise``), ``vs_12m_high_pct`` the latest
+    thirteen.
     """
     by_period = latest_by_period(rows)
     if not by_period:
@@ -78,4 +123,6 @@ def revenue_trend(
         is_history_high=history_high,
         history_months=len(by_period),
         growth_streak_months=base.consecutive_positive_yoy,
+        surprise=_surprise(by_month, position),
+        vs_12m_high_pct=_vs_prior_high(by_month, position),
     )
