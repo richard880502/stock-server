@@ -1,0 +1,711 @@
+/**
+ * Sample API answers for component tests and for building screens before the backend exists:
+ * one verdict per status and state, plus today, rules, record, holdings and debates. The
+ * numbers are made up; the sentences stand in for the backend's text.
+ */
+import type {
+  Condition,
+  Fact,
+  HoldingVerdict,
+  HoldingsResponse,
+  Level,
+  Odds,
+  OddsSet,
+  PlaybookDebate,
+  PlaybookToday,
+  PlaybookTrade,
+  PlaybookVerdict,
+  RecordResponse,
+  RulebookRef,
+  RulesResponse,
+  TodayEntry,
+} from "@/lib/api/playbook";
+
+export const DISCLAIMER = "歷史統計，不是投資建議；過去的結果不代表未來。本站不會替你下單。";
+
+export const RULEBOOK: RulebookRef = {
+  id: "quarter_line_lists",
+  version: 1,
+  label: "季線＋雙名單 v1",
+  designed_on: "2026-12-23",
+  active_since: "2026-12-24",
+  stats_checked: false,
+};
+
+export const ODDS: Odds = {
+  trades: 1240,
+  entry_dates: 280,
+  unfilled: 31,
+  open_trades: 12,
+  win_rate_pct: 47,
+  avg_win_pct: 14,
+  avg_loss_pct: -7,
+  payoff: 2,
+  breakeven_win_pct: 33.3,
+  expectancy_pct: 2.1,
+  median_pct: -0.8,
+  worst_pct: -41,
+  win_rate_low: 43,
+  win_rate_high: 51,
+  expectancy_low: 0.6,
+  expectancy_high: 3.7,
+  mae_p90_pct: -18,
+  median_sessions: 34,
+  baseline_pct: 0.9,
+  excess_pct: 1.2,
+  by_year: [
+    {
+      label: "2024",
+      first_day: "2024-01-05",
+      last_day: "2024-12-27",
+      trades: 180,
+      expectancy_pct: 2.8,
+      win_rate_pct: 49,
+      payoff: 2.1,
+      median_pct: -0.2,
+      excess_pct: 1.4,
+    },
+    {
+      label: "2025",
+      first_day: "2025-01-03",
+      last_day: "2025-12-26",
+      trades: 4,
+      expectancy_pct: 3.1,
+      win_rate_pct: null,
+      payoff: null,
+      median_pct: null,
+      excess_pct: null,
+    },
+  ],
+  early: {
+    label: "前段",
+    first_day: "2019-05-03",
+    last_day: "2022-12-30",
+    trades: 610,
+    expectancy_pct: 1.8,
+    win_rate_pct: 46,
+    payoff: 1.9,
+    median_pct: -1,
+    excess_pct: 0.9,
+  },
+  late: {
+    label: "後段",
+    first_day: "2023-01-06",
+    last_day: "2026-12-18",
+    trades: 630,
+    expectancy_pct: 2.4,
+    win_rate_pct: 48,
+    payoff: 2.1,
+    median_pct: -0.6,
+    excess_pct: 1.5,
+  },
+  after_design_trades: 0,
+  first_day: "2019-05-03",
+  last_day: "2026-12-18",
+  designed_on: "2026-12-23",
+};
+
+export const ODDS_IGNORED: Odds = {
+  ...ODDS,
+  trades: 1780,
+  entry_dates: 390,
+  win_rate_pct: 42,
+  avg_win_pct: 13,
+  avg_loss_pct: -8,
+  payoff: 1.63,
+  breakeven_win_pct: 38,
+  expectancy_pct: 0.8,
+  median_pct: -2.4,
+};
+
+const condition = (
+  key: string,
+  label: string,
+  status: Condition["status"],
+  actual_text: string,
+  required_text: string,
+  needed_text = "",
+  in_stats = true,
+): Condition => ({ key, label, status, actual_text, required_text, needed_text, in_stats, fact_ids: [] });
+
+const LISTED = condition("listed", "營收驚奇名單", "pass", "第 3 名", "名單日前 20 名");
+const MARKET_OFF = condition(
+  "market",
+  "大盤規則",
+  "fail",
+  "加權指數 37,300 點，季線之下",
+  "收盤連續 3 日站上季線",
+  "還差 +6.8%，目前連續 0 日",
+);
+const MARKET_ON = condition("market", "大盤規則", "pass", "持股中", "收盤連續 3 日站上季線");
+
+const EXITS: Condition[] = [
+  condition("market_off", "大盤轉弱", "fail", "連續跌破 0 日", "收盤連續 3 日跌破季線", "再連 3 日才觸發"),
+  condition("rank_drop", "掉出名單", "fail", "第 3 名", "檢查日名次大於 60", "還差 57 名"),
+];
+
+const FACTS: Fact[] = [
+  {
+    id: "price.close",
+    label: "收盤",
+    value: 300,
+    unit: "元",
+    text: "300 元",
+    as_of: "2026-12-23",
+    source: "證交所日收盤行情",
+    grade: "untested",
+    in_stats: true,
+  },
+  {
+    id: "stock.rank.surprise",
+    label: "營收驚奇名次",
+    value: 3,
+    unit: "名",
+    text: "第 3 名",
+    as_of: "2026-12-18",
+    source: "本站選股快照",
+    grade: "tested_useful",
+    in_stats: true,
+  },
+  {
+    id: "market.distance_pct",
+    label: "大盤與季線距離",
+    value: -6.4,
+    unit: "%",
+    text: "-6.4%",
+    as_of: "2026-12-23",
+    source: "加權指數收盤",
+    grade: "untested",
+    in_stats: true,
+  },
+];
+
+const level = (
+  key: string,
+  label: string,
+  price: number,
+  change_pct: number,
+  note = "",
+  loss_per_100k: number | null = null,
+): Level => ({ key, label, price, change_pct, note, in_rules: false, loss_per_100k });
+
+const LEVELS: Level[] = [
+  level("close", "收盤", 300, 0),
+  level("ma20", "20 日均線價", 288, -4),
+  level("ma60", "60 日均線價", 271, -9.7),
+  level("high60", "60 日高點", 318, 6),
+  level("low60", "60 日低點", 232, -22.7),
+  level("chase_line", "追高提醒線", 312, 4, "收盤加一個平常日波動"),
+  level("limit_up", "隔日漲停", 330, 10),
+  level("limit_down", "隔日跌停", 270, -10),
+  level("typical_deep_dip", "常見的最深回落", 246, -18, "心理準備，不是停損點", 18600),
+];
+
+const BASE: PlaybookVerdict = {
+  symbol: "2383.TW",
+  name: "示例電子",
+  market: "TW",
+  as_of: "2026-12-23",
+  review_date: "2026-12-18",
+  data_complete: true,
+  data_note: null,
+  rulebook: RULEBOOK,
+  setup: {
+    key: "surprise",
+    label: "營收驚奇",
+    rank: 3,
+    rank_now: 5,
+    evidence_grade: "enough",
+  },
+  also_matches: [],
+  status: "wait",
+  headline: "這檔在名單內，大盤還沒轉強",
+  status_reason: "大盤規則目前空手，轉為可進場後才動作。",
+  entry: {
+    conditions: [LISTED, MARKET_OFF],
+    when_text: "大盤轉為可進場後，下一個交易日收盤買；本週名單 5 個交易日內有效。",
+    valid_until: null,
+    sessions_left: null,
+  },
+  exits: {
+    conditions: EXITS,
+    when_text: "任一條件成立，下一個交易日收盤賣出。",
+    next_review_text: "下次檢查名單：12/25 收盤後",
+  },
+  avoid: [],
+  levels: LEVELS,
+  contradictions: [
+    { key: "listed_market_off", text: "在名單內，但大盤空手。", fact_ids: ["market.distance_pct"] },
+  ],
+  odds: ODDS,
+  odds_if_market_ignored: ODDS_IGNORED,
+  odds_state: "ready",
+  evidence_grade: "enough",
+  holding: null,
+  facts: FACTS,
+  missing: [],
+  disclaimer: DISCLAIMER,
+};
+
+const ENTER: PlaybookVerdict = {
+  ...BASE,
+  status: "enter",
+  headline: "符合進場條件",
+  status_reason: "名單與大盤規則都通過。",
+  entry: {
+    ...BASE.entry,
+    conditions: [LISTED, MARKET_ON],
+    when_text: "規則的做法是下一個交易日收盤買。",
+    valid_until: "2026-12-25",
+    sessions_left: 2,
+  },
+  contradictions: [],
+};
+
+const AVOID: PlaybookVerdict = {
+  ...BASE,
+  status: "avoid",
+  headline: "避開：處置股",
+  status_reason: "規則遇到處置股不進場。",
+  avoid: [{ key: "disposition", label: "處置股", text: "處置期間到 12/31。", fact_ids: [] }],
+};
+
+const NOT_LISTED: PlaybookVerdict = {
+  ...BASE,
+  symbol: "2330.TW",
+  name: "示例晶圓",
+  setup: null,
+  status: "not_listed",
+  headline: "不在名單",
+  status_reason: "規則對這檔沒有意見，不代表會跌。",
+  entry: { ...BASE.entry, conditions: [{ ...LISTED, status: "fail", actual_text: "第 212 名" }] },
+  contradictions: [],
+  odds: null,
+  odds_if_market_ignored: null,
+  odds_state: "unavailable",
+  evidence_grade: null,
+};
+
+const INSUFFICIENT: PlaybookVerdict = {
+  ...NOT_LISTED,
+  symbol: "7799.TWO",
+  name: "示例新掛牌",
+  market: "TWO",
+  status: "insufficient",
+  headline: "資料不足",
+  status_reason: "上市時間太短，名單需要的資料還不齊。",
+  entry: { ...BASE.entry, conditions: [{ ...LISTED, status: "unknown", actual_text: "無資料" }] },
+  levels: [LEVELS[0]],
+  facts: [FACTS[0]],
+  missing: [{ id: "revenue.surprise", label: "營收驚奇" }],
+};
+
+const COMPUTING: PlaybookVerdict = {
+  ...BASE,
+  headline: "歷史勝率計算中",
+  status_reason: "統計還沒算完，先不給可進場。",
+  setup: { ...BASE.setup!, evidence_grade: null },
+  entry: { ...BASE.entry, conditions: [LISTED, MARKET_ON] },
+  contradictions: [],
+  odds: null,
+  odds_if_market_ignored: null,
+  odds_state: "computing",
+  evidence_grade: null,
+};
+
+const ETF: PlaybookVerdict = {
+  ...NOT_LISTED,
+  symbol: "0050.TW",
+  name: "示例 ETF",
+  headline: "ETF 只看大盤條件與價位",
+  status_reason: "選股名單不含 ETF。",
+  entry: { ...BASE.entry, conditions: [MARKET_OFF], when_text: "ETF 不在規則的進場範圍。" },
+  exits: { conditions: [], when_text: "ETF 不套用出場條件。", next_review_text: "" },
+  facts: [FACTS[0], FACTS[2]],
+};
+
+export const HOLDING_HOLD: HoldingVerdict = {
+  status: "hold",
+  headline: "續抱",
+  entry_date: "2026-11-23",
+  cost_price: 268,
+  pnl_pct: 11.9,
+  return_pct: 10.4,
+  conditions: EXITS,
+  triggered: [],
+  rule_bought: true,
+  note: null,
+};
+
+export const HOLDING_WATCH: HoldingVerdict = {
+  ...HOLDING_HOLD,
+  status: "watch",
+  headline: "名次第 57，掉出前 60 名就符合出場條件。",
+  cost_price: null,
+  pnl_pct: null,
+  conditions: [EXITS[0], { ...EXITS[1], actual_text: "第 57 名", needed_text: "還差 3 名" }],
+};
+
+export const HOLDING_EXIT: HoldingVerdict = {
+  ...HOLDING_HOLD,
+  status: "exit",
+  headline: "出場條件已觸發",
+  conditions: [
+    { ...EXITS[0], status: "pass", actual_text: "連續跌破 3 日", needed_text: "" },
+    EXITS[1],
+  ],
+  triggered: [
+    {
+      key: "market_off",
+      label: "大盤轉弱",
+      trigger_date: "2026-12-22",
+      text: "大盤規則已轉空手；規則的做法是下一個交易日收盤賣出。",
+    },
+  ],
+  rule_bought: false,
+  note: "這檔不是依規則買的，歷史勝率不適用。",
+};
+
+/** One verdict per status and state. */
+export const VERDICTS = {
+  enter: ENTER,
+  wait: BASE,
+  avoid: AVOID,
+  notListed: NOT_LISTED,
+  insufficient: INSUFFICIENT,
+  computing: COMPUTING,
+  etf: ETF,
+  holding: { ...BASE, holding: HOLDING_HOLD },
+  holdingWatch: { ...BASE, holding: HOLDING_WATCH },
+  exitTriggered: { ...BASE, holding: HOLDING_EXIT },
+} satisfies Record<string, PlaybookVerdict>;
+
+const entry: TodayEntry = {
+  symbol: "2383.TW",
+  name: "示例電子",
+  market: "TW",
+  rank: 3,
+  rank_now: 5,
+  status: "wait",
+  reason_text: "等大盤轉為可進場",
+  is_new: false,
+  weeks_on_list: 3,
+  on_both_lists: true,
+  close: 300,
+  change_pct: 1.4,
+};
+
+/** The usual day while the market rule is out: a watch list, nothing to enter. */
+export const TODAY: PlaybookToday = {
+  as_of: "2026-12-23",
+  review_date: "2026-12-18",
+  data_complete: true,
+  data_note: null,
+  rulebook: RULEBOOK,
+  market: {
+    exposure: 0,
+    state_text: "大盤規則：空手，今天不進新股票",
+    change_text: "什麼時候改變：加權指數收盤連續 3 日站上季線（還差 +6.8%）。目前連續 0 日。",
+    summary_text: "這條規則 84 次出場只有 26 次買回更便宜，價值在躲開少數幾次大跌。",
+  },
+  lists: [
+    {
+      setup: "surprise",
+      label: "營收驚奇",
+      odds: ODDS,
+      odds_state: "ready",
+      evidence_grade: "enough",
+      entries: [
+        entry,
+        {
+          ...entry,
+          symbol: "2345.TW",
+          name: "示例網通",
+          rank: 8,
+          rank_now: null,
+          is_new: true,
+          weeks_on_list: 1,
+          on_both_lists: false,
+          close: null,
+          change_pct: null,
+        },
+      ],
+    },
+    {
+      setup: "chips",
+      label: "強勢籌碼",
+      odds: null,
+      odds_state: "computing",
+      evidence_grade: null,
+      entries: [{ ...entry, rank: 6 }],
+    },
+  ],
+  dropped: [{ setup: "chips", symbol: "3017.TW", name: "示例散熱" }],
+  record_line: {
+    closed: 12,
+    wins: 5,
+    losses: 7,
+    open: 4,
+    text: "上線以來結束 12 筆：5 賺 7 賠，筆數太少還不算勝率。",
+  },
+  disclaimer: DISCLAIMER,
+};
+
+export const TODAY_ENTER: PlaybookToday = {
+  ...TODAY,
+  market: {
+    exposure: 1,
+    state_text: "大盤規則：持股中，可以進場",
+    change_text: "什麼時候改變：加權指數收盤連續 3 日跌破季線。",
+    summary_text: TODAY.market!.summary_text,
+  },
+  lists: [
+    { ...TODAY.lists[0], entries: [{ ...entry, status: "enter", reason_text: "符合進場條件" }] },
+  ],
+};
+
+export const TODAY_INCOMPLETE: PlaybookToday = {
+  ...TODAY,
+  as_of: "2026-12-22",
+  data_complete: false,
+  data_note: "今天的融資融券還沒公布，以下是 12/22 的結論。",
+};
+
+export const TODAY_FIRST_RUN: PlaybookToday = {
+  as_of: null,
+  review_date: null,
+  data_complete: false,
+  data_note: "第一次計算中",
+  rulebook: RULEBOOK,
+  market: null,
+  lists: [],
+  dropped: [],
+  record_line: null,
+  disclaimer: DISCLAIMER,
+};
+
+const ODDS_SET: OddsSet = {
+  setup: "surprise",
+  label: "營收驚奇",
+  normal: ODDS,
+  market_ignored: ODDS_IGNORED,
+  evidence_grade: "enough",
+};
+
+export const RULES: RulesResponse = {
+  active_id: RULEBOOK.id,
+  rulebooks: [
+    {
+      ...RULEBOOK,
+      status: "active",
+      setups: [
+        { key: "surprise", label: "營收驚奇" },
+        { key: "chips", label: "強勢籌碼" },
+      ],
+      plain_text: ["大盤：加權指數收盤連續 3 日站上季線才進新股票。", "出場：大盤轉弱，或名次掉出前 60 名。"],
+      odds_by_setup: { surprise: ODDS_SET },
+    },
+    {
+      ...RULEBOOK,
+      id: "revenue_hold",
+      label: "營收公布後抱 60 日 v1",
+      designed_on: "2026-12-24",
+      active_since: null,
+      status: "shadow",
+      setups: [{ key: "surprise", label: "營收驚奇" }],
+      plain_text: ["進場：每月營收公布後的第一個檢查日。", "出場：漲到停利價先賣一半，其餘抱到期。"],
+      odds_by_setup: {
+        surprise: {
+          ...ODDS_SET,
+          normal: { ...ODDS, win_rate_pct: 58, payoff: 1.2, avg_win_pct: 9.6, avg_loss_pct: -8 },
+          market_ignored: null,
+        },
+      },
+    },
+  ],
+  disclaimer: DISCLAIMER,
+};
+
+const TRADE: PlaybookTrade = {
+  id: "00000000-0000-4000-8000-000000000001",
+  rulebook_id: RULEBOOK.id,
+  version: 1,
+  setup: "surprise",
+  symbol: "2383.TW",
+  name: "示例電子",
+  review_date: "2026-11-20",
+  book: "live",
+  state: "closed",
+  signal_date: "2026-11-20",
+  entry_date: "2026-11-23",
+  entry_close: 268,
+  exit_date: "2026-12-14",
+  exit_close: 290,
+  exit_reason: "rank_drop",
+  net_return_pct: 7.4,
+  baseline_pct: 1.1,
+  index_return_pct: 0.6,
+  mae_pct: -4.2,
+  sessions: 15,
+  note: null,
+};
+
+const PENDING: PlaybookTrade = {
+  ...TRADE,
+  id: "00000000-0000-4000-8000-000000000002",
+  symbol: "2345.TW",
+  name: "示例網通",
+  state: "unfilled",
+  entry_date: null,
+  entry_close: null,
+  exit_date: null,
+  exit_close: null,
+  exit_reason: null,
+  net_return_pct: null,
+  baseline_pct: null,
+  index_return_pct: null,
+  mae_pct: null,
+  sessions: 0,
+  note: "連續漲停買不到，超過有效期。",
+};
+
+export const RECORD: RecordResponse = {
+  summaries: [
+    {
+      rulebook_id: RULEBOOK.id,
+      version: 1,
+      setup: "surprise",
+      setup_label: "營收驚奇",
+      book: "live",
+      closed: 12,
+      wins: 5,
+      losses: 7,
+      open: 4,
+      unfilled: 1,
+      void: 0,
+      open_avg_pct: -1.3,
+      live_odds: null,
+      historical_odds: ODDS,
+      entry_weeks: 5,
+      comparison_text: null,
+      warning_text: null,
+    },
+  ],
+  trades: [TRADE, PENDING],
+  total: 2,
+  disclaimer: DISCLAIMER,
+};
+
+export const HOLDINGS: HoldingsResponse = {
+  items: [
+    {
+      symbol: "2383.TW",
+      name: "示例電子",
+      entry_date: "2026-11-23",
+      cost_price: 268,
+      holding: HOLDING_HOLD,
+      disclaimer: DISCLAIMER,
+    },
+    {
+      symbol: "2345.TW",
+      name: "示例網通",
+      entry_date: "2026-12-01",
+      cost_price: null,
+      holding: null,
+      disclaimer: DISCLAIMER,
+    },
+  ],
+  disclaimer: DISCLAIMER,
+};
+
+export const DEBATE_RUNNING: PlaybookDebate = {
+  id: "00000000-0000-4000-8000-0000000000d1",
+  symbol: "2383.TW",
+  as_of: "2026-12-23",
+  status: "running",
+  stage: "arguing",
+  model: "sample-model",
+  prompt_version: "playbook_debate_v1",
+  started_at: "2026-12-23T12:00:00Z",
+  finished_at: null,
+  seconds: null,
+  error: null,
+  result: null,
+  disclaimer: DISCLAIMER,
+};
+
+export const DEBATE_DONE: PlaybookDebate = {
+  ...DEBATE_RUNNING,
+  status: "done",
+  stage: "done",
+  finished_at: "2026-12-23T12:01:10Z",
+  seconds: 70,
+  result: {
+    view: "caution",
+    summary: [{ text: "名單條件成立，但大盤規則還沒通過。", fact_id: null }],
+    bull: {
+      claims: [
+        {
+          id: "B1",
+          parts: [
+            { text: "營收驚奇", fact_id: null },
+            { text: "第 3 名", fact_id: "stock.rank.surprise" },
+          ],
+          checks: [],
+          fact_ids: ["stock.rank.surprise"],
+          status: "accepted",
+          verdict: "stands",
+          reason: [{ text: "研究驗證過的名單。", fact_id: null }],
+        },
+      ],
+      strongest: "B1",
+      concede: {
+        fact_id: "market.distance_pct",
+        parts: [{ text: "大盤仍在季線下。", fact_id: null }],
+      },
+      note: null,
+    },
+    bear: {
+      claims: [
+        {
+          id: "S1",
+          parts: [
+            { text: "大盤距季線 ", fact_id: null },
+            { text: "-6.4%", fact_id: "market.distance_pct" },
+          ],
+          checks: [],
+          fact_ids: ["market.distance_pct"],
+          status: "accepted",
+          verdict: "stands",
+          reason: [{ text: "規則本身就不進場。", fact_id: null }],
+        },
+        {
+          id: "S2",
+          parts: [{ text: "股價已經跌破均線。", fact_id: null }],
+          checks: [{ left: "price.close", op: "lt", right: "price.ma60", holds: false, text: "收盤低於季線：不成立" }],
+          fact_ids: [],
+          status: "returned",
+          verdict: null,
+          reason: [{ text: "引用不符，已退回", fact_id: null }],
+        },
+      ],
+      strongest: "S1",
+      concede: {
+        fact_id: "stock.rank.surprise",
+        parts: [{ text: "名單排名很前面。", fact_id: null }],
+      },
+      note: null,
+    },
+    watch_items: [{ parts: [{ text: "留意大盤是否站回季線。", fact_id: null }], fact_ids: ["market.distance_pct"] }],
+    facts: [FACTS[1], FACTS[2]],
+  },
+};
+
+export const DEBATE_FAILED: PlaybookDebate = {
+  ...DEBATE_RUNNING,
+  status: "failed",
+  stage: "judging",
+  finished_at: "2026-12-23T12:02:00Z",
+  seconds: 120,
+  error: "辯論失敗，額度已退回。",
+};

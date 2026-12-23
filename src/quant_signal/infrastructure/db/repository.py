@@ -87,6 +87,7 @@ from quant_signal.infrastructure.db.paper_actions_repository import PaperActions
 from quant_signal.infrastructure.db.paper_proposal_repository import PaperProposalRepositoryMixin
 from quant_signal.infrastructure.db.paper_repository import PaperRepositoryMixin
 from quant_signal.infrastructure.db.paper_transfers_repository import PaperTransferRepositoryMixin
+from quant_signal.infrastructure.db.playbook_repository import PlaybookRepositoryMixin
 from quant_signal.infrastructure.db.prices import (
     LatestQuote,
     MinuteBar,
@@ -131,6 +132,7 @@ class PostgresQuantRepository(
     HealthRepositoryMixin,
     SectorFlowRepositoryMixin,
     IndexRepositoryMixin,
+    PlaybookRepositoryMixin,
 ):
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
