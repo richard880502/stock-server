@@ -830,3 +830,65 @@ export type ScreenerStudyReport = {
 };
 
 export type ScreenerStudyResponse = { report: ScreenerStudyReport | null; notes: string[] };
+
+/**
+ * 大盤進退場. Mirrors src/quant_signal/domain/market_timing.py; percentages are percent
+ * (5.0 = 5%).
+ */
+export type TimingPerformance = {
+  /** Null under one year of history. */
+  annualized_pct: number | null;
+  max_drawdown_pct: number;
+  in_market_pct: number;
+};
+
+export type TimingRoundTrip = {
+  exit_date: string;
+  exit_close: number;
+  entry_date: string | null;
+  entry_close: number | null;
+  /** Buy-back against sale price: negative means cheaper. */
+  diff_pct: number | null;
+  open_diff_pct: number | null;
+};
+
+export type MarketTiming = {
+  market: "TW" | "TWO";
+  window: number;
+  confirm: number;
+  cost_pct: number;
+  as_of: string | null;
+  latest_close: number | null;
+  history_start: string | null;
+  history_sessions: number;
+  averages: { window: number; value: number | null; distance_pct: number | null }[];
+  state: "holding" | "cash" | null;
+  last_switch: {
+    action: "exit" | "enter";
+    signal_date: string;
+    /** The three execution fields are null until the next session's close. */
+    execution_date: string | null;
+    execution_close: number | null;
+    change_since_pct: number | null;
+  } | null;
+  streak_days: number | null;
+  days_needed: number | null;
+  threshold: { value: number; distance_pct: number; move_needed_pct: number } | null;
+  high: { close: number; date: string; distance_pct: number } | null;
+  low: { close: number; date: string } | null;
+  trips: TimingRoundTrip[];
+  summary: {
+    exits: number;
+    cheaper: number;
+    average_saved_pct: number | null;
+    dearer: number;
+    average_extra_pct: number | null;
+    open: boolean;
+  } | null;
+  comparison: {
+    start_date: string;
+    end_date: string;
+    rule: TimingPerformance;
+    buy_and_hold: TimingPerformance;
+  } | null;
+};
