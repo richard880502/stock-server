@@ -116,10 +116,17 @@ FAMILY_INPUTS: dict[str, list[tuple[str, float, Transform]]] = {
         ("ret_5d", 0.25, "id"),
         ("high_52w_gap_pct", 0.25, "id"),
     ],
+    "chips": [
+        ("ret_60d", 0.20, "id"),
+        ("high_52w_gap_pct", 0.20, "id"),
+        ("revenue_yoy_3m_pct", 0.20, "id"),
+        ("margin_flow_ratio_20d", 0.20, "id"),
+        ("dealer_flow_ratio_60d", 0.20, "id"),
+    ],
 }
 # Families that need every input: one missing percentile gives no score (the others
 # re-weight what is available).
-STRICT_FAMILIES = frozenset({"potential", "surprise"})
+STRICT_FAMILIES = frozenset({"potential", "surprise", "chips"})
 COMPOSITE_WEIGHTS: dict[str, float] = {
     "momentum": 0.20,
     "trend": 0.10,
@@ -259,6 +266,22 @@ METRICS: tuple[MetricDef, ...] = (
         "外資 20 日淨買超除以同期成交量",
     ),
     _m(
+        "foreign_flow_ratio_60d",
+        "外資 60 日買超佔成交量",
+        "flow",
+        "%",
+        1,
+        "外資 60 日淨買超除以同期成交量",
+    ),
+    _m(
+        "dealer_flow_ratio_60d",
+        "自營商 60 日買超佔成交量",
+        "flow",
+        "%",
+        1,
+        "自營商 60 日淨買超除以同期成交量",
+    ),
+    _m(
         "trust_flow_ratio_20d",
         "投信 20 日買超佔成交量",
         "flow",
@@ -333,6 +356,14 @@ METRICS: tuple[MetricDef, ...] = (
         1,
         "融資餘額 20 日變化佔期初餘額",
         False,
+    ),
+    _m(
+        "margin_flow_ratio_20d",
+        "融資 20 日增加佔成交量",
+        "credit",
+        "%",
+        1,
+        "融資餘額 20 日增減（張）換算成股數後除以同期成交量",
     ),
     _m(
         "short_change_20d_pct",
@@ -708,6 +739,11 @@ FACTOR_LABELS: dict[str, tuple[str, str]] = {
         "營收驚奇、營收相對前 12 月高點、5 日報酬與距 52 週高點的全市場百分位平均"
         "（四項都要有值才有分數；不計入綜合評分）",
     ),
+    "chips": (
+        "強勢籌碼分數",
+        "60 日報酬、距 52 週高點、近 3 月營收年增、融資 20 日增加佔成交量與自營商 60 日買超佔量的"
+        "全市場百分位平均（五項都要有值才有分數；不計入綜合評分）",
+    ),
 }
 
 # Compact column headers (at most 8 full-width characters) for narrow tables; ``label`` stays
@@ -725,6 +761,7 @@ SHORT_LABELS: dict[str, str] = {
     "surprise": "營收驚奇分數",
     "revenue_surprise": "營收驚奇",
     "revenue_vs_12m_high_pct": "營收比前高",
+    "chips": "強勢籌碼",
     "change_pct": "單日漲跌",
     "ret_5d": "5日報酬",
     "ret_20d": "20日報酬",
@@ -758,6 +795,8 @@ SHORT_LABELS: dict[str, str] = {
     "inst_flow_ratio_60d": "法人60日佔量",
     "foreign_flow_ratio_20d": "外資20日佔量",
     "trust_flow_ratio_20d": "投信20日佔量",
+    "foreign_flow_ratio_60d": "外資60日佔量",
+    "dealer_flow_ratio_60d": "自營60日佔量",
     "foreign_streak": "外資連買賣",
     "trust_streak": "投信連買賣",
     "inst_buy_days_20d": "20日買超天數比",
@@ -769,6 +808,7 @@ SHORT_LABELS: dict[str, str] = {
     "cmf_20": "20日CMF",
     "up_volume_ratio_20d": "20日上漲量比",
     "margin_change_20d_pct": "融資20日變化",
+    "margin_flow_ratio_20d": "融資20日佔量",
     "short_change_20d_pct": "融券20日變化",
     "chip_transfer_20d": "法人買融資退",
     "revenue_period": "營收月份",
@@ -1080,17 +1120,34 @@ def _streak(values: np.ndarray, end: int) -> int | None:
     return int(sign) * count
 
 
+def _credit_window(change: np.ndarray, last: int, size: int) -> np.ndarray | None:
+    """The ``size`` daily changes ending at ``last``; ``None`` if short or any is missing."""
+    if last < size - 1:
+        return None
+    window = change[last + 1 - size : last + 1]
+    return None if np.isnan(window).any() else window
+
+
 def _credit_change_pct(
     balance: np.ndarray, change: np.ndarray, last: int, size: int = 20
 ) -> float | None:
     """Balance change over ``size`` sessions ending at ``last`` as % of the starting balance."""
-    if last < size - 1 or math.isnan(balance[last]):
-        return None
-    window = change[last + 1 - size : last + 1]
-    if np.isnan(window).any():
+    window = _credit_window(change, last, size)
+    if window is None or math.isnan(balance[last]):
         return None
     start = float(balance[last]) - float(np.sum(window))
     return float(np.sum(window)) / start * 100.0 if start > 0 else None
+
+
+def _margin_flow_ratio(
+    change: np.ndarray, volume: np.ndarray, last: int, size: int = 20
+) -> float | None:
+    """Margin balance change (lots) as % of the shares traded in the same ``size`` sessions."""
+    window = _credit_window(change, last, size)
+    if window is None:
+        return None
+    traded = float(np.sum(volume[last + 1 - size : last + 1]))
+    return float(np.sum(window)) * SHARES_PER_LOT / traded * 100.0 if traded > 0 else None
 
 
 # ----------------------------------------------------------------- per-stock metrics
@@ -1249,7 +1306,8 @@ def compute_metrics(
         "foreign_net_5d foreign_net_20d foreign_net_60d trust_net_5d trust_net_20d trust_net_60d "
         "dealer_net_20d total_net_5d total_net_20d total_net_60d inst_flow_ratio_20d "
         "inst_flow_ratio_60d foreign_flow_ratio_20d trust_flow_ratio_20d foreign_streak "
-        "trust_streak inst_buy_days_20d inst_buy_days_60d"
+        "foreign_flow_ratio_60d dealer_flow_ratio_60d trust_streak inst_buy_days_20d "
+        "inst_buy_days_60d"
     ).split()
     m.update(dict.fromkeys(flow_keys))
     if end >= 0:
@@ -1259,6 +1317,8 @@ def compute_metrics(
             m[f"{who}_flow_ratio_20d"] = _flow_ratio(values, volume, end, 20)
             m[f"{who}_streak"] = _streak(values, end)
         m["dealer_net_20d"] = _flow_sum_lots(history.dealer, end, 20)
+        for who, values in (("foreign", history.foreign), ("dealer", history.dealer)):
+            m[f"{who}_flow_ratio_60d"] = _flow_ratio(values, volume, end, 60)
         for window in (5, 20, 60):
             m[f"total_net_{window}d"] = _flow_sum_lots(history.total, end, window)
         for window in (20, 60):
@@ -1275,11 +1335,13 @@ def compute_metrics(
 
     credit_known = np.flatnonzero(~np.isnan(history.margin_balance))
     last_credit = int(credit_known[-1]) if credit_known.size else -1
-    margin = short = None
+    margin = margin_flow = short = None
     if last_credit >= 0 and n - 1 - last_credit <= 2:
         margin = _credit_change_pct(history.margin_balance, history.margin_change, last_credit)
         short = _credit_change_pct(history.short_balance, history.short_change, last_credit)
+        margin_flow = _margin_flow_ratio(history.margin_change, volume, last_credit)
     m["margin_change_20d_pct"] = margin
+    m["margin_flow_ratio_20d"] = margin_flow
     m["short_change_20d_pct"] = short
     net20 = m["total_net_20d"]
     m["chip_transfer_20d"] = None if net20 is None or margin is None else bool(net20 > 0 > margin)

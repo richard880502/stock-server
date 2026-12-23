@@ -234,6 +234,28 @@ PRESETS: list[dict[str, Any]] = [
         ],
     },
     {
+        "key": "chip_momentum",
+        "label": "強勢籌碼",
+        "description": (
+            "60 日報酬高、股價接近 52 週高點、近 3 個月營收年增、近 20 日融資增加量佔成交量高、"
+            "自營商近 60 日買超佔成交量高，五項排名平均，且近 20 日均成交值 5,000 萬元以上。"
+            "融資增加代表有人借錢追價，波動大。"
+            "研究用，不是買進建議；這組條件是看過歷史研究後才訂的，過去的成績會偏樂觀。"
+        ),
+        "sort": "chips",
+        "order": "desc",
+        "filters": [_LIQUID_5E7],
+        "requires": ["avg_turnover_20d", "margin_flow_ratio_20d", "dealer_flow_ratio_60d"],
+        "columns": [
+            "chips",
+            "ret_60d",
+            "high_52w_gap_pct",
+            "revenue_yoy_3m_pct",
+            "margin_flow_ratio_20d",
+            "dealer_flow_ratio_60d",
+        ],
+    },
+    {
         "key": "value_yield",
         "label": "低估值高殖利率",
         "description": (
