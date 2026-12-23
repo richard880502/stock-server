@@ -1,0 +1,119 @@
+"use client";
+
+import Link from "next/link";
+import { Direction } from "@/components/direction";
+import { WatchlistStar } from "@/components/watchlist-star";
+import { StatusTag } from "@/features/playbook/status-tag";
+import type { DroppedEntry, TodayEntry, TodayList } from "@/lib/api/playbook";
+import { formatPrice, formatSigned, shortDate } from "@/lib/format";
+import { stockHref } from "@/lib/stock-routes";
+
+export const LIST_ROWS = 5;
+export const ENTRY_TITLE = "符合進場條件";
+// The market is out: the heading must not contain the words used for "you can enter".
+export const WATCH_TITLE_MARKET_OUT = "觀察名單（等大盤轉強才動作）";
+export const WATCH_TITLE = "觀察名單";
+
+export type ListRow = TodayEntry & { ranks: { label: string; rank: number }[] };
+
+/** One row per stock: on both lists first, then by best rank. */
+export function mergeLists(lists: TodayList[]): ListRow[] {
+  const rows = new Map<string, ListRow>();
+  for (const list of lists) {
+    for (const entry of list.entries) {
+      const rank = { label: list.label, rank: entry.rank };
+      const row = rows.get(entry.symbol);
+      if (!row) {
+        rows.set(entry.symbol, { ...entry, ranks: [rank] });
+        continue;
+      }
+      // "enter" on either list wins; new only if it is new everywhere.
+      const chosen = entry.status === "enter" ? entry : row;
+      rows.set(entry.symbol, {
+        ...row,
+        status: chosen.status,
+        reason_text: chosen.reason_text,
+        rank: Math.min(row.rank, entry.rank),
+        is_new: row.is_new && entry.is_new,
+        weeks_on_list: Math.max(row.weeks_on_list, entry.weeks_on_list),
+        on_both_lists: true,
+        ranks: [...row.ranks, rank],
+      });
+    }
+  }
+  return [...rows.values()].sort((a, b) => Number(b.on_both_lists) - Number(a.on_both_lists) || a.rank - b.rank);
+}
+
+function Row({ row, marketOut }: { row: ListRow; marketOut: boolean }) {
+  // While the market is out nothing is shown as enterable, whatever the row says.
+  const status = marketOut && row.status === "enter" ? "wait" : row.status;
+  const showReason = marketOut ? status === "avoid" || status === "insufficient" : status !== "enter";
+  return (
+    <li className="ta-stock">
+      <div className="ta-stock-head">
+        <WatchlistStar symbol={row.symbol} variant="icon" />
+        <Link href={stockHref(row.symbol)} className="ta-name">
+          {row.name} <span className="mono">{row.symbol.replace(/\.TWO?$/, "")}</span>
+        </Link>
+        {status !== "wait" && status !== "enter" && <StatusTag status={status} />}
+        {row.close !== null && (
+          <span className="ta-price num">
+            {formatPrice(row.close)}{" "}
+            {row.change_pct !== null && (
+              <Direction value={row.change_pct}>{formatSigned(row.change_pct, 2)}%</Direction>
+            )}
+          </span>
+        )}
+      </div>
+      <p className="note">
+        {row.ranks.map((item) => `${item.label} 第 ${item.rank} 名`).join("、")}
+        {row.is_new ? "｜本週新上榜" : row.weeks_on_list > 1 && `｜連續上榜 ${row.weeks_on_list} 週（未測試過預測力）`}
+        {showReason && row.reason_text && `｜${row.reason_text}`}
+      </p>
+    </li>
+  );
+}
+
+/** Block 3: this week's list, or only the enterable stocks on a day that has any. */
+export function ListChanges({
+  lists,
+  dropped,
+  exposure,
+  reviewDate,
+}: {
+  lists: TodayList[];
+  dropped: DroppedEntry[];
+  /** Share the market rule holds; 0 = out. */
+  exposure: number;
+  reviewDate: string | null;
+}) {
+  const marketOut = exposure <= 0;
+  const all = mergeLists(lists);
+  const enterable = marketOut ? [] : all.filter((row) => row.status === "enter");
+  const rows = enterable.length > 0 ? enterable : all;
+  const title = marketOut ? WATCH_TITLE_MARKET_OUT : enterable.length > 0 ? ENTRY_TITLE : WATCH_TITLE;
+  const more = rows.length - LIST_ROWS;
+  return (
+    <section className="ta-block" aria-label="名單">
+      <h3>{title}</h3>
+      {rows.length === 0 ? (
+        <p className="note">本週名單沒有股票。</p>
+      ) : (
+        <ul className="ta-rows">
+          {rows.slice(0, LIST_ROWS).map((row) => (
+            <Row key={row.symbol} row={row} marketOut={marketOut} />
+          ))}
+        </ul>
+      )}
+      {dropped.length > 0 && (
+        <p className="note">
+          本週掉出名單：{[...new Set(dropped.map((item) => `${item.name} ${item.symbol.replace(/\.TWO?$/, "")}`))].join("、")}
+        </p>
+      )}
+      {reviewDate && <p className="note">名單每週最後交易日更新，本週名單依 {shortDate(reviewDate)} 收盤</p>}
+      <Link href="/playbook" className="today-more">
+        {more > 0 ? `另有 ${more} 檔，到進出場看全部 →` : "到進出場看全部 →"}
+      </Link>
+    </section>
+  );
+}
