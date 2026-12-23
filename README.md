@@ -470,13 +470,15 @@ of the scorecard.
 **How it is scored.** Bullish is right when the stock rose, bearish or cautious
 when it fell; neutral is not counted in the hit rate. Backdated records and
 records built on insufficient data are excluded. Repeated advice for the same
-stock, entry session, prompt version and model counts once (the newest). The
-quant signal is scored on the same samples as the baseline.
+stock, entry session, prompt version and model counts once (the newest). Average
+returns are listed per side (bullish, and bearish or cautious), never pooled. The
+quant signal is compared with the AI only where both took a side. A rate or
+average backed by fewer than 30 samples is not given, only the counts.
 
 **API** (signed-in callers):
 
 - `GET /api/v1/ai-review/summary?horizon=5|20|60&days=180&kind=` — hit rate,
-  average return and excess, grouped by kind, prompt version, market regime and
+  per-side average return and signed excess, grouped by kind, prompt version, market regime and
   stance
 - `GET /api/v1/ai-review/records?kind=&symbol=&limit=&offset=`
 - `GET /api/v1/ai-review/records/{id}` — with the stored evidence

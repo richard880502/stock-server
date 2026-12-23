@@ -288,9 +288,12 @@ async def test_summary_scores_the_latest_eligible_samples(client) -> None:
     assert body["excluded"] == 2  # backdated + corporate action
     overall = body["overall"]
     assert overall["key"] == "all" and overall["count"] == 2
-    assert overall["hits"] == 1 and overall["hit_rate"] == 0.5
-    assert overall["avg_return_pct"] == 4.0
-    assert overall["signal_hit_rate"] == 0.5
+    assert overall["hits"] == 1 and overall["directional"] == 2
+    # two samples are far below the threshold: counts only, no percentages
+    assert body["min_samples"] == 30
+    assert overall["bullish"] + overall["bearish"] == overall["paired"] == 2
+    assert overall["signal_hits"] == 1
+    assert overall["hit_rate"] is None and overall["signal_hit_rate"] is None
     assert {group["key"] for group in body["by_kind"]} == {"guide", "debate"}
     assert {group["key"] for group in body["by_stance"]} == {"bullish", "bearish"}
     assert {group["key"] for group in body["by_regime"]} == {"risk_on", "neutral"}
@@ -406,7 +409,8 @@ async def test_requests_with_the_same_entry_session_are_one_sample(client) -> No
     # the newer request is the sample; the duplicate is counted nowhere
     assert (body["scored"], body["pending"], body["excluded"]) == (1, 0, 0)
     assert body["total_records"] == 2
-    assert body["overall"]["avg_return_pct"] == 4.0
+    # bullish advice: a hit means the +4% row was scored, not the -2% one
+    assert (body["overall"]["directional"], body["overall"]["hits"]) == (1, 1)
 
 
 async def test_an_abandoned_sample_is_excluded_not_pending(client) -> None:
