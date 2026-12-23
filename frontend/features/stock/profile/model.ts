@@ -221,10 +221,33 @@ export function scoreBars(entry: ScreenerEntry, meta: ScreenerMeta | null): Scor
     .map(([key, value]) => ({ key, label: labelOf(key), value }));
 }
 
-/** 「綜合排名 312 / 1,947」; null when the stock is unranked. */
+export type PriceFact = { key: string; label: string; value: number | null; tone: string; note: string };
+
+/** How far the price sits from its averages and 52-week high, and how much it has already moved. */
+const PRICE_FACTS = [
+  { key: "ma20_gap_pct", label: "距 20 日均線", above: "高於 20 日均線", below: "低於 20 日均線", level: "貼在 20 日均線", toned: true },
+  { key: "ma60_gap_pct", label: "距 60 日均線", above: "高於 60 日均線", below: "低於 60 日均線", level: "貼在 60 日均線", toned: true },
+  // Never above zero, so a down tone would read as permanently "falling".
+  { key: "high_52w_gap_pct", label: "距 52 週高點", above: "高於 52 週高點", below: "比 52 週高點低", level: "位於 52 週高點", toned: false },
+  { key: "ret_20d", label: "近 20 日漲跌", above: "20 個交易日上漲", below: "20 個交易日下跌", level: "20 個交易日持平", toned: true },
+  { key: "ret_60d", label: "近 60 日漲跌", above: "60 個交易日上漲", below: "60 個交易日下跌", level: "60 個交易日持平", toned: true },
+] as const;
+
+export function priceFacts(entry: ScreenerEntry): PriceFact[] {
+  return PRICE_FACTS.map(({ key, label, above, below, level, toned }) => {
+    const raw = entry.metrics[key];
+    // Round to the shown precision first, so the sign, tone and wording agree with the digits.
+    const value = typeof raw === "number" && Number.isFinite(raw) ? Math.round(raw * 10) / 10 : null;
+    if (value === null) return { key, label, value, tone: "", note: "資料不足，無法計算" };
+    const note = value > 0 ? above : value < 0 ? below : level;
+    return { key, label, value, tone: toned ? toneOf(value) : "", note };
+  });
+}
+
+/** 「多因子參考排名 312 / 1,947」; null when the stock is unranked. */
 export function rankText(rank: number | null | undefined, universe: number): string | null {
   if (rank === null || rank === undefined) return null;
   return universe > 0
-    ? `綜合排名 ${rank.toLocaleString("zh-TW")} / ${universe.toLocaleString("zh-TW")}`
-    : `綜合排名 ${rank.toLocaleString("zh-TW")}`;
+    ? `多因子參考排名 ${rank.toLocaleString("zh-TW")} / ${universe.toLocaleString("zh-TW")}`
+    : `多因子參考排名 ${rank.toLocaleString("zh-TW")}`;
 }
