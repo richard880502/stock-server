@@ -2,6 +2,8 @@
 // No React, no DOM, no fetching, so each rule can be tested on its own.
 import { ApiError } from "@/lib/api/errors";
 import type { LabMeta, LabMetric, StrategyStatus } from "@/lib/api/strategy-lab-types";
+import type { ScreenerPreset } from "@/lib/api/types";
+import { DEFAULT_PRESET, presetZones } from "@/features/screener/screener-model";
 import { isPending } from "./describe";
 
 export const POLL_INTERVAL_MS = 3000;
@@ -36,6 +38,69 @@ export function viewHref(view: BacktestViewKind, current: URLSearchParams | null
   else params.delete("view");
   const query = params.toString();
   return query ? `/backtest?${query}` : "/backtest";
+}
+
+/** `?run=<id>` keeps the opened run, so going back from a stock page shows it again. */
+export const RUN_PARAM = "run";
+
+export function runHref(current: URLSearchParams, id: string): string {
+  const params = new URLSearchParams(current);
+  params.set(RUN_PARAM, id);
+  return viewHref("lab", params);
+}
+
+// ---- Ready-made combinations (the screener's presets, no model call) --------------------------
+
+export const QUICK_TOP_CHOICES: readonly number[] = [10, 20, 30];
+/** The market card's rule (大盤進退場) with its own window and confirmation. */
+export const QUICK_MARKET_FILTER = { kind: "index_above_ma", window: 60, confirm: 3 } as const;
+
+export type QuickChoice = { presetKey: string; holdSessions: number; topN: number; marketRule: boolean };
+
+export const QUICK_DEFAULT: QuickChoice = {
+  presetKey: DEFAULT_PRESET,
+  holdSessions: 20,
+  topN: 20,
+  marketRule: false,
+};
+
+/** The screener picker's order: recommended first, then the rest, then the data-only lists. */
+export function orderPresets(presets: readonly ScreenerPreset[]): ScreenerPreset[] {
+  const zones = presetZones(presets);
+  return [...zones.recommended, ...zones.other, ...zones.data];
+}
+
+/** The chosen preset, or the first offered one when the choice is not among them. */
+export function chosenPreset(presets: readonly ScreenerPreset[], key: string): ScreenerPreset | null {
+  return presets.find((preset) => preset.key === key) ?? presets[0] ?? null;
+}
+
+/** The body of POST /strategy-lab/runs that tests a screener preset as it is. */
+export function presetSpec(preset: ScreenerPreset, choice: QuickChoice): Record<string, unknown> {
+  const filters = preset.filters.map((filter) => {
+    const flag = filter.equals ?? filter.value ?? filter.flag;
+    if (typeof flag === "boolean") return { key: filter.key, equals: flag };
+    return {
+      key: filter.key,
+      ...(typeof filter.min === "number" ? { min: filter.min } : {}),
+      ...(typeof filter.max === "number" ? { max: filter.max } : {}),
+    };
+  });
+  const tail = choice.marketRule ? "・大盤規則" : "";
+  return {
+    name: `${preset.label}・${choice.holdSessions}日・${choice.topN}檔${tail}`,
+    filters,
+    sort: preset.sort,
+    order: preset.order,
+    top_n: choice.topN,
+    hold_sessions: choice.holdSessions,
+    ...(choice.marketRule ? { market_filter: { ...QUICK_MARKET_FILTER } } : {}),
+  };
+}
+
+/** A preset needs the stored history, not the AI model. */
+export function canRunPreset(gate: LabGate): boolean {
+  return gate === "ready" || gate === "llm";
 }
 
 // ---- What the form may do ---------------------------------------------------------------------
@@ -103,6 +168,17 @@ export function historyLabel(metric: LabMetric): string {
     return `${metric.label}（${metric.history_dates} 個取樣日，${metric.history_from} 起）`;
   }
   return `${metric.label}（${metric.history_dates ?? 0} 個取樣日）`;
+}
+
+// ---- Waiting ------------------------------------------------------------------------------------
+
+export const WAIT_ESTIMATE = "約 1–3 分鐘";
+
+/** "已等 45 秒" / "已等 2 分 5 秒" */
+export function elapsedText(elapsedMs: number): string {
+  const seconds = Math.max(0, Math.floor(elapsedMs / 1000)) || 0;
+  const minutes = Math.floor(seconds / 60);
+  return minutes > 0 ? `已等 ${minutes} 分 ${seconds % 60} 秒` : `已等 ${seconds} 秒`;
 }
 
 // ---- Polling ------------------------------------------------------------------------------------

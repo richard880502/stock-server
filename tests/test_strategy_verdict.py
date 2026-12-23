@@ -254,20 +254,23 @@ def test_nan_treated_as_missing() -> None:
     assert "beats_universe" not in codes
     assert "drawdown" not in codes
     assert verdict.level == "fail"
-    assert len(verdict.caveats) == 2
+    assert len(verdict.caveats) == 1
 
 
 def test_caveats_always_present() -> None:
     verdict = judge(_base())
     assert verdict.caveats[0] == "這是用過去資料回算的結果，不代表未來，也不是投資建議。"
-    assert verdict.caveats[1] == "歷史只有一年多，而且以多頭為主，數字會隨資料累積而改變。"
+
+
+def test_caveats_do_not_claim_how_long_the_history_is() -> None:
+    """The result page states the tested period; a fixed sentence about it would go stale."""
+    assert not any("一年多" in note for note in judge(_base(tried_before=3)).caveats)
 
 
 def test_caveats_for_cost_and_previous_tries() -> None:
     verdict = judge(_base(cost_paid_pct=1.234, tried_before=3))
     assert verdict.caveats == (
         "這是用過去資料回算的結果，不代表未來，也不是投資建議。",
-        "歷史只有一年多，而且以多頭為主，數字會隨資料累積而改變。",
         "期間累計付出的手續費與證交稅約占起始資金的 1.23%，未計滑價。",
         "你已經測試過 3 個不同的策略；在同一段歷史上試得越多，越容易剛好碰到一個過去看起來很好的。",
     )
@@ -275,7 +278,7 @@ def test_caveats_for_cost_and_previous_tries() -> None:
 
 def test_no_cost_caveat_when_cost_missing() -> None:
     verdict = judge(_base(cost_paid_pct=None, tried_before=0))
-    assert len(verdict.caveats) == 2
+    assert len(verdict.caveats) == 1
 
 
 def test_enough_history_skipped_when_the_history_fields_are_defaults() -> None:

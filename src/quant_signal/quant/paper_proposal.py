@@ -504,7 +504,7 @@ def check_alignment(action: Action, signal_action: str | None, checks: list[Chec
         Check(
             "signal_conflict",
             "info",
-            f"AI 提案{verb}，但量化訊號為「{label}」，兩者方向不一致，請自行判斷",
+            f"AI 提案{verb}，但技術訊號為「{label}」，兩者方向不一致，請自行判斷",
         )
     )
     return False

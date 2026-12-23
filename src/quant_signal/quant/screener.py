@@ -706,7 +706,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
 
 FACTOR_LABELS: dict[str, tuple[str, str]] = {
     "composite": (
-        "綜合評分",
+        "多因子參考分",
         "動能 20%、趨勢 10%、資金流向 25%、成長與獲利 20%、估值 10%、穩定度 15% 的加權平均"
         "（缺項時依可得項目重新配權；緩步流入不計入）",
     ),
@@ -732,24 +732,24 @@ FACTOR_LABELS: dict[str, tuple[str, str]] = {
     "potential": (
         "潛力（法人連續買、營收走高）",
         "法人近 60 日買超佔量、買超日占比與營收連續年增月數的全市場百分位平均"
-        "（三項都要有值才有分數；不看股價是否已上漲，不計入綜合評分）",
+        "（三項都要有值才有分數；不看股價是否已上漲，不計入多因子參考分）",
     ),
     "surprise": (
         "營收驚奇分數",
         "營收驚奇、營收相對前 12 月高點、5 日報酬與距 52 週高點的全市場百分位平均"
-        "（四項都要有值才有分數；不計入綜合評分）",
+        "（四項都要有值才有分數；不計入多因子參考分）",
     ),
     "chips": (
         "強勢籌碼分數",
         "60 日報酬、距 52 週高點、近 3 月營收年增、融資 20 日增加佔成交量與自營商 60 日買超佔量的"
-        "全市場百分位平均（五項都要有值才有分數；不計入綜合評分）",
+        "全市場百分位平均（五項都要有值才有分數；不計入多因子參考分）",
     ),
 }
 
 # Compact column headers (at most 8 full-width characters) for narrow tables; ``label`` stays
 # the full name. Every metric key and every score key (plus ``composite``) has one.
 SHORT_LABELS: dict[str, str] = {
-    "composite": "綜合評分",
+    "composite": "多因子參考分",
     "momentum": "價格動能",
     "trend": "趨勢",
     "flow": "資金流向",

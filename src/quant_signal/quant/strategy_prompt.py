@@ -42,7 +42,7 @@ _SCORE_GROUP = "score"
 _SCORE_UNIT = "分"
 _SCORE_DESCRIPTION = "0 到 100 分，分數越高代表這個面向在全市場的排名越前面"
 _COMPOSITE_KEY = "composite"
-_COMPOSITE_LABEL = "綜合評分"
+_COMPOSITE_LABEL = "多因子參考分"
 _LIQUIDITY_KEY = "avg_turnover_20d"
 
 SYSTEM_PROMPT = """\
@@ -73,7 +73,8 @@ goal 點名特定產業時，加上 industries：從 limits.industries 照抄完
 （與 universe 同時使用時兩者都要符合）；沒有點名或沒有 limits.industries 就省略。
 market_filter 是大盤擇時，只有 goal 提到避開大盤下跌、空手或擇時才加，否則省略：
 {"kind": "index_above_ma", "window": 均線天數, "confirm": 連續天數}，
-意思是大盤收盤連續 confirm 天站上 window 日均線時才持股，否則那一期持有現金。
+意思是加權指數收盤連 confirm 日跌破 window 日均線出場、連 confirm 日站上進場，
+出場期間持有現金（出場後要連續站上才會再進場）。
 window 與 confirm 的範圍見 limits。不可用其他欄位或其他種類的擇時規則。
 market_filter 可再加 "otherwise"：不符合時改持另一份防守名單，而不是現金。
 它是一個物件，欄位只有 filters、sort、order、top_n、universe，規則與上面相同

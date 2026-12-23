@@ -40,10 +40,20 @@ export type ReviewGroup = {
   directional: number;
   hits: number;
   hit_rate: number | null;
-  avg_return_pct: number | null;
-  avg_excess_pct: number | null;
+  /** Rates and averages are null below the summary's `min_samples`. */
+  bullish: number;
+  /** The stock's own return after bullish advice, not signed by the stance. */
+  bullish_avg_return_pct: number | null;
+  /** Bearish or cautious advice. */
+  bearish: number;
+  bearish_avg_return_pct: number | null;
+  /** Directional outcomes that have an index return: the samples behind the average below. */
+  directional_excess_count: number;
   avg_directional_excess_pct: number | null;
-  signal_directional: number;
+  /** Outcomes where both the AI and the quant signal took a side. */
+  paired: number;
+  paired_hits: number;
+  paired_hit_rate: number | null;
   signal_hits: number;
   signal_hit_rate: number | null;
   with_levels: number;
@@ -58,6 +68,7 @@ export type ReviewSummary = {
   scored: number;
   pending: number;
   excluded: number;
+  min_samples: number;
   overall: ReviewGroup;
   by_kind: ReviewGroup[];
   by_prompt_version: ReviewGroup[];

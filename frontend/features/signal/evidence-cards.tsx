@@ -6,11 +6,12 @@ import { AlertIcon, CheckIcon, InfoIcon } from "@/components/icons";
 import type { Alert, Signal } from "@/lib/api/types";
 import { factorLabels, severityCopy } from "@/lib/copy";
 import { formatNumber } from "@/lib/format";
+import { alertDetails, alertSentence } from "./alert-text";
 
 export function FactorsCard({ signal }: { signal: Signal }) {
   const rows = Object.entries(signal.factors) as [keyof Signal["factors"], number][];
   return (
-    <Card title="因子分數" sub={`0–100 分，策略 ${signal.strategy_version}`} className="factors-card">
+    <Card title="因子分數" sub="0–100 分" className="factors-card">
       <ul className="factor-list">
         {rows.map(([key, value]) => (
           <li className="factor-row" key={key}>
@@ -47,6 +48,28 @@ function SeverityBadge({ severity }: { severity: Alert["severity"] }) {
   );
 }
 
+function AlertEvidence({ alert }: { alert: Alert }) {
+  const sentence = alertSentence(alert);
+  const rows = alertDetails(alert.evidence);
+  return (
+    <>
+      {sentence && <p className="alert-evidence">{sentence}</p>}
+      {rows.length > 0 && (
+        <details className="alert-detail">
+          <summary>細節</summary>
+          <ul>
+            {rows.map((row) => (
+              <li key={row.key}>
+                {row.label}：<span className="num">{row.value}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
+  );
+}
+
 export function AlertsCard({ alerts }: { alerts: SourcedAlert[] }) {
   const [expanded, setExpanded] = useState(false);
   const sorted = [...alerts].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
@@ -69,11 +92,7 @@ export function AlertsCard({ alerts }: { alerts: SourcedAlert[] }) {
                     <span className="alert-source">{sourceCopy[alert.source]}</span>
                     {alert.title}
                   </p>
-                  <p className="alert-evidence mono">
-                    {Object.entries(alert.evidence)
-                      .map(([key, value]) => `${key} ${value}`)
-                      .join(" · ")}
-                  </p>
+                  <AlertEvidence alert={alert} />
                 </div>
               </li>
             ))}

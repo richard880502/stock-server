@@ -17,7 +17,7 @@ export const VIEWS = [
 
 /** Pages reached from a stock page or the command palette only; not in the nav. */
 export const SECONDARY_VIEWS = [
-  { href: "/forecast", label: "預測", Icon: FlaskIcon },
+  { href: "/forecast", label: "波動範圍", Icon: FlaskIcon },
   { href: "/ai-review", label: "AI 成績單", Icon: ChartIcon },
   { href: "/data-health", label: "資料健康狀態", Icon: PulseIcon },
 ] as const;

@@ -19,11 +19,13 @@ import {
   buildScreenerQuery,
   clearFilters,
   type Effective,
+  isAdjusted,
   isNumberMetric,
   isPending,
   PAGE_SIZE,
   resolveColumn,
   resolveEffective,
+  restorePreset,
   resultDates,
   type ScreenerState,
   selectPreset,
@@ -31,6 +33,7 @@ import {
   visibleColumns,
   withPage,
 } from "./screener-model";
+import { presetRecord } from "./study-model";
 import { StudyPanel } from "./study-panel";
 import { useScreenerMeta } from "./use-screener-meta";
 import { useScreenerParams } from "./use-screener-params";
@@ -85,6 +88,12 @@ export function ScreenerView() {
     if (results.error) results.retry();
   };
 
+  const presetKey = effective.preset?.key ?? null;
+  const report = study?.report ?? null;
+  const hasRecord = [20, 60].some((horizon) => presetRecord(report, presetKey, horizon));
+  const adjusted = hasRecord && isAdjusted(state, meta);
+  const conditions = useMemo(() => [...Object.keys(effective.filters), ...effective.flags], [effective]);
+
   const columns = useMemo(
     () => visibleColumns(effective).map((key) => resolveColumn(meta, key)),
     [effective, meta],
@@ -114,14 +123,19 @@ export function ScreenerView() {
       {meta && (
         <PresetRow
           presets={meta.presets}
-          selected={effective.preset?.key ?? null}
+          selected={presetKey}
           onSelect={(key) => edit((current) => selectPreset(current, key))}
         >
-          <PresetRecord
-            report={study?.report ?? null}
-            presetKey={effective.preset?.key ?? null}
-            presetLabel={effective.preset?.label ?? null}
-          />
+          {adjusted && (
+            <div className="callout info sc-adjusted" role="status">
+              <InfoIcon size={16} />
+              <span>以下是原始條件的成績，不含你目前的調整。</span>
+              <button type="button" className="button small" onClick={() => edit(restorePreset)}>
+                還原原始條件
+              </button>
+            </div>
+          )}
+          <PresetRecord report={report} presetKey={presetKey} presetLabel={effective.preset?.label ?? null} />
         </PresetRow>
       )}
       {meta && <FilterBar meta={meta} state={state} effective={effective} edit={edit} />}
@@ -206,9 +220,9 @@ export function ScreenerView() {
         ) : entries.length > 0 && meta ? (
           <>
             {phone ? (
-              <ResultCards entries={entries} meta={meta} columns={columns} sort={effective.sort} order={effective.order} expanded={expanded} refreshing={refreshing} onToggle={onToggle} onSort={onSort} />
+              <ResultCards entries={entries} meta={meta} columns={columns} conditions={conditions} sort={effective.sort} order={effective.order} expanded={expanded} refreshing={refreshing} onToggle={onToggle} onSort={onSort} />
             ) : (
-              <ResultsTable entries={entries} meta={meta} columns={columns} sort={effective.sort} order={effective.order} expanded={expanded} refreshing={refreshing} onToggle={onToggle} onSort={onSort} />
+              <ResultsTable entries={entries} meta={meta} columns={columns} conditions={conditions} sort={effective.sort} order={effective.order} expanded={expanded} refreshing={refreshing} onToggle={onToggle} onSort={onSort} />
             )}
             <div className="sc-more">
               {results.moreError && (

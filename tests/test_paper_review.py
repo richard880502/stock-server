@@ -438,7 +438,7 @@ async def test_signal_without_history_is_left_out_and_said() -> None:
     await _buy(repo, account, lots=1)
     review = await _service(repo).review(user, account)
     assert review.positions[0].signal is None
-    assert any("沒有量化訊號" in note for note in review.notes)
+    assert any("沒有技術訊號" in note for note in review.notes)
 
 
 async def test_past_as_of_is_point_in_time() -> None:

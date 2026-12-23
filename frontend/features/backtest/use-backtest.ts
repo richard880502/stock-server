@@ -5,8 +5,11 @@ import { createBacktest, getBacktest, type MarketCode } from "@/lib/api/endpoint
 import { isAbortError } from "@/lib/api/errors";
 import type { BacktestJob } from "@/lib/api/types";
 import { today } from "@/lib/format";
+import { type BacktestPeriod, periodStart, pollBacktest } from "./backtest-logic";
 
 export type BacktestForm = {
+  period: BacktestPeriod;
+  /** Only read when `period` is "custom". */
   start: string;
   /** null = 台股規則（手續費 0.1425% 最低 20 元、證交稅 0.3%/ETF 0.1%）。 */
   feeBps: number | null;
@@ -20,7 +23,8 @@ export type BacktestForm = {
 };
 
 const initialForm: BacktestForm = {
-  start: "2025-01-01",
+  period: "all",
+  start: "",
   feeBps: null,
   slippageBps: 5,
   sellTaxBps: null,
@@ -52,6 +56,8 @@ export function useBacktest(
   const [form, setForm] = useState<BacktestForm>(initialForm);
   const [job, setJob] = useState<BacktestJob | null>(null);
   const [loading, setLoading] = useState(false);
+  // Polling stopped before the job finished; the job is kept so it can be asked for again.
+  const [stalled, setStalled] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
 
   const updateForm = useCallback(
@@ -64,37 +70,60 @@ export function useBacktest(
     controllerRef.current = null;
     setJob(null);
     setLoading(false);
+    setStalled(false);
   }, []);
 
   useEffect(() => reset, [reset]);
 
   const poll = async (jobId: string, signal: AbortSignal) => {
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      const next = await getBacktest(jobId, { signal });
-      setJob(next);
-      if (next.status === "failed") throw new Error(next.error ?? "回測失敗");
-      if (next.status === "completed") return;
-      await wait(1_000, signal);
-    }
-    throw new Error("回測仍在執行，請稍後再查詢");
+    const last = await pollBacktest({
+      read: () => getBacktest(jobId, { signal }),
+      wait: (ms) => wait(ms, signal),
+      onJob: setJob,
+    });
+    if (last.status === "failed") throw new Error(last.error ?? "回測失敗");
+    if (last.status !== "completed") setStalled(true);
   };
 
-  const run = async (event?: FormEvent) => {
-    event?.preventDefault();
+  /** Start one request-and-poll session, replacing any that is still going. */
+  const follow = async (work: (signal: AbortSignal) => Promise<void>) => {
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
     setLoading(true);
-    setJob(null);
+    setStalled(false);
     onError(null);
     try {
+      await work(controller.signal);
+    } catch (error) {
+      if (isAbortError(error)) return;
+      // A job already created stays on screen with 再查一次.
+      setStalled(true);
+      onError(error instanceof Error ? error.message : "無法完成回測");
+    } finally {
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+        setLoading(false);
+      }
+    }
+  };
+
+  /** Ask again for the job on screen, without submitting it a second time. */
+  const recheck = async () => {
+    if (job) await follow((signal) => poll(job.id, signal));
+  };
+
+  const run = async (event?: FormEvent) => {
+    event?.preventDefault();
+    setJob(null);
+    await follow(async (signal) => {
       const created = await createBacktest(
         {
           symbol: query.symbol.trim(),
           benchmark: query.benchmark.trim() || null,
           market: form.useMarketFilter ? query.market : null,
           strategy_version: "regime_v1",
-          start: form.start,
+          start: periodStart(form.period, form.start, query.asOf),
           end: query.asOf,
           entry_score: form.entryScore,
           exit_score: form.exitScore,
@@ -107,20 +136,12 @@ export function useBacktest(
           chip_entry_score: 55,
           chip_exit_score: 40,
         },
-        { signal: controller.signal },
+        { signal },
       );
       setJob(created);
-      await poll(created.id, controller.signal);
-    } catch (error) {
-      if (isAbortError(error)) return;
-      onError(error instanceof Error ? error.message : "無法完成回測");
-    } finally {
-      if (controllerRef.current === controller) {
-        controllerRef.current = null;
-        setLoading(false);
-      }
-    }
+      await poll(created.id, signal);
+    });
   };
 
-  return { form, updateForm, job, loading, run, reset };
+  return { form, updateForm, job, loading, stalled, run, recheck, reset };
 }

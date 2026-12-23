@@ -59,7 +59,7 @@ def test_build_catalogue_appends_scores_in_order() -> None:
 def test_build_catalogue_appends_composite() -> None:
     catalogue = build_catalogue(METRICS, SCORES)
     assert catalogue[-1].key == "composite"
-    assert catalogue[-1].label == "綜合評分"
+    assert catalogue[-1].label == "多因子參考分"
     assert catalogue[-1].kind == "score"
 
 

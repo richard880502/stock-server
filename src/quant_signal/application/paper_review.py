@@ -315,7 +315,7 @@ class PaperReviewService:
             )
         if no_signal:
             notes.append(
-                f"{'、'.join(no_signal)} 還沒有足夠的日線歷史（尚未追蹤），所以沒有量化訊號。"
+                f"{'、'.join(no_signal)} 還沒有足夠的日線歷史（尚未追蹤），所以沒有技術訊號。"
             )
         return HoldingsReview(
             account_id=str(account.id),

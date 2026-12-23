@@ -145,7 +145,7 @@ async def forecast(
     if any(b.source == "synthetic_demo" for b in history):
         warnings.append("輸入包含合成示範資料，結果僅供功能展示。")
     if (request.as_of - history[-1].trading_date).days > 7:
-        warnings.append("資料截止日距查詢日超過七天；預測從最後一根資料往後計算。")
+        warnings.append("資料截止日距查詢日超過七天；範圍從最後一根資料往後計算。")
     if request.model == "kronos":
         if not kronos_url:
             raise ValueError("Kronos 尚未啟用，請先啟動模型服務並設定 KRONOS_URL")

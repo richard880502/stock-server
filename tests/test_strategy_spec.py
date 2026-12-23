@@ -337,7 +337,9 @@ def test_industries_change_the_fingerprint_whatever_their_order() -> None:
 
 
 def test_fingerprints_without_industries_are_unchanged() -> None:
-    """Pinned from before ``industries`` existed: stored runs are recognised by these."""
+    """Pinned from before ``industries`` existed: stored runs are recognised by these.
+    A strategy with a market filter is the exception: its rule changed, so it must not be
+    answered with an old result."""
     raw = {
         "name": "x",
         "filters": [
@@ -355,5 +357,5 @@ def test_fingerprints_without_industries_are_unchanged() -> None:
     assert prints == [
         "424771f0bdbaa2781fef6050b3e42d07427ad52f7d97441d537a5aaaa8344211",
         "424771f0bdbaa2781fef6050b3e42d07427ad52f7d97441d537a5aaaa8344211",
-        "4da0ed0a1d579c5c051429aa49bdbb308213281303a9b7a4081fbf79c0403e54",
+        "374f1243bcadb794cbaaca4ecd9e7500018459b186751869036dbbd9ac6b7842",
     ]

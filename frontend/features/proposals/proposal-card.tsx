@@ -183,11 +183,11 @@ export function ProposalCard({
       )}
 
       {(signal || proposal.aligned === false) && (
-        <section className="prop-signal" aria-label="與量化訊號">
-          <h4 className="prop-title">與量化訊號</h4>
+        <section className="prop-signal" aria-label="與技術訊號">
+          <h4 className="prop-title">與技術訊號</h4>
           {signal && (
             <p>
-              量化訊號：<strong>{signalCopy?.label ?? signal.action ?? dash}</strong>
+              技術訊號：<strong>{signalCopy?.label ?? signal.action ?? dash}</strong>
               {signal.score != null && (
                 <>
                   ，分數 <span className="num">{signal.score.toFixed(1)}</span>
@@ -199,8 +199,8 @@ export function ProposalCard({
           )}
           {proposal.aligned === false && (
             <p className="prop-warn" role="note">
-              <strong>與量化訊號不一致</strong>
-              <span>AI 的方向和確定性的量化訊號相反，請特別留意下方的理由與風險。</span>
+              <strong>與技術訊號不一致</strong>
+              <span>AI 的方向和確定性的技術訊號相反，請特別留意下方的理由與風險。</span>
             </p>
           )}
         </section>

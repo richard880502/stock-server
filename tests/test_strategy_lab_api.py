@@ -124,7 +124,7 @@ def test_a_proposal_is_queued_and_the_whole_flow_reads_back(client) -> None:
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["status"] == "queued" and body["source"] == "ai" and body["attempts"] == 1
-    assert body["spec"]["sort_label"] == "綜合評分" and len(body["spec"]["fingerprint"]) == 64
+    assert body["spec"]["sort_label"] == "多因子參考分" and len(body["spec"]["fingerprint"]) == 64
     assert body["user_id"] == str(ME) and body["result"] is None
     assert set(body) == {
         "id", "user_id", "created_at", "status", "source", "goal", "model", "attempts",

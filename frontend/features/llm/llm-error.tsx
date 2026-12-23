@@ -21,7 +21,7 @@ export function LlmErrorNotice({ error, onRetry }: { error: LlmError; onRetry?: 
         <strong>{upstream ? "模型服務暫時無法回應" : "這次分析沒有完成"}</strong>
         <p>
           {upstream
-            ? "上游 LLM 服務回報錯誤（可能是暫時過載或啟動中）。量化訊號與其他區塊不受影響，稍後再試一次即可。"
+            ? "上游 LLM 服務回報錯誤（可能是暫時過載或啟動中）。技術訊號與其他區塊不受影響，稍後再試一次即可。"
             : error.message}
         </p>
         {upstream && (

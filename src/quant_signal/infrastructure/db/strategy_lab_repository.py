@@ -215,6 +215,22 @@ class StrategyLabRepositoryMixin:
         )
         return None if row is None else _sl_record(row)
 
+    async def find_active_strategy_run(
+        self, user_id: UUID, fingerprint: str
+    ) -> StrategyRunRecord | None:
+        cls = StrategyRunRow
+        row = await self.session.scalar(
+            select(cls)
+            .where(
+                cls.user_id == user_id,
+                cls.fingerprint == fingerprint,
+                cls.status.in_(("queued", "running")),
+            )
+            .order_by(cls.created_at.desc(), cls.id.desc())
+            .limit(1)
+        )
+        return None if row is None else _sl_record(row)
+
     async def claim_strategy_run(self, now: datetime) -> StrategyRunRecord | None:
         cls = StrategyRunRow
         row = await self.session.scalar(
