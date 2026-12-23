@@ -24,6 +24,7 @@ from quant_signal.application.llm_analysis import (
 from quant_signal.application.market_rankings import MarketRankingService
 from quant_signal.application.news_media_queries import MediaService
 from quant_signal.application.official_queries import MarketRiskFlagService, StockEventsService
+from quant_signal.application.playbook import PlaybookService
 from quant_signal.application.screener import (
     MCP_DEFAULT_COLUMNS,
     PRESET_BY_KEY,
@@ -67,7 +68,8 @@ def server_info() -> str:
     return (
         '{"name":"quant-signal-server","version":"0.1.0",'
         '"capabilities":["data_status","symbol_search","signals","market_environment",'
-        '"chip_flows","broker_branches","news_sentiment","alerts","backtests","llm"]}'
+        '"chip_flows","broker_branches","news_sentiment","alerts","backtests","llm",'
+        '"playbook"]}'
     )
 
 
@@ -613,6 +615,38 @@ async def generate_debate_analysis(
         )
         await AdviceRecorder(repository).record_debate(report, payload=sink, channel="mcp")
         return report.model_dump(mode="json")
+
+
+def _require_playbook() -> None:
+    if not settings.playbook_enabled:
+        raise ValueError("進出場建議功能目前關閉")
+
+
+@mcp.tool()
+async def get_playbook_today() -> dict[str, Any]:
+    """Read-only: today's rule-based entry/exit playbook (market rule, lists, live record).
+
+    Computed by fixed rules, not by a model; report statuses, prices and win rates exactly as
+    given and always show the returned ``disclaimer``. It never places orders.
+    """
+    _require_playbook()
+    async with session_factory() as session:
+        today = await PlaybookService(PostgresQuantRepository(session)).today()
+        return today.model_dump(mode="json")
+
+
+@mcp.tool()
+async def get_playbook_stock(symbol: str) -> dict[str, Any]:
+    """Read-only: the rule-based verdict on one stock or ETF (e.g. "2330" or "2330.TW"):
+    status, entry and exit conditions, reference prices and historical odds.
+
+    Computed by fixed rules, not by a model; report statuses, prices and win rates exactly as
+    given and always show the returned ``disclaimer``. It never places orders.
+    """
+    _require_playbook()
+    async with session_factory() as session:
+        verdict = await PlaybookService(PostgresQuantRepository(session)).for_symbol(symbol)
+        return verdict.model_dump(mode="json")
 
 
 class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
