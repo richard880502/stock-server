@@ -642,6 +642,8 @@ export type ScreenerPresetFilter = {
 export type ScreenerPreset = {
   key: string;
   label: string;
+  /** Which zone of the preset picker it sits in (absent from older servers). */
+  tier?: "recommended" | "other" | "data";
   description: string;
   sort: string;
   order: ScreenerOrder;

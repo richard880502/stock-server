@@ -8,6 +8,7 @@ import {
   environmentFacts,
   extremeSectors,
   paperSummary,
+  rankingScore,
   screenerHref,
   supportingMetric,
   topAlerts,
@@ -116,12 +117,18 @@ describe("watchRows", () => {
 });
 
 const meta = {
-  factors: [{ key: "momentum", label: "動能", short: "動能", kind: "score", unit: "分", higher_is_better: true }],
+  factors: [
+    { key: "momentum", label: "動能", short: "動能", kind: "score", unit: "分", higher_is_better: true },
+    { key: "surprise", label: "營收驚奇分數", short: "驚奇", kind: "score", unit: "分", higher_is_better: true },
+    { key: "chips", label: "強勢籌碼", short: "籌碼", kind: "score", unit: "分", higher_is_better: true },
+  ],
   metrics: [
     { key: "ret_20d", label: "20 日報酬", short: "20日", unit: "%", higher_is_better: null },
     { key: "inst_flow_ratio_60d", label: "法人買超比", short: "法人比", unit: "%", higher_is_better: true },
   ],
   presets: [
+    { key: "revenue_surprise", label: "營收驚奇", description: "d5", sort: "surprise", order: "desc", filters: [], columns: ["surprise", "revenue_surprise"] },
+    { key: "chip_momentum", label: "強勢籌碼", description: "d6", sort: "chips", order: "desc", filters: [], columns: ["chips", "ret_60d"] },
     { key: "balanced", label: "綜合評分", description: "d1", sort: "composite", order: "desc", filters: [], columns: ["composite", "momentum"] },
     { key: "momentum", label: "強勢動能", description: "d2", sort: "momentum", order: "desc", filters: [], columns: ["momentum", "ret_20d"] },
     { key: "quiet_accumulation", label: "資金緩步流入", description: "d3", sort: "accumulation", order: "desc", filters: [], columns: ["accumulation", "inst_flow_ratio_60d"] },
@@ -130,16 +137,30 @@ const meta = {
 } as unknown as ScreenerMeta;
 
 describe("candidatePresets", () => {
-  it("keeps the configured order and drops keys the server lacks", () => {
-    expect(candidatePresets(meta).map((p) => p.key)).toEqual(["potential", "balanced", "momentum"]);
-    // an API that does not have the newest preset yet simply offers the others
-    const partial = { ...meta, presets: meta.presets.filter((p) => p.key !== "potential") } as ScreenerMeta;
-    expect(candidatePresets(partial).map((p) => p.key)).toEqual(["balanced", "momentum"]);
+  it("offers the two studied lists, revenue surprise first, and drops keys the server lacks", () => {
+    expect(candidatePresets(meta).map((p) => p.key)).toEqual(["revenue_surprise", "chip_momentum"]);
+    // an API that does not have one of them yet simply offers the other
+    const partial = { ...meta, presets: meta.presets.filter((p) => p.key !== "revenue_surprise") } as ScreenerMeta;
+    expect(candidatePresets(partial).map((p) => p.key)).toEqual(["chip_momentum"]);
     expect(candidatePresets(null)).toEqual([]);
   });
   it("builds the screener link with the preset parameter", () => {
     expect(screenerHref("momentum")).toBe("/screener?preset=momentum");
-    expect(screenerHref("balanced")).toBe("/screener");
+    expect(screenerHref("balanced")).toBe("/screener?preset=balanced");
+    expect(screenerHref("revenue_surprise")).toBe("/screener");
+  });
+});
+
+describe("rankingScore", () => {
+  const row = (scores: Record<string, number | null>) => ({ composite: 12, scores, metrics: {} }) as unknown as ScreenerEntry;
+  it("shows the value the preset is sorted by, not the composite", () => {
+    expect(rankingScore(row({ surprise: 97.4 }), "revenue_surprise", meta).text).toBe("97");
+    expect(rankingScore(row({ chips: 88 }), "chip_momentum", meta).text).toBe("88");
+    expect(rankingScore(row({}), "balanced", meta).text).toBe("12");
+  });
+  it("is a dash when the score is missing", () => {
+    expect(rankingScore(row({ surprise: null }), "revenue_surprise", meta).text).toBe("—");
+    expect(rankingScore({ composite: 12 } as ScreenerEntry, "chip_momentum", meta).text).toBe("—");
   });
 });
 

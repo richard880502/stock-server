@@ -637,6 +637,21 @@ async def test_meta_lists_factors_metrics_presets_and_industries(repository) -> 
     assert all(
         f["key"] != "big_holder_pct_change" for f in presets["quiet_accumulation"]["filters"]
     )
+    tiers = {key: preset["tier"] for key, preset in presets.items()}
+    assert {k for k, t in tiers.items() if t == "recommended"} == {
+        "revenue_surprise",
+        "chip_momentum",
+    }
+    assert {k for k, t in tiers.items() if t == "data"} == {
+        "big_holder_increase",
+        "sbl_high_inst_buy",
+        "futures_oi_up",
+        "chip_transfer",
+    }
+    assert set(tiers.values()) == {"recommended", "other", "data"}
+    assert presets["balanced"]["label"] == "多因子參考分（非推薦）"
+    for key in ("potential", "potential_early"):
+        assert "長期回測輸給平均" in presets[key]["description"]
     assert presets["balanced"]["filters"] == [{"key": "avg_turnover_20d", "min": 20000000}]
     assert presets["potential"]["label"] == "潛力股" and presets["potential"]["sort"] == "potential"
     assert presets["potential"]["filters"] == [

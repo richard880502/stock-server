@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { WatchlistStar } from "@/components/watchlist-star";
 import type {
   MarketPhase,
   StrategyPick,
@@ -22,7 +25,11 @@ import {
   LEVEL_TEXT,
   levelTone,
   STATUS_TEXT,
+  inSampleNote,
+  isOldMarketRule,
+  OLD_RULE_NOTE,
 } from "./describe";
+import { elapsedText, WAIT_ESTIMATE } from "./lab-logic";
 
 /** Red for a positive number, green for a negative one (Taiwan convention). */
 function toneOf(value: number): string {
@@ -35,7 +42,7 @@ function shortCode(symbol: string): string {
 }
 
 /** The rules in words, so the reader can check them before looking at any number. */
-export function StrategyRules({ spec }: { spec: StrategySpec }) {
+export function StrategyRules({ spec, oldTiming = false }: { spec: StrategySpec; oldTiming?: boolean }) {
   const industries = describeIndustries(spec.industries);
   return (
     <section className="lab-rules" aria-label="策略條件">
@@ -48,7 +55,7 @@ export function StrategyRules({ spec }: { spec: StrategySpec }) {
           <li key={filter.key}>{describeFilter(filter)}</li>
         ))}
         <li>{describeRanking(spec)}</li>
-        <li>{describeMarketFilter(spec.market_filter)}</li>
+        <li>{describeMarketFilter(spec.market_filter, oldTiming)}</li>
         {spec.market_filter?.otherwise && <li>{describeDefence(spec.market_filter.otherwise)}</li>}
       </ul>
       {spec.rationale && <p className="lab-rationale">AI 的說明：{spec.rationale}</p>}
@@ -177,14 +184,30 @@ function PhaseTable({
   );
 }
 
+/** "已等 N 秒", counted from `since` (epoch ms) and updated every second. */
+export function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  // The ticking number is visual only: it must not be announced every second.
+  return (
+    <span className="num" aria-live="off">
+      {elapsedText(now - since)}
+    </span>
+  );
+}
+
 function PickList({ picks }: { picks: StrategyPick[] }) {
   return (
     <ul className="lab-pick-list">
       {picks.map((pick) => (
         <li key={pick.symbol}>
-          <a href={`/stock/${pick.symbol}`}>
+          <Link href={`/stock/${pick.symbol}`}>
             {pick.name}（{shortCode(pick.symbol)}）
-          </a>
+          </Link>
+          <WatchlistStar symbol={pick.symbol} variant="icon" />
         </li>
       ))}
     </ul>
@@ -365,6 +388,8 @@ export function StrategyNumbers({ result, name }: { result: StrategyResult; name
 
 /** One run from top to bottom: the goal, the rules, the waiting or failing state, the result. */
 export function StrategyRunView({ run }: { run: StrategyRun }) {
+  const oldRule = isOldMarketRule(run);
+  const inSample = inSampleNote(run.spec);
   return (
     <article className="lab-run">
       {run.goal && <p className="lab-goal">你的需求：{run.goal}</p>}
@@ -372,10 +397,12 @@ export function StrategyRunView({ run }: { run: StrategyRun }) {
         <StrategyRejected run={run} />
       ) : (
         <>
-          {run.spec && <StrategyRules spec={run.spec} />}
+          {run.spec && <StrategyRules spec={run.spec} oldTiming={oldRule} />}
+          {oldRule && <p className="note">{OLD_RULE_NOTE}</p>}
           {isPending(run.status) && (
             <p className="lab-status" role="status">
-              {STATUS_TEXT[run.status]}：系統正在用固定的回測程式計算，通常幾十秒內完成。
+              {STATUS_TEXT[run.status]}：系統正在用固定的回測程式計算，通常{WAIT_ESTIMATE}，
+              <Elapsed since={Date.parse(run.created_at)} />。
             </p>
           )}
           {run.status === "failed" && (
@@ -384,6 +411,7 @@ export function StrategyRunView({ run }: { run: StrategyRun }) {
             </p>
           )}
           {run.status === "done" && run.verdict && <StrategyVerdictCard verdict={run.verdict} />}
+          {run.status === "done" && inSample && <p className="note">{inSample}</p>}
           {run.status === "done" && run.result && (
             <StrategyNumbers result={run.result} name={run.spec?.name} />
           )}

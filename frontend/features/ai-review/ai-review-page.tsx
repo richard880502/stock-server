@@ -7,7 +7,7 @@ import { InfoIcon } from "@/components/icons";
 import { SegmentedControl, type SegmentOption } from "@/components/segmented-control";
 import { KIND_LABEL } from "@/features/ai-review/format";
 import { RecordDetail, RecordsTable } from "@/features/ai-review/records";
-import { GroupTable, ScoreSummary } from "@/features/ai-review/scorecard";
+import { GroupTable, ScopeNote, ScoreSummary } from "@/features/ai-review/scorecard";
 import { useReviewResource } from "@/features/ai-review/use-review-resource";
 import {
   getReviewRecord,
@@ -141,6 +141,7 @@ export function AiReviewPage() {
       <div className="view-heading">
         <h1>AI 成績單</h1>
         <p>回頭看 AI 給過的建議準不準：建議當下的立場，對照之後 5、20、60 個交易日的實際走勢。</p>
+        <ScopeNote />
       </div>
 
       <div className="air-controls">

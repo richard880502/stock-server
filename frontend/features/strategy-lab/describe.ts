@@ -5,6 +5,7 @@ import type {
   MarketFilter,
   MarketTiming,
   OffsetResult,
+  StrategyRun,
   StrategyFilter,
   StrategySpec,
   StrategyStatus,
@@ -71,10 +72,34 @@ export function describeIndustries(industries: string[] | undefined): string | n
   return industries?.length ? `產業：${industries.join("、")}` : null;
 }
 
-/** The market-timing rule in words. */
-export function describeMarketFilter(filter: MarketFilter | null | undefined): string {
+/** True for a finished run whose market filter was read before the lab used the market card's rule. */
+export function isOldMarketRule(run: Pick<StrategyRun, "spec" | "result">): boolean {
+  return !!run.spec?.market_filter && !!run.result && (run.result.market_rule_version ?? 1) < 2;
+}
+
+export const OLD_RULE_NOTE = "這是舊版擇時規則算出的結果，重新送出同樣的條件會用新規則重算。";
+
+/** Presets' scores whose rules were chosen after looking at the history the lab tests on. */
+const IN_SAMPLE_SORTS = new Set(["surprise", "chips", "potential"]);
+
+/** Said under the verdict when the test period is the one the ranking was designed on. */
+export function inSampleNote(spec: StrategySpec | null): string | null {
+  if (!spec) return null;
+  const sorts = [spec.sort, spec.market_filter?.otherwise?.sort];
+  return sorts.some((sort) => sort && IN_SAMPLE_SORTS.has(sort))
+    ? "這組排序條件是看過同一段歷史後才訂的，這個成績會偏樂觀，不能當成獨立驗證。"
+    : null;
+}
+
+/** The market-timing rule in words; `oldRule` words it as an older stored run applied it. */
+export function describeMarketFilter(filter: MarketFilter | null | undefined, oldRule = false): string {
   if (!filter) return "大盤擇時：不使用，每一期都持股";
-  return `大盤擇時：大盤連續 ${filter.confirm} 天收在 ${filter.window} 日均線之上才持股，否則${filter.otherwise ? "改持防守名單" : "持有現金"}`;
+  const { window, confirm } = filter;
+  const instead = filter.otherwise ? "改持防守名單" : "持有現金";
+  if (oldRule) {
+    return `大盤擇時（舊版規則）：流動股序列連續 ${confirm} 天收在 ${window} 日均線之上才持股，否則${instead}`;
+  }
+  return `大盤擇時：加權指數連 ${confirm} 日跌破 ${window} 日均線出場、連 ${confirm} 日站上進場；出場期間${instead}`;
 }
 
 /** The defensive list in one line. */

@@ -515,7 +515,7 @@ def create_app() -> FastAPI:
             recent = await repository.list_bars(normalized, start=end - timedelta(days=30), end=end)
             if not recent:
                 raise HTTPException(
-                    status_code=422, detail="這檔 ETF 尚無歷史行情，無法計算量化訊號"
+                    status_code=422, detail="這檔 ETF 尚無歷史行情，無法計算技術訊號"
                 )
         service = SignalService(repository, auto_sync=True)
         try:

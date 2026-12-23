@@ -164,7 +164,11 @@ class StrategyResult(BaseModel):
     # Empty and None for runs stored before these existed.
     phases: list[MarketPhase] = Field(default_factory=list)
     market_weighting: Literal["cap", "equal"] | None = None  # how the market series is weighted
-    market_timing: MarketTiming | None = None  # None when the strategy has no market filter
+    # None when the strategy has no market filter, or when there is no curve.
+    market_timing: MarketTiming | None = None
+    # ``MARKET_RULE_VERSION`` the filter was read with. None without a filter, and on runs
+    # stored before it was recorded (the old rule).
+    market_rule_version: int | None = None
     # Every starting week on its own; ``curve`` and ``phases`` are their average. Empty for
     # runs stored before this.
     offsets: list[OffsetResult] = Field(default_factory=list)

@@ -201,8 +201,8 @@ function StockPageBody({ symbol }: { symbol: string }) {
         </Cell>
         <Cell id="evidence" className={`stock-main evidence${dim}`}>
           <div className="section-title">
-            <h2>支持這個結論的證據</h2>
-            <p>因子、異常與市場背景；展開細節可查看原始欄位。</p>
+            <h2>分數組成與相關提示</h2>
+            <p>五項因子組成訊號分數；異常提示另外列出，不計入分數。展開細節可查看原始數值。</p>
           </div>
           <div className="grid">
             <div className="span-5">

@@ -99,12 +99,12 @@ describe("StockPage states", () => {
     const out = html("6488.TWO");
     expect(out).toContain("上櫃");
     expect(out).toContain("/backtest?symbol=6488.TWO");
-    expect(out).toContain("/forecast?symbol=6488.TWO");
+    expect(out).not.toContain("/forecast");
     expect(out).toContain("/watchlist?view=terminal");
   });
 
   it("shows an ETF without tracked history as the quick panel", () => {
-    setDashboard({ symbol: "0050.TW", signal: null, error: "這檔 ETF 尚無歷史行情，無法計算量化訊號" });
+    setDashboard({ symbol: "0050.TW", signal: null, error: "這檔 ETF 尚無歷史行情，無法計算技術訊號" });
     const out = html("0050.TW");
     expect(out).toContain("ETF");
     expect(out).toContain("上市");

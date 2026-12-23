@@ -3,6 +3,7 @@
 import { useState, type CSSProperties } from "react";
 import { ChevronDownIcon } from "@/components/icons";
 import type { ScreenerMeta, ScreenerStudyResponse } from "@/lib/api/types";
+import { COMPOSITE_LABEL } from "./screener-model";
 import {
   bucketBars,
   formatIc,
@@ -43,7 +44,7 @@ export function StudyPanel({
   const notes = study.notes ?? [];
   const labelFor = (key: string, kind: string): string => {
     if (kind === "score") {
-      if (key === "composite") return "綜合評分";
+      if (key === "composite") return COMPOSITE_LABEL;
       return meta?.factors.find((factor) => factor.key === key)?.label ?? key;
     }
     return meta?.metrics.find((metric) => metric.key === key)?.label ?? key;

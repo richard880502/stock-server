@@ -1,8 +1,10 @@
 // Presentational scorecard for the AI review (AI 成績單) page: the overall figures and the
 // per-group breakdowns. Everything comes from props; no data fetching happens here.
+import Link from "next/link";
 import { Card } from "@/components/card";
 import { EmptyState } from "@/components/empty-state";
 import { ClockIcon } from "@/components/icons";
+import { VIEWS } from "@/components/view-tabs";
 import type { ReviewGroup, ReviewSummary } from "@/lib/api/ai-review";
 import { formatPctValue, formatRate, GROUP_TITLE, groupLabel, type GroupField } from "./format";
 
@@ -13,11 +15,78 @@ import { formatPctValue, formatRate, GROUP_TITLE, groupLabel, type GroupField } 
 const toneOf = (value: number | null): string =>
   value === null || value === 0 ? "" : value > 0 ? "text-up" : "text-down";
 
-/** `num` plus the direction tone, for table cells holding a return. */
-const numCell = (value: number | null): string => {
-  const tone = toneOf(value);
-  return tone ? `num ${tone}` : "num";
-};
+/** The entry/exit page, whose 成績 tab holds the track record of the fixed rules. */
+const RECORD_PAGE = "/playbook";
+
+/**
+ * What these figures cover. Once the entry/exit page is in the navigation it also says that the
+ * record there is a separate one.
+ */
+export function ScopeNote({ views = VIEWS }: { views?: readonly { href: string }[] }) {
+  const hasRecordPage = views.some((view) => view.href === RECORD_PAGE);
+  return (
+    <p className="note">
+      這裡是 AI 判讀、多空辯論與交易提案的成績，以建議當天的收盤價為進場價。
+      {hasRecordPage && (
+        <>
+          和「進出場」頁依固定規則給的建議是兩套成績，不能直接比較。
+          <Link href={`${RECORD_PAGE}?tab=record`}>查看進出場建議的成績</Link>
+        </>
+      )}
+    </p>
+  );
+}
+
+/** A table cell holding an average return, or only the sample count when there is none. */
+function ReturnCell({ value, count }: { value: number | null; count: number }) {
+  if (value === null) return <td className="num muted">{`${count} 筆`}</td>;
+  return <td className={`num ${toneOf(value)}`.trim()}>{formatPctValue(value)}</td>;
+}
+
+/** An average-return stat; only the sample count when the sample is too small. */
+function ReturnStat({
+  label,
+  value,
+  count,
+  note,
+}: {
+  label: string;
+  value: number | null;
+  count: number;
+  note: string;
+}) {
+  return (
+    <Stat
+      label={label}
+      value={value === null ? `${count} 筆` : formatPctValue(value)}
+      note={value === null ? `${note}・樣本不足` : `${note}・共 ${count} 筆`}
+      tone={toneOf(value)}
+    />
+  );
+}
+
+/** A hit-rate stat; `hits／total 筆` when the sample is too small for a percentage. */
+function RateStat({
+  label,
+  rate,
+  hits,
+  total,
+  note,
+}: {
+  label: string;
+  rate: number | null;
+  hits: number;
+  total: number;
+  note: string;
+}) {
+  return (
+    <Stat
+      label={label}
+      value={rate === null ? `${hits}／${total} 筆` : formatRate(rate)}
+      note={rate === null ? `${note}・樣本不足` : `${note}・${hits}／${total} 筆`}
+    />
+  );
+}
 
 function Stat({
   label,
@@ -54,27 +123,44 @@ export function ScoreSummary({ summary }: { summary: ReviewSummary }) {
         </EmptyState>
       ) : (
         <div className="stat-grid">
-          <Stat
+          <RateStat
             label="方向命中率"
-            value={formatRate(overall.hit_rate)}
-            note={`${overall.hits}／${overall.directional} 筆有方向的建議`}
+            rate={overall.hit_rate}
+            hits={overall.hits}
+            total={overall.directional}
+            note="有方向的建議"
           />
-          <Stat
-            label="平均報酬"
-            value={formatPctValue(overall.avg_return_pct)}
-            note={`共 ${overall.count} 筆`}
-            tone={toneOf(overall.avg_return_pct)}
+          <ReturnStat
+            label="偏多建議後平均報酬"
+            value={overall.bullish_avg_return_pct}
+            count={overall.bullish}
+            note="偏多"
           />
-          <Stat
+          <ReturnStat
+            label="偏空建議後股價平均"
+            value={overall.bearish_avg_return_pct}
+            count={overall.bearish}
+            note="偏空或謹慎，正值代表股價上漲"
+          />
+          <ReturnStat
             label="相對大盤"
-            value={formatPctValue(overall.avg_directional_excess_pct)}
+            value={overall.avg_directional_excess_pct}
+            count={overall.directional_excess_count}
             note="照 AI 方向操作的超額報酬"
-            tone={toneOf(overall.avg_directional_excess_pct)}
           />
-          <Stat
-            label="量化訊號命中率"
-            value={formatRate(overall.signal_hit_rate)}
-            note={`同一批樣本，${overall.signal_hits}／${overall.signal_directional} 筆`}
+          <RateStat
+            label="同批 AI 命中率"
+            rate={overall.paired_hit_rate}
+            hits={overall.paired_hits}
+            total={overall.paired}
+            note="AI 與量化都有方向"
+          />
+          <RateStat
+            label="同批技術訊號命中率"
+            rate={overall.signal_hit_rate}
+            hits={overall.signal_hits}
+            total={overall.paired}
+            note="AI 與量化都有方向"
           />
           {overall.with_levels > 0 && (
             <Stat
@@ -86,7 +172,7 @@ export function ScoreSummary({ summary }: { summary: ReviewSummary }) {
         </div>
       )}
       <p className="note air-counts">
-        {`已評分 ${summary.scored} 筆，等待中 ${summary.pending} 筆，未列入 ${summary.excluded} 筆（回溯日期、資料不足或遇到除權）。`}
+        {`已評分 ${summary.scored} 筆，等待中 ${summary.pending} 筆，未列入 ${summary.excluded} 筆（回溯日期、資料不足或遇到除權）。有方向的樣本少於 ${summary.min_samples} 筆時只寫筆數，不顯示百分比。`}
       </p>
     </Card>
   );
@@ -105,15 +191,16 @@ export function GroupTable({
     <Card title={GROUP_TITLE[field]} className="air-group-card">
       <div className="table-wrap">
         <table className="data-table air-group-table">
-          <caption className="sr-only">{`${GROUP_TITLE[field]}的命中率與平均報酬`}</caption>
+          <caption className="sr-only">{`${GROUP_TITLE[field]}的命中率，以及偏多、偏空分開的平均報酬`}</caption>
           <thead>
             <tr>
               <th scope="col">分組</th>
               <th scope="col">樣本數</th>
               <th scope="col">命中率</th>
-              <th scope="col">平均報酬</th>
-              <th scope="col">平均超額</th>
-              <th scope="col">量化訊號命中率</th>
+              <th scope="col">偏多平均報酬</th>
+              <th scope="col">偏空後股價平均</th>
+              <th scope="col">照方向超額</th>
+              <th scope="col">同批命中率（AI／量化）</th>
             </tr>
           </thead>
           <tbody>
@@ -122,12 +209,28 @@ export function GroupTable({
                 <th scope="row">{groupLabel(field, group.key)}</th>
                 <td className="num">{group.count}</td>
                 <td className="num">
-                  {formatRate(group.hit_rate)}
-                  <span className="muted">{`（${group.hits}／${group.directional}）`}</span>
+                  {group.hit_rate === null ? (
+                    <span className="muted">{`${group.hits}／${group.directional} 筆`}</span>
+                  ) : (
+                    <>
+                      {formatRate(group.hit_rate)}
+                      <span className="muted">{`（${group.hits}／${group.directional}）`}</span>
+                    </>
+                  )}
                 </td>
-                <td className={numCell(group.avg_return_pct)}>{formatPctValue(group.avg_return_pct)}</td>
-                <td className={numCell(group.avg_excess_pct)}>{formatPctValue(group.avg_excess_pct)}</td>
-                <td className="num">{formatRate(group.signal_hit_rate)}</td>
+                <ReturnCell value={group.bullish_avg_return_pct} count={group.bullish} />
+                <ReturnCell value={group.bearish_avg_return_pct} count={group.bearish} />
+                <ReturnCell value={group.avg_directional_excess_pct} count={group.directional_excess_count} />
+                <td className="num">
+                  {group.paired_hit_rate === null ? (
+                    <span className="muted">{`${group.paired_hits}／${group.signal_hits}，共 ${group.paired} 筆`}</span>
+                  ) : (
+                    <>
+                      {`${formatRate(group.paired_hit_rate)}／${formatRate(group.signal_hit_rate)}`}
+                      <span className="muted">{`（${group.paired} 筆）`}</span>
+                    </>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>

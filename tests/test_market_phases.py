@@ -11,7 +11,6 @@ from quant_signal.quant.market_phases import (
     ZIGZAG_REVERSAL_PCT,
     Basket,
     choose_weighting,
-    confirmed_above_average,
     market_series,
     zigzag,
 )
@@ -70,13 +69,3 @@ def test_cap_weights_need_market_values_on_every_date() -> None:
     assert choose_weighting([basket(0, (1.0, 2.0))]) == "cap"
     assert choose_weighting([basket(0, (1.0, 2.0)), basket(1, (1.0, None))]) == "equal"
     assert choose_weighting([]) == "equal"
-
-
-def test_above_the_average_on_every_confirming_session() -> None:
-    levels = np.array([1.0, 1.0, 1.0, 1.1, 1.2])
-    assert confirmed_above_average(levels, 4, window=3, confirm=2)
-    assert not confirmed_above_average(levels, 3, window=3, confirm=2)  # flat on session 2
-    assert not confirmed_above_average(levels, 2, window=3, confirm=2)  # not enough history
-    levels[4] = 0.5
-    assert not confirmed_above_average(levels, 4, window=3, confirm=1)
-    assert confirmed_above_average(levels, 3, window=3, confirm=1)

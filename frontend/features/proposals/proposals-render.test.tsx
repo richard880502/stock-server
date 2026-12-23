@@ -75,9 +75,9 @@ describe("ProposalCard", () => {
   });
 
   it("warns when the AI contradicts the quant signal", () => {
-    expect(card(PROPOSAL_MISALIGNED)).toContain("與量化訊號不一致");
+    expect(card(PROPOSAL_MISALIGNED)).toContain("與技術訊號不一致");
     expect(card(PROPOSAL_MISALIGNED)).toContain("暫停進場");
-    expect(card(PROPOSAL_BUY)).not.toContain("與量化訊號不一致");
+    expect(card(PROPOSAL_BUY)).not.toContain("與技術訊號不一致");
     expect(card(PROPOSAL_BUY)).toContain("偏多配置");
   });
 

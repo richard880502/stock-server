@@ -14,7 +14,7 @@ import { directionOf, formatSigned, formatTwdCompact } from "@/lib/format";
  * the page fetched from GET /market/screener/meta; nothing here lists factors or metrics.
  */
 
-export const DEFAULT_PRESET = "balanced";
+export const DEFAULT_PRESET = "revenue_surprise";
 export const PAGE_SIZE = 50;
 export const SCREENER_MARKETS: { value: MarketScope; label: string }[] = [
   { value: "ALL", label: "全部" },
@@ -130,6 +130,15 @@ export function findPreset(meta: ScreenerMeta | null, key: string): ScreenerPres
   );
 }
 
+export type PresetZones = Record<NonNullable<ScreenerPreset["tier"]>, ScreenerPreset[]>;
+
+/** The picker's three zones, each in catalogue order; a preset without a tier counts as "other". */
+export function presetZones(presets: readonly ScreenerPreset[]): PresetZones {
+  const zones: PresetZones = { recommended: [], other: [], data: [] };
+  for (const preset of presets) (zones[preset.tier ?? "other"] ?? zones.other).push(preset);
+  return zones;
+}
+
 /**
  * Why an empty preset is empty because data is still accumulating: the first metric the preset
  * needs that no stock has a value for yet, as a user-facing sentence; null otherwise.
@@ -174,6 +183,34 @@ export function resolveEffective(state: ScreenerState, meta: ScreenerMeta | null
     filters: state.custom ? state.filters : defaults.filters,
     flags: state.custom ? state.flags : defaults.flags,
   };
+}
+
+const sameRanges = (a: Record<string, RangeFilter>, b: Record<string, RangeFilter>) => {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].every((key) => a[key]?.min === b[key]?.min && a[key]?.max === b[key]?.max);
+};
+
+const sameKeys = (a: string[], b: string[]) => a.length === b.length && a.every((key) => b.includes(key));
+
+/**
+ * Whether the screen on display differs from the preset as defined (conditions, sort, market,
+ * industries, search or the 處置 toggle), so the preset's past record does not describe it.
+ * Values are compared, so putting a setting back by hand counts as unchanged.
+ */
+export function isAdjusted(state: ScreenerState, meta: ScreenerMeta | null): boolean {
+  const { preset, sort, order, filters, flags } = resolveEffective(state, meta);
+  if (!preset) return false;
+  const defaults = presetDefaults(preset, meta);
+  return (
+    state.market !== "ALL" ||
+    state.industries.length > 0 ||
+    state.q.trim() !== "" ||
+    state.includeRisk ||
+    sort !== preset.sort ||
+    order !== preset.order ||
+    !sameRanges(filters, defaults.filters) ||
+    !sameKeys(flags, defaults.flags)
+  );
 }
 
 /* ---- URL ------------------------------------------------------------------ */
@@ -274,6 +311,9 @@ export const selectPreset = (state: ScreenerState, key: string): ScreenerState =
   filters: {},
   flags: [],
 });
+
+/** Back to the current preset exactly as defined, dropping every adjustment. */
+export const restorePreset = (state: ScreenerState): ScreenerState => ({ ...INITIAL_STATE, preset: state.preset });
 
 const materialize = (state: ScreenerState, effective: Effective): ScreenerState =>
   state.custom ? state : { ...state, custom: true, filters: { ...effective.filters }, flags: [...effective.flags] };
@@ -414,19 +454,22 @@ export type ColumnDef = {
   sortable: boolean;
 };
 
+/** The one name of the composite score, whatever the server's catalogue calls it. */
+export const COMPOSITE_LABEL = "多因子參考分";
+
 export function resolveColumn(meta: ScreenerMeta | null, key: string): ColumnDef {
   const factor = meta?.factors.find((f) => f.key === key);
   if (factor || key === "composite") {
     return {
       key,
-      label: factor?.label ?? "綜合",
-      short: factor?.short ?? factor?.label ?? "綜合",
+      label: key === "composite" ? COMPOSITE_LABEL : (factor?.label ?? key),
+      short: key === "composite" ? COMPOSITE_LABEL : (factor?.short ?? factor?.label ?? key),
       kind: "score",
       unit: factor?.unit ?? "分",
       decimals: 0,
       signed: false,
       higherIsBetter: factor?.higher_is_better ?? true,
-      description: factor?.description ?? "各因子分數依權重合成的綜合分數（0–100）。",
+      description: factor?.description ?? "各因子分數依權重合成的分數（0–100），長期回測輸給平均，僅供參考。",
       sortable: true,
     };
   }
@@ -454,11 +497,16 @@ export function cellValue(entry: ScreenerEntry, key: string): number | boolean |
   return null;
 }
 
-/** The columns of a table / card: composite is always shown separately, so it is dropped here. */
+/**
+ * The preset's own sort key first, then its other columns, then the current sort key when it is
+ * none of them. Sorting by a shown column moves nothing, so a second click on the same header
+ * reverses it. The composite shows only when it is one of the two sort keys; the day's change
+ * already has a fixed column.
+ */
 export function visibleColumns(effective: Effective): string[] {
-  const keys = (effective.preset?.columns ?? []).filter((key) => key !== "composite");
-  if (effective.sort !== "composite" && !keys.includes(effective.sort)) keys.push(effective.sort);
-  return keys;
+  const { preset, sort } = effective;
+  const own = (preset?.columns ?? []).filter((key) => key !== "composite");
+  return [...new Set([...(preset ? [preset.sort] : []), ...own, sort])].filter((key) => key !== "change_pct");
 }
 
 export const codeOf = (symbol: string) => symbol.replace(/\.TWO?$/, "");

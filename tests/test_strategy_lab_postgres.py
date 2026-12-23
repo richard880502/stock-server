@@ -214,6 +214,9 @@ async def test_runs_round_trip_and_the_counts_follow_the_memory_twin(sessions) -
             assert found is not None and found.id == runs[0].id
             assert await repo.find_done_strategy_run(USER_A, "f1", uuid4()) is None
             assert await repo.find_done_strategy_run(USER_A, "f2", batch) is None
+            active = await repo.find_active_strategy_run(USER_A, "f1")
+            assert active is not None and active.id == runs[2].id
+            assert await repo.find_active_strategy_run(USER_B, "f2") is None
             page, total = await repo.list_strategy_runs(USER_A, limit=2, offset=1)
             assert total == 4 and [r.id for r in page] == [runs[2].id, runs[1].id]
         with pytest.raises(Exception):  # noqa: B017

@@ -285,11 +285,12 @@ export function internationalFootnote(data: InternationalLinkage | null | undefi
 /* ---- Screener candidates ---------------------------------------------------------------- */
 
 /**
- * The presets the home page offers, in order. 潛力股 leads: of the lists measured by the
- * factor study it held up best (its record, and the caveat that it is in-sample, are on the
- * 選股 page). A key the server does not have is dropped.
+ * The presets the home page offers, in order; the first is the default. These are the two
+ * lists that clearly beat the market average over the seven years studied (in-sample, see
+ * the 選股 page); 潛力股 and 綜合評分 lagged it and are deliberately not offered here.
+ * A key the server does not have is dropped.
  */
-export const CANDIDATE_PRESETS = ["potential", "balanced", "momentum"] as const;
+export const CANDIDATE_PRESETS = ["revenue_surprise", "chip_momentum"] as const;
 export const CANDIDATE_ROWS = 5;
 export const CANDIDATE_DISCLAIMER = "依條件篩出的排行，並非買進建議。";
 
@@ -305,6 +306,21 @@ export function candidatePresets(meta: ScreenerMeta | null): { key: string; labe
 /** 選股 page with a preset chosen (the default preset has no parameter). */
 export const screenerHref = (preset: string): string =>
   preset === DEFAULT_PRESET ? "/screener" : `/screener?preset=${encodeURIComponent(preset)}`;
+
+/**
+ * The number a candidate row leads with: the value the preset's list is ranked by, so the
+ * figures read in the same order as the rows. "—" when it is missing.
+ */
+export function rankingScore(
+  entry: ScreenerEntry,
+  presetKey: string,
+  meta: ScreenerMeta | null,
+): { label: string; text: string } {
+  const key = meta?.presets.find((p) => p.key === presetKey)?.sort ?? "composite";
+  const column = resolveColumn(meta, key);
+  const value = cellValue({ ...entry, scores: entry.scores ?? {}, metrics: entry.metrics ?? {} }, key);
+  return { label: column.label, text: formatScreenerValue(value, column) };
+}
 
 export type Support = { label: string; text: string; tone: Tone };
 

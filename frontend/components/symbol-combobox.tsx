@@ -280,7 +280,7 @@ export function SymbolCombobox({
                   {option.tracked === false && (
                     <span
                       className="combobox-quick"
-                      title="立即顯示行情與籌碼快照，完整分析（訊號、回測、預測）於背景準備"
+                      title="立即顯示行情與籌碼快照，完整分析（訊號、回測、波動範圍）於背景準備"
                     >
                       快速檢視
                     </span>

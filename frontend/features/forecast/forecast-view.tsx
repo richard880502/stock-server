@@ -12,8 +12,8 @@ export function ForecastView() {
   return (
     <>
       <div className="view-heading">
-        <h1>預測實驗室</h1>
-        <p>看見可能的路徑，而不是單一答案：情境區間加上逐期驗證。</p>
+        <h1>波動範圍</h1>
+        <p>只表示過去的波動大小，不能判斷漲跌。</p>
         <TargetLine>
           <AsOfControl />
         </TargetLine>

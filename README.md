@@ -470,13 +470,16 @@ of the scorecard.
 **How it is scored.** Bullish is right when the stock rose, bearish or cautious
 when it fell; neutral is not counted in the hit rate. Backdated records and
 records built on insufficient data are excluded. Repeated advice for the same
-stock, entry session, prompt version and model counts once (the newest). The
-quant signal is scored on the same samples as the baseline.
+stock, entry session, prompt version and model counts once (the newest). Average
+returns are listed per side (bullish, and bearish or cautious), never pooled. The
+quant signal is compared with the AI only where both took a side. A rate or
+average backed by fewer than 30 samples is not given, only the counts.
 
 **API** (signed-in callers):
 
 - `GET /api/v1/ai-review/summary?horizon=5|20|60&days=180&kind=` — hit rate,
-  average return and excess, grouped by kind, prompt version, market regime and
+  per-side average return and signed excess (with `directional_excess_count`, the
+  samples that have an index return), grouped by kind, prompt version, market regime and
   stance
 - `GET /api/v1/ai-review/records?kind=&symbol=&limit=&offset=`
 - `GET /api/v1/ai-review/records/{id}` — with the stored evidence
@@ -1230,7 +1233,7 @@ Other presets have `designed_on: null`.
 
 What was measured on 2026-12-07 on 67 sample dates (2025-07-28 to 2026-12-04):
 
-- the default composite list had already risen about 11% in the 20 sessions before it was picked
+- the composite list (the default at the time) had already risen about 11% in the 20 sessions before it was picked
   (the average liquid stock: about 0%), `momentum` about 54%, `potential` about 6%;
 - limiting `potential` to stocks whose 20-session return is within ±8% kept most of the record:
   +1.9% (20 sessions) and +6.8% (60 sessions) over the average liquid stock, against +3.0% and
@@ -1242,8 +1245,10 @@ What was measured on 2026-12-07 on 67 sample dates (2025-07-28 to 2026-12-04):
 - the same rules restricted to small companies (market value up to NT$30bn) showed no edge in
   this period; the edge came from larger companies.
 
-The history is about a year and a half and mostly a rising market, and many variants were tried,
-so these figures are a description of the past, not a forecast.
+That sample was about a year and a half of a mostly rising market, and many variants were tried,
+so these figures are a description of the past, not a forecast. After the history was backfilled
+to 2019, `potential` and the composite both lagged the average; read the current figures from the
+latest study report (因子成效 on the screener page), not from this list.
 
 **Should the composite weights change?** Checked on 2026-12-07 on the same 67 sample dates, after
 the valuation history was backfilled; the answer was no, and the weights (`COMPOSITE_WEIGHTS`)

@@ -13,6 +13,7 @@ from typing import Literal
 from uuid import UUID
 
 from quant_signal.domain.advice import (
+    MIN_RATE_SAMPLES,
     AdviceRecord,
     ReviewGroup,
     signal_direction,
@@ -48,15 +49,15 @@ def _round(value: float) -> float:
 
 
 def _mean(values: Sequence[float]) -> float | None:
-    """Mean of ``values``, None when there is nothing to average."""
-    if not values:
+    """Mean of ``values``, None below ``MIN_RATE_SAMPLES`` of them."""
+    if len(values) < MIN_RATE_SAMPLES:
         return None
     return _round(sum(values) / len(values))
 
 
 def _rate(hits: int, total: int) -> float | None:
-    """``hits / total`` as 0-1, None when nothing was scored."""
-    if total == 0:
+    """``hits / total`` as 0-1, None below ``MIN_RATE_SAMPLES`` scored."""
+    if total < MIN_RATE_SAMPLES:
         return None
     return _round(hits / total)
 
@@ -67,47 +68,56 @@ def _is_directional(direction: int | None) -> bool:
 
 
 def summarize(key: str, samples: Sequence[ScoredSample]) -> ReviewGroup:
-    """Scorecard figures for one slice of samples, keyed by ``key``."""
-    returns: list[float] = []
-    excesses: list[float] = []
+    """Scorecard figures for one slice of samples, keyed by ``key``.
+
+    Returns are averaged per side, so the rise of a stock the advice said to avoid never
+    counts in favour of the advice. The quant signal is compared with the AI only on the
+    samples where both took a side, which gives the two rates the same denominator.
+    """
+    bullish_returns: list[float] = []
+    bearish_returns: list[float] = []
     directional_excesses: list[float] = []
-    directional = 0
     hits = 0
-    signal_directional = 0
+    paired = 0
+    paired_hits = 0
     signal_hits = 0
 
     for sample in samples:
-        returns.append(sample.return_pct)
-        if sample.excess_pct is not None:
-            excesses.append(sample.excess_pct)
-
         direction = stance_direction(sample.stance)
-        if _is_directional(direction):
-            directional += 1
-            # Strictly positive: a flat stock is not a hit for either side.
-            if direction * sample.return_pct > 0:
-                hits += 1
-            if sample.excess_pct is not None:
-                directional_excesses.append(direction * sample.excess_pct)
+        if not _is_directional(direction):
+            continue
+        side = bullish_returns if direction == 1 else bearish_returns
+        side.append(sample.return_pct)
+        # Strictly positive: a flat stock is not a hit for either side.
+        hit = direction * sample.return_pct > 0
+        hits += hit
+        if sample.excess_pct is not None:
+            directional_excesses.append(direction * sample.excess_pct)
 
         signal_dir = signal_direction(sample.signal_action)
         if _is_directional(signal_dir):
-            signal_directional += 1
-            if signal_dir * sample.return_pct > 0:
-                signal_hits += 1
+            paired += 1
+            paired_hits += hit
+            signal_hits += signal_dir * sample.return_pct > 0
 
+    directional = len(bullish_returns) + len(bearish_returns)
     return ReviewGroup(
         key=key,
         count=len(samples),
         directional=directional,
         hits=hits,
         hit_rate=_rate(hits, directional),
-        avg_return_pct=_mean(returns),
-        avg_excess_pct=_mean(excesses),
+        bullish=len(bullish_returns),
+        bullish_avg_return_pct=_mean(bullish_returns),
+        bearish=len(bearish_returns),
+        bearish_avg_return_pct=_mean(bearish_returns),
+        directional_excess_count=len(directional_excesses),
         avg_directional_excess_pct=_mean(directional_excesses),
-        signal_directional=signal_directional,
+        paired=paired,
+        paired_hits=paired_hits,
+        paired_hit_rate=_rate(paired_hits, paired),
         signal_hits=signal_hits,
-        signal_hit_rate=_rate(signal_hits, signal_directional),
+        signal_hit_rate=_rate(signal_hits, paired),
         with_levels=sum(1 for sample in samples if sample.has_levels),
         target_first=sum(1 for sample in samples if sample.first_hit == "target"),
         stop_first=sum(1 for sample in samples if sample.first_hit in ("stop", "both")),

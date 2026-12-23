@@ -1,6 +1,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@/components/watchlist-star", () => ({
+  WatchlistStar: ({ symbol }: { symbol: string }) => createElement("span", { "data-star": symbol }),
+}));
 
 import type { StudyCurve } from "@/lib/api/types";
 import type {
@@ -205,7 +209,7 @@ describe("StrategyRunView", () => {
       createElement(StrategyRunView, { run: run({ status: "running", result: null, verdict: null }) }),
     );
     expect(html).toContain("你的需求：幫我找法人一直在買的股票");
-    expect(html).toContain("回測中：系統正在用固定的回測程式計算，通常幾十秒內完成。");
+    expect(html).toContain("回測中：系統正在用固定的回測程式計算，通常約 1–3 分鐘，");
     expect(html).not.toContain("lab-numbers");
     expect(html).not.toContain("期間報酬");
   });
@@ -214,7 +218,7 @@ describe("StrategyRunView", () => {
     const html = renderToStaticMarkup(
       createElement(StrategyRunView, { run: run({ status: "queued", result: null, verdict: null }) }),
     );
-    expect(html).toContain("排隊中：系統正在用固定的回測程式計算，通常幾十秒內完成。");
+    expect(html).toContain("排隊中：系統正在用固定的回測程式計算，通常約 1–3 分鐘，");
   });
 
   it("shows the failure reason", () => {
@@ -313,6 +317,14 @@ describe("StrategyVerdictCard", () => {
 });
 
 describe("StrategyNumbers", () => {
+  it("links every listed stock and gives it a watchlist star", () => {
+    const html = renderToStaticMarkup(createElement(StrategyNumbers, { result: RESULT }));
+    for (const pick of RESULT.latest_picks) {
+      expect(html).toContain(`href="/stock/${pick.symbol}"`);
+      expect(html).toContain(`data-star="${pick.symbol}"`);
+    }
+  });
+
   it("labels every statistic", () => {
     const html = renderToStaticMarkup(createElement(StrategyNumbers, { result: RESULT, name: SPEC.name }));
     for (const label of [
@@ -400,6 +412,31 @@ describe("StrategyNumbers", () => {
   });
 });
 
+describe("what a result must admit", () => {
+  const view = (spec: StrategySpec, result: Partial<StrategyResult> = {}) =>
+    renderToStaticMarkup(
+      createElement(StrategyRunView, { run: run({ spec, result: { ...RESULT, ...result }, verdict: VERDICT }) }),
+    );
+  const filtered: StrategySpec = { ...SPEC, market_filter: { kind: "index_above_ma", window: 60, confirm: 3 } };
+
+  it("marks a result of the old market rule, also one without a curve", () => {
+    for (const result of [{}, { curve: null, market_timing: null }]) {
+      const html = view(filtered, result);
+      expect(html).toContain("大盤擇時（舊版規則）");
+      expect(html).toContain("重新送出同樣的條件會用新規則重算");
+    }
+    expect(view(filtered, { market_rule_version: 2 })).not.toContain("舊版");
+    expect(view(SPEC)).not.toContain("舊版");
+  });
+
+  it("says when the ranking was designed on the same history", () => {
+    for (const sort of ["surprise", "chips", "potential"]) {
+      expect(view({ ...SPEC, sort })).toContain("不能當成獨立驗證");
+    }
+    expect(view(SPEC)).not.toContain("不能當成獨立驗證");
+  });
+});
+
 describe("market phases, universe and timing", () => {
   const timed: StrategyResult = {
     ...RESULT,
@@ -469,7 +506,7 @@ describe("market phases, universe and timing", () => {
       }),
     );
     expect(html).toContain("科技股（半導體");
-    expect(html).toContain("連續 3 天收在 60 日均線之上");
+    expect(html).toContain("連 3 日跌破 60 日均線出場、連 3 日站上進場");
     const plain = renderToStaticMarkup(createElement(StrategyRules, { spec: SPEC }));
     expect(plain).toContain("選股範圍：全市場");
     expect(plain).toContain("不使用");
@@ -504,7 +541,7 @@ describe("market phases, universe and timing", () => {
         },
       }),
     );
-    expect(rules).toContain("否則改持防守名單");
+    expect(rules).toContain("出場期間改持防守名單");
     expect(rules).toContain("防守名單：非科技股；沒有篩選條件；依「60 日波動率」由低到高排序，取前 10 檔");
     const html = render({ ...timed, latest_defensive_picks: [{ symbol: "2412.TW", name: "中華電" }] });
     expect(html).toContain("應持有下面的防守名單");

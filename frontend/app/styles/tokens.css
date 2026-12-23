@@ -86,6 +86,7 @@
   --leading-body: 1.7; /* roomy: CJK glyphs need more line height */
   --weight-regular: 400;
   --weight-medium: 500;
+  --weight-semibold: 600;
   --weight-strong: 650;
 
   /* ---- Space (4px grid) ---------------------------------------------- */
