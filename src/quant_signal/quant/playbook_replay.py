@@ -129,6 +129,17 @@ def advance_trade(
     return _advance_open(trade, session, rulebook, ignore_market)
 
 
+def review_close(
+    trade: Trade, session: Session, rulebook: Rulebook, *, ignore_market: bool = False
+) -> Trade:
+    """An open trade judged again after its newest session turned out to be a review day (a
+    week that ended early is only known to have ended later). Changes the clock and the
+    order only; every other trade, or session, is returned unchanged."""
+    if trade.state != "open" or trade.last_day != session.day:
+        return trade
+    return _after_close(trade, session, rulebook, ignore_market)
+
+
 def _quoted(session: Session) -> bool:
     return math.isfinite(session.ret)
 
