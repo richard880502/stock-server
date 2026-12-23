@@ -19,6 +19,7 @@ from quant_signal.domain.playbook import (
     PlaybookDay,
     PlaybookDebateRecord,
     PlaybookStats,
+    PlaybookTrade,
     PlaybookTradeRecord,
     TradeState,
 )
@@ -169,6 +170,19 @@ class MemoryPlaybookMixin:
         found.sort(key=lambda trade: trade.review_date, reverse=True)
         page = found[offset:] if limit is None else found[offset : offset + limit]
         return [trade.model_copy(deep=True) for trade in page], len(found)
+
+    async def list_playbook_results(
+        self,
+        *,
+        rulebook_id: str | None = None,
+        version: int | None = None,
+        setup: str | None = None,
+        book: Book | None = None,
+    ) -> list[PlaybookTrade]:
+        found, _ = await self.list_playbook_trades(
+            rulebook_id=rulebook_id, version=version, setup=setup, book=book
+        )
+        return [trade.public() for trade in found]
 
     async def list_unfinished_playbook_trades(self) -> list[PlaybookTradeRecord]:
         found = sorted(

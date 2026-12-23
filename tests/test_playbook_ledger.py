@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from uuid import uuid4
 
+import numpy as np
 from test_playbook_service import (
     FRIDAY,
     STOCKS,
@@ -22,8 +23,17 @@ from test_playbook_service import (
     weekdays,
 )
 
-from quant_signal.application.playbook_ledger import PlaybookLedger, marker_id
+from quant_signal.application.playbook import (
+    marker_id,
+    rank_setup,
+    review_days,
+    review_known_on,
+)
+from quant_signal.application.playbook_ledger import PlaybookLedger
+from quant_signal.application.screener import VERSION
 from quant_signal.domain.playbook import PlaybookTradeRecord
+from quant_signal.quant.playbook_replay import History
+from quant_signal.quant.playbook_replay import replay as replay_all
 
 # The first stored day is a Friday, so that week's list is the first one recorded.
 START = date(2026, 11, 27)
@@ -117,12 +127,133 @@ async def test_a_week_ending_early_is_reviewed_once_the_next_one_starts():
     assert (sold.state, sold.exit_reason, sold.exit_date) == (
         "closed",
         "rank_drop",
-        date(2026, 12, 14),
+        date(2026, 12, 15),
     )
-    # The list of that Thursday is recorded too: its third stock enters.
+    # The list of that Thursday is recorded too, but it was only known on Monday evening:
+    # nothing can be bought at Monday's close with it.
     newest = trades(one, symbol=C)[0]
-    assert (newest.review_date, newest.signal_date) == (thursday, thursday)
-    assert newest.entry_date == date(2026, 12, 14)
+    assert (newest.review_date, newest.signal_date) == (thursday, date(2026, 12, 14))
+    assert newest.entry_date == date(2026, 12, 15)
+
+
+async def test_before_a_scheduled_friday_holiday_the_list_is_out_on_thursday():
+    thursday = date(2026, 12, 24)  # the exchange is closed on the 25th
+    end = date(2026, 12, 28)
+    w = await world(last=end, holidays=(date(2026, 12, 25),))
+    await daily(w, start=thursday, end=end)
+    assert {(t.review_date, t.signal_date, t.entry_date) for t in trades(w)} == {
+        (thursday, thursday, end)
+    }
+
+
+async def test_statistics_arriving_mid_week_open_the_trade_the_site_shows():
+    w = await world(stats=None)
+    await daily(w, start=START, end=date(2026, 12, 1))
+    assert trades(w) == []
+    await w.set_stats("enough")
+    wednesday = date(2026, 12, 2)
+    verdict = await w.service.for_symbol(A, as_of=wednesday)
+    assert verdict.status == "enter"
+    await daily(w, start=wednesday, end=date(2026, 12, 3))
+    trade = trades(w, symbol=A)[0]
+    assert (trade.review_date, trade.signal_date, trade.entry_date) == (
+        START,
+        wednesday,
+        date(2026, 12, 3),
+    )
+
+
+async def test_what_the_site_says_to_avoid_that_day_is_not_recorded():
+    monday = date(2026, 11, 30)
+    w = await world(stats=None)
+    await run(w, START)
+    await w.set_stats("enough")
+    # Listed on Friday, under disposition from Monday on.
+    for day in [d for d in w.sessions if monday <= d <= date(2026, 12, 3)]:
+        await w.set_snapshot(day, {A: {"score": 85, "flags": ("disposition",)}})
+    assert (await w.service.for_symbol(A, as_of=monday)).status == "avoid"
+    await daily(w, start=monday, end=date(2026, 12, 3))
+    assert {t.symbol for t in trades(w)} == {B}
+
+
+async def test_the_record_and_the_history_replay_agree():
+    """The same market through both callers of ``advance_trade``."""
+    w = await world(holidays=(date(2026, 12, 11),))
+    for day in [d for d in w.sessions if d >= date(2026, 12, 10)]:
+        await w.set_snapshot(day, {A: {"score": 1}})
+    await daily(w)
+    sessions = [d for d in w.sessions if d <= END]
+    setup = w.book.setups[0]
+    reviews = [d for d in review_days(sessions) if d >= START]
+    ranks = {}
+    for day in reviews:
+        found = await w.repo.list_market_factors(day, VERSION)
+        ranks[day] = rank_setup(w.book, setup, found)
+    returns = {symbol: np.zeros(len(sessions)) for symbol in STOCKS}
+    history = History(
+        sessions=sessions,
+        returns=returns,
+        exposure=np.ones(len(sessions)),
+        ranks={setup.key: ranks},
+        known_on=review_known_on(sessions),
+    )
+    names = ("symbol", "review_date", "state", "signal_date", "entry_date", "exit_date")
+    played = {tuple(getattr(t, name) for name in names) for t in replay_all(w.book, history)}
+    assert played == {tuple(getattr(t, name) for name in names) for t in trades(w)}
+    assert len(played) > 2
+
+
+async def test_a_review_day_keeps_its_ranks_after_the_snapshots_are_gone():
+    w = await world()
+    await daily(w)
+    marked = await w.repo.get_playbook_day(marker_id(w.book.id), 1, START)
+    assert marked.payload["ranks"] == {"surprise": {A: 1, B: 2, C: 3}}
+    for day in [d for d in w.sessions if d < date(2026, 12, 18)]:
+        await w.repo.replace_market_factors(day, VERSION, [])
+    holding = await w.service.holding_status(A, date(2026, 11, 30), now=at(FRIDAY))
+    assert holding.rule_bought and holding.status == "hold"
+
+
+async def test_a_blocked_stock_bought_later_is_not_counted_twice():
+    w = await world(market_up=False)
+    await run(w, START)
+    blocked = trades(w, symbol=A)[0]
+    twin = blocked.model_copy(update={"id": uuid4(), "book": "live"})
+    await w.repo.add_playbook_trade(twin)
+    await run(w, END)
+    ledger = PlaybookLedger(w.repo, rulebooks=[w.book])
+    for wanted in (None, "blocked"):
+        summary = next(
+            s for s in (await ledger.record(book=wanted)).summaries if s.book == "blocked"
+        )
+        assert summary.open == 1
+        assert "大盤叫你等的 1 檔" in summary.comparison_text
+        assert "另有 1 檔" in summary.comparison_text
+
+
+async def test_the_comparison_reads_the_prices_once():
+    w = await world()
+    # 1111 and 2222 lose their places on the 4th, their successors on the 11th: two lists
+    # with closed trades are compared at once.
+    out, later = {A: {"score": 1}, B: {"score": 2}}, {C: {"score": 1}, D: {"score": 2}}
+    for day in [d for d in w.sessions if d >= date(2026, 12, 4)]:
+        await w.set_snapshot(day, out if day < date(2026, 12, 11) else later)
+    await run(w, START)
+    reads = []
+    real = w.repo.list_market_stock_rows
+
+    async def counting(symbols, days):
+        if len(days) > 1 and len(symbols) > 4:
+            reads.append(days)
+        return await real(symbols, days)
+
+    w.repo.list_market_stock_rows = counting
+    await PlaybookLedger(w.repo, rulebooks=[w.book]).run(
+        await w.service.build_day(at(END), trading_date=END), now=at(END)
+    )
+    assert len({t.review_date for t in trades(w, state="closed")}) == 2
+    assert all(t.baseline_pct is not None for t in trades(w, state="closed"))
+    assert len(reads) == 1  # the whole universe, from the oldest list on
 
 
 async def test_a_replaced_version_finishes_under_its_saved_rules():

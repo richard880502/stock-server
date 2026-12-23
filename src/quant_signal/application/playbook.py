@@ -8,13 +8,16 @@ computed on request from the same day. List entries and the stock page go throug
 ``quant/playbook_rules``. Percentages are percent (5.0 = 5%).
 
 A review day is the last session of its ISO week as far as can be told: a session of a later
-week is stored, or the day itself is a Friday (the same days ``sample_indexes`` picks).
+week is stored, or the exchange calendar has no other session that week. When a week ends early
+without notice (a typhoon), its review day is known only after the next session closes
+(``review_known_on``) and nothing is decided from its list before that.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from functools import cache
 from typing import Any
@@ -23,7 +26,6 @@ from uuid import UUID
 import numpy as np
 
 from quant_signal.application.data_sync import TAIPEI
-from quant_signal.application.market_position import MarketPositionService
 from quant_signal.application.playbook_evidence import (
     FactSheet,
     MarketState,
@@ -34,11 +36,12 @@ from quant_signal.application.playbook_evidence import (
     contradictions,
     estimated_margin_usage_pct,
     month_day,
-    next_weekdays,
     price_text,
     reference_levels,
+    sessions_ahead,
 )
 from quant_signal.application.ports import QuantRepository
+from quant_signal.application.result_cache import ResultCache
 from quant_signal.application.screener import (
     PRESET_BY_KEY,
     VERSION,
@@ -46,7 +49,7 @@ from quant_signal.application.screener import (
     snapshot_value,
 )
 from quant_signal.application.stocks import StockNotFound, normalize_listed_symbol
-from quant_signal.domain.etf import is_etf_symbol
+from quant_signal.domain.etf import EtfDay, is_etf_symbol
 from quant_signal.domain.models import MarketFactorSnapshot, MarketStockDay
 from quant_signal.domain.playbook import (
     DISCLAIMER,
@@ -91,6 +94,8 @@ from quant_signal.domain.playbook import (
 from quant_signal.domain.tw_trading import price_limit_pct_for
 from quant_signal.quant import playbook_rules as rules
 from quant_signal.quant.market_position import unbroken_tail
+from quant_signal.quant.market_timing import market_timing
+from quant_signal.quant.paper_calendar import next_trading_day
 from quant_signal.quant.price_levels import PriceLevels, PriceRows, price_levels, price_rows
 from quant_signal.quant.screener import adjusted_levels, daily_returns
 
@@ -110,8 +115,16 @@ WATCH_TARGET_SHARE = 0.9
 WATCH_LINE_PCT = 2.0
 
 FIRST_RUN_NOTE = "第一次計算中"
+COMPUTING_NOTE = "{latest} 的結論還在計算中，以下是 {shown} 的結論。"
+ETF_HOLDING = "ETF 不在規則範圍，沒有出場條件；大盤條件與參考價位仍可看。"
+EARLY_PURCHASE = "買進日早於保留的日資料，無法計算買進以來的報酬。"
 NOT_RULE_BOUGHT = "這檔不是依規則買的，歷史勝率不適用。"
 UNKNOWN_PURCHASE = "買進日早於名單保留期間，無法判斷是否依規則買進，歷史勝率不適用。"
+
+# The active rulebook's newest day, shared between requests (it holds the whole market's
+# snapshots, so only the newest entries are kept). The key follows the stored data; the time
+# limit covers what the key cannot see, e.g. a snapshot of the same day computed again.
+_current_cache = ResultCache(max_entries=2, ttl_seconds=300.0)
 
 _INDEX_NAMES = {"TW": "加權指數", "TWO": "櫃買指數"}
 _EXIT_LABELS = {
@@ -130,17 +143,36 @@ def packaged_rulebooks() -> tuple[Rulebook, ...]:
     return tuple(rules.load_rulebooks(PRESET_BY_KEY))
 
 
+def marker_id(rulebook_id: str) -> str:
+    """The ``playbook_days`` id of a rulebook's ledger markers (``~`` is not allowed in ids).
+    A review day's marker keeps its ranks and liquid symbols longer than the snapshots last."""
+    return f"~{rulebook_id}"[:64]
+
+
+def _week(day: date) -> tuple[int, int]:
+    return day.isocalendar()[:2]
+
+
+def _last_of_week(day: date) -> bool:
+    """Whether the exchange calendar has no later session in the week of ``day``."""
+    return _week(next_trading_day(day)) != _week(day)
+
+
 def review_days(sessions: Sequence[date]) -> list[date]:
     """The review days among ``sessions`` (ascending, nothing after the day asked about)."""
-    out = []
-    for index, day in enumerate(sessions):
-        if index + 1 < len(sessions):
-            ends_week = sessions[index + 1].isocalendar()[:2] != day.isocalendar()[:2]
-        else:
-            ends_week = day.weekday() >= 4
-        if ends_week:
-            out.append(day)
+    out = [a for a, b in zip(sessions, sessions[1:], strict=False) if _week(a) != _week(b)]
+    if len(sessions) and _last_of_week(sessions[-1]):
+        out.append(sessions[-1])
     return out
+
+
+def review_known_on(sessions: Sequence[date]) -> dict[date, date]:
+    """Each review day -> the session after whose close it was known to be one: the day itself,
+    or the next session when the week ended early without notice."""
+    following = dict(zip(sessions, sessions[1:], strict=False))
+    return {
+        day: day if _last_of_week(day) else following[day] for day in review_days(sessions)
+    }
 
 
 def entry_review_days(rulebook: Rulebook, reviews: Sequence[date]) -> list[date]:
@@ -194,34 +226,57 @@ def _inputs_present(setup: RulebookSetup, row: MarketFactorSnapshot) -> bool:
     return all(snapshot_value(row, key) is not None for key in keys)
 
 
+def _waiting_note(latest: date, missing: Sequence[str], shown: date, today: date) -> str:
+    when = "今天" if latest == today else f"{month_day(latest)} "
+    return f"{when}的{'、'.join(missing)}還沒公布，以下是 {month_day(shown)} 的結論。"
+
+
+def _deadline(day: date) -> datetime:
+    """Until when the previous day is shown while ``day`` lacks data."""
+    return datetime.combine(day + timedelta(days=1), time(DEADLINE_HOUR), TAIPEI)
+
+
 @dataclass
 class _DataState:
     latest: date  # the newest day with any data
     day: date  # the day the conclusions are about
     complete: bool  # that day's data
     note: str | None
+    missing: tuple[str, ...] = ()  # of ``latest``, while an earlier day is shown
 
     @property
     def current(self) -> bool:
         return self.complete and self.day == self.latest
 
 
+@dataclass
+class _Memo:
+    """What readers of the same stored day can share (no repository in it)."""
+
+    calendar: list[date] | None = None
+    # (rulebook id, version, setup, day) -> ranks; None: no snapshot of that day
+    ranks: dict[tuple[str, int, str, date], dict[str, int] | None] = field(default_factory=dict)
+    # (rulebook id, version) -> review day -> setup -> ranks, from the ledger's markers
+    reviews: dict[tuple[str, int], dict[date, dict[str, dict[str, int]]]] = field(
+        default_factory=dict
+    )
+
+
 class _Reader:
     """Memoised reads for one request or one build."""
 
-    def __init__(self, repository: QuantRepository) -> None:
+    def __init__(self, repository: QuantRepository, memo: _Memo | None = None) -> None:
         self.repository = repository
-        self._calendar: list[date] | None = None
+        self.memo = memo or _Memo()
         self._snapshots: dict[date, list[MarketFactorSnapshot]] = {}
-        self._ranks: dict[tuple[str, int, str, date], dict[str, int] | None] = {}
 
     async def calendar(self, until: date) -> list[date]:
-        if self._calendar is None:
+        if self.memo.calendar is None:
             found = await self.repository.list_market_trading_dates(
                 None, as_of=None, limit=CALENDAR_SESSIONS
             )
-            self._calendar = sorted(found)
-        return [day for day in self._calendar if day <= until]
+            self.memo.calendar = sorted(found)
+        return self.memo.calendar[: bisect_right(self.memo.calendar, until)]
 
     async def snapshot_day(self, until: date) -> date | None:
         return await self.repository.latest_market_factor_date(VERSION, until)
@@ -237,10 +292,28 @@ class _Reader:
     ) -> dict[str, int] | None:
         """``rank_setup`` of ``day``; None without a snapshot of that day."""
         key = (rulebook.id, rulebook.version, setup.key, day)
-        if key not in self._ranks:
+        if key not in self.memo.ranks:
             rows = await self.snapshot(day)
-            self._ranks[key] = rank_setup(rulebook, setup, rows) if rows else None
-        return self._ranks[key]
+            self.memo.ranks[key] = rank_setup(rulebook, setup, rows) if rows else None
+        return self.memo.ranks[key]
+
+    async def review_ranks(
+        self, rulebook: Rulebook, setup: RulebookSetup, day: date
+    ) -> dict[str, int] | None:
+        """The ranks of a review day down to ``keep_top`` at least: from the ledger's marker,
+        which outlives the snapshot, else from the snapshot."""
+        key = (rulebook.id, rulebook.version)
+        if key not in self.memo.reviews:
+            stored = await self.repository.list_playbook_days(marker_id(rulebook.id), key[1])
+            self.memo.reviews[key] = {
+                row.review_date: row.payload["ranks"]
+                for row in stored
+                if row.review_date is not None and "ranks" in row.payload
+            }
+        found = self.memo.reviews[key].get(day)
+        if found is not None and setup.key in found:
+            return found[setup.key]
+        return await self.ranks(rulebook, setup, day)
 
 
 @dataclass
@@ -263,6 +336,14 @@ class _Context:
     stats: PlaybookStats | None
     crowded: dict[str, bool | None]
     margin_usage: dict[str, float | None]
+    # The market rule's share after each index session, for holdings judged day by day.
+    exposures: tuple[list[date], np.ndarray]
+
+    def exposure_on(self, day: date) -> float:
+        """A session without an index close keeps the last known state; before any, holding."""
+        days, values = self.exposures
+        place = bisect_right(days, day) - 1
+        return float(values[place]) if place >= 0 else 1.0
 
     def odds(self, setup: str) -> tuple[Odds | None, Odds | None, OddsGrade | None, OddsState]:
         if self.stats is None:
@@ -278,6 +359,18 @@ class _Context:
         if self.review_date is None:
             return 0
         return sum(1 for day in self.sessions if day >= self.review_date)
+
+
+    @property
+    def entry_open(self) -> bool:
+        """Whether the market rule and the list's validity let a listed stock be bought."""
+        exposure = self.market.exposure
+        return (
+            exposure is not None
+            and exposure > 0
+            and self.review_date is not None
+            and self.sessions_elapsed <= self.rulebook.entry.valid_sessions
+        )
 
 
 @dataclass
@@ -370,6 +463,12 @@ def _assess(context: _Context, symbol: str) -> _Assessment:
 # --------------------------------------------------------------------------- conditions
 
 
+def _crossed(exposure: float, distance_pct: float) -> bool:
+    """Whether the index is already on the side of its line that will change the state, so
+    only days in a row are missing, not a price move."""
+    return distance_pct < 0 if exposure > 0 else distance_pct > 0
+
+
 def _market_condition(rulebook: Rulebook, market: MarketState) -> Condition:
     exposure = market.exposure
     status: ConditionStatus = "unknown" if exposure is None else "pass" if exposure > 0 else "fail"
@@ -385,11 +484,14 @@ def _market_condition(rulebook: Rulebook, market: MarketState) -> Condition:
                 f"{market.index_name} {market.close:,.0f} 點，"
                 f"{side} {timing.window} 日均線 {abs(gap):.1f}%"
             )
-            if exposure <= 0:
+            if _crossed(exposure, gap):
+                turn = "轉為空手" if exposure > 0 else "轉為可進場"
                 needed = (
-                    f"還差 {timing.threshold.move_needed_pct:+.1f}%，"
-                    f"目前連續 {timing.streak_days} 日"
+                    f"已在均線{'下' if exposure > 0 else '上'}方連續 {timing.streak_days} 日，"
+                    f"再 {timing.days_needed} 日就{turn}"
                 )
+            elif exposure <= 0:
+                needed = f"還差 {timing.threshold.move_needed_pct:+.1f}% 才到均線"
     return Condition(
         key="market",
         label="大盤規則",
@@ -412,6 +514,7 @@ class _Position:
     levels: np.ndarray
     sessions_held: int | None = None
     return_pct: float | None = None
+    early_purchase: bool = False  # before the stored prices: the return cannot be told
 
 
 def _exit_condition(
@@ -458,7 +561,9 @@ def _exit_condition(
                 needed = f"還有 {left} 個交易日" if left > 0 else ""
                 status = "pass" if position.sessions_held + 1 >= rule.sessions else "fail"
         case TakeProfitExit():
-            if position.return_pct is None:
+            if position.early_purchase:
+                status, actual = "unknown", "買進日太早，資料不足"
+            elif position.return_pct is None:
                 actual = "買進後以買進價起算"
             else:
                 actual = f"比買進價 {position.return_pct:+.1f}%"
@@ -486,6 +591,29 @@ def _exit_condition(
         in_stats=True,
         fact_ids=facts,
     )
+
+
+def _partial(rule: ExitRule) -> bool:
+    return isinstance(rule, TakeProfitExit) and rule.fraction < 1
+
+
+@dataclass
+class _ExitLog:
+    """Which exits hold on a holding, day by day. One that no longer holds (the market turned
+    back, the rank came back at a later review) is over: the rules sold then, but it is no
+    reason to sell today."""
+
+    since: dict[str, date] = field(default_factory=dict)  # hold now: first day of this run
+    past: dict[str, date] = field(default_factory=dict)  # over: the first day it ever held
+
+    def add(self, rule: ExitRule, day: date, context: rules.ExitContext) -> None:
+        kind = rule.kind
+        if isinstance(rule, RankDropExit) and not context.is_review_day:
+            return  # judged on review days only; in between the last answer stands
+        if rules.exit_holds(rule, context):
+            self.since.setdefault(kind, day)
+        elif kind in self.since and not _partial(rule):  # a partial sale is done once
+            self.past.setdefault(kind, self.since.pop(kind))
 
 
 def _entry_conditions(context: _Context, symbol: str, result: _Assessment) -> list[Condition]:
@@ -626,20 +754,26 @@ class PlaybookService:
         missing = await self._missing(reader, latest)
         if not missing:
             return _DataState(latest, latest, True, None)
-        what = "、".join(missing)
-        deadline = datetime.combine(latest + timedelta(days=1), time(DEADLINE_HOUR), TAIPEI)
         previous = [day for day in sessions if day < latest]
-        if now < deadline and previous:
+        if now < _deadline(latest) and previous:
             day = previous[-1]
-            when = "今天" if latest == today else f"{month_day(latest)} "
             return _DataState(
                 latest,
                 day,
                 not await self._missing(reader, day),
-                f"{when}的{what}還沒公布，以下是 {month_day(day)} 的結論。",
+                _waiting_note(latest, missing, day, today),
+                tuple(missing),
             )
-        note = f"{month_day(latest)} 的{what}缺漏，以下結論可能不完整。"
+        note = f"{month_day(latest)} 的{'、'.join(missing)}缺漏，以下結論可能不完整。"
         return _DataState(latest, latest, False, note)
+
+    async def _newest_day(self, today: date) -> date | None:
+        """The newest day with any data, from two indexed reads."""
+        days = await self.repository.list_market_trading_dates(None, as_of=None, limit=1)
+        index = rules.market_index(self.active.market)
+        if index is not None:
+            days = [*days, await self.repository.latest_index_close_date(index)]
+        return max((day for day in days if day is not None and day <= today), default=None)
 
     # ------------------------------------------------------------------ the day's context
 
@@ -651,29 +785,34 @@ class PlaybookService:
             )
         return ref
 
-    async def _market(self, rulebook: Rulebook, as_of: date) -> MarketState:
+    async def _market(
+        self, rulebook: Rulebook, as_of: date
+    ) -> tuple[MarketState, tuple[list[date], np.ndarray]]:
+        """The market rule after ``as_of``, and its share after every index session."""
         rule = rulebook.market
         index = rules.market_index(rule)
         if index is None:
-            return MarketState(as_of, float(rules.exposure_by_session(rule, [1.0])[-1]), "大盤")
+            exposure = rules.exposure_by_session(rule, [1.0])
+            return MarketState(as_of, float(exposure[-1]), "大盤"), ([date.min], exposure)
         name = _INDEX_NAMES[index]
-        history = unbroken_tail(
-            [
-                (row.trading_date, row.close)
-                for row in await self.repository.list_index_closes(index, end=as_of)
-            ]
-        )
-        if not history or history[-1][0] != as_of or len(history) < rules.min_history(rule):
-            return MarketState(as_of, None, name)
-        values = [close for _, close in history]
-        exposure = float(rules.exposure_by_session(rule, values)[-1])
-        timing = await MarketPositionService(self.repository).timing(index, as_of=as_of)
+        closes = [
+            (row.trading_date, row.close)
+            for row in await self.repository.list_index_closes(index, end=as_of)
+        ]
+        history = unbroken_tail(closes)
+        if len(history) < rules.min_history(rule):
+            return MarketState(as_of, None, name), ([], np.empty(0))
+        exposures = rules.exposure_by_session(rule, [close for _, close in history])
+        by_day = ([day for day, _ in history], exposures)
+        if history[-1][0] != as_of:
+            return MarketState(as_of, None, name), by_day
+        timing = market_timing(index, closes)
         if (getattr(rule, "window", None), getattr(rule, "confirm", None)) != (
             timing.window,
             timing.confirm,
         ):
             timing = None
-        return MarketState(as_of, exposure, name, values[-1], timing)
+        return MarketState(as_of, float(exposures[-1]), name, history[-1][1], timing), by_day
 
     async def _context(self, reader: _Reader, rulebook: Rulebook, as_of: date) -> _Context:
         sessions = await reader.calendar(as_of)
@@ -732,6 +871,7 @@ class PlaybookService:
         stats = await self.repository.latest_playbook_stats(
             rulebook.id, rulebook.version, rules.spec_hash(rulebook)
         )
+        market, exposures = await self._market(rulebook, as_of)
         return _Context(
             rulebook=rulebook,
             ref=await self._ref(rulebook),
@@ -745,7 +885,8 @@ class PlaybookService:
             review_rows={row.symbol: row for row in review_rows},
             ranks=ranks,
             ranks_now=ranks_now,
-            market=await self._market(rulebook, as_of),
+            market=market,
+            exposures=exposures,
             stats=stats,
             crowded=crowded,
             margin_usage=usage,
@@ -754,12 +895,12 @@ class PlaybookService:
     async def _weeks_on_list(
         self, reader: _Reader, context: _Context, setup: RulebookSetup, symbol: str
     ) -> int:
-        """Review days in a row, ending at the current one, with the stock in the list."""
+        """Lists in a row, ending at the current one, with the stock in them."""
         count = 0
         for day in reversed(entry_review_days(context.rulebook, context.reviews)):
             if context.review_date is None or day > context.review_date:
                 continue
-            ranks = await reader.ranks(context.rulebook, setup, day)
+            ranks = await reader.review_ranks(context.rulebook, setup, day)
             if ranks is None or ranks.get(symbol, setup.top_n + 1) > setup.top_n:
                 break
             count += 1
@@ -779,6 +920,7 @@ class PlaybookService:
         """
         now = now or self.clock()
         reader = _Reader(self.repository)
+        state = None
         if trading_date is None:
             state = await self._data_state(reader, now)
             if state is None:
@@ -797,13 +939,21 @@ class PlaybookService:
                 continue
             stored = await self.repository.get_playbook_day(rulebook.id, rulebook.version, day)
             if stored is not None and stored.data_complete and missing:
-                out.append(stored)
-                continue
-            context = await self._context(reader, rulebook, day)
-            payload = await self._today_payload(reader, context, not missing, note)
-            if payload.rulebook and payload.rulebook.active_since is None:
-                payload.rulebook.active_since = day if rulebook.status == "active" else None
-            data = payload.model_dump(mode="json")
+                data, review_date, complete = dict(stored.payload), stored.review_date, True
+                data.pop("waiting", None)
+            else:
+                context = await self._context(reader, rulebook, day)
+                payload = await self._today_payload(reader, context, not missing, note)
+                if payload.rulebook and payload.rulebook.active_since is None:
+                    payload.rulebook.active_since = day if rulebook.status == "active" else None
+                data, review_date = payload.model_dump(mode="json"), context.review_date
+                complete = not missing
+            if state is not None and state.missing:
+                # Read by ``today``, which would otherwise have to work it out per request.
+                data["waiting"] = {
+                    "latest": state.latest.isoformat(),
+                    "missing": list(state.missing),
+                }
             if stored is not None and stored.payload == data:
                 out.append(stored)
                 continue
@@ -811,8 +961,8 @@ class PlaybookService:
                 rulebook_id=rulebook.id,
                 version=rulebook.version,
                 trading_date=day,
-                review_date=context.review_date,
-                data_complete=not missing,
+                review_date=review_date,
+                data_complete=complete,
                 payload=data,
                 created_at=now,
             )
@@ -851,6 +1001,7 @@ class PlaybookService:
                         reason_text=result.headline,
                         is_new=weeks <= 1,
                         weeks_on_list=weeks,
+                        listed_text=rules.describe_listed(rulebook.entry, weeks),
                         on_both_lists=sum(symbol in found for found in listed.values()) > 1,
                         close=row.close,
                         change_pct=row.change_pct,
@@ -883,6 +1034,7 @@ class PlaybookService:
             market=self._today_market(context),
             lists=lists,
             dropped=dropped,
+            refresh_text=rules.describe_refresh(rulebook.entry) + "。",
             record_line=await self._record_line(rulebook),
         )
 
@@ -905,10 +1057,16 @@ class PlaybookService:
         if timing and timing.threshold and market.close is not None:
             turn = "跌破" if exposure > 0 else "站上"
             line = timing.threshold
+            now = f"現在 {market.close:,.0f} 點，均線 {line.value:,.0f} 點"
+            if _crossed(exposure, line.distance_pct):
+                result = "轉為空手" if exposure > 0 else "轉為可進場"
+                now += f"）。目前已連續 {timing.streak_days} 日，"
+                now += f"再 {timing.days_needed} 日就{result}。"
+            else:
+                now += f"，差 {line.move_needed_pct:+.1f}%）。目前連續 {timing.streak_days} 日。"
             change = (
                 f"什麼時候改變：{market.index_name}收盤連續 {timing.confirm} 日{turn} "
-                f"{timing.window} 日均線（現在 {market.close:,.0f} 點，均線 {line.value:,.0f} 點，"
-                f"差 {line.move_needed_pct:+.1f}%）。目前連續 {timing.streak_days} 日。"
+                f"{timing.window} 日均線（{now}"
             )
         if timing and timing.summary and timing.summary.exits:
             exits, cheaper = timing.summary.exits, timing.summary.cheaper
@@ -920,7 +1078,7 @@ class PlaybookService:
 
     async def _record_line(self, rulebook: Rulebook) -> RecordLine:
         """Counts of the live book; no percentage is ever given here."""
-        trades, _ = await self.repository.list_playbook_trades(
+        trades = await self.repository.list_playbook_results(
             rulebook_id=rulebook.id, version=rulebook.version, book="live"
         )
         closed = [t for t in trades if t.state == "closed" and t.net_return_pct is not None]
@@ -942,20 +1100,22 @@ class PlaybookService:
         """The stored day of the active rulebook; nothing is computed beyond noting that a
         newer day is still waiting."""
         rulebook = self.active
+        now = now or self.clock()
         stored = await self.repository.latest_playbook_day(rulebook.id, rulebook.version)
         if stored is None:
             return PlaybookToday(
                 data_complete=False, data_note=FIRST_RUN_NOTE, rulebook=await self._ref(rulebook)
             )
         payload = PlaybookToday.model_validate(stored.payload)
-        state = await self._data_state(_Reader(self.repository), now or self.clock())
-        if state is not None and stored.trading_date < state.latest:
-            if state.day == stored.trading_date and state.note:
-                payload.data_note = state.note
+        shown, today = stored.trading_date, now.astimezone(TAIPEI).date()
+        latest = await self._newest_day(today)
+        if latest is not None and shown < latest:
+            waiting = stored.payload.get("waiting") or {}
+            if waiting.get("latest") == latest.isoformat() and now < _deadline(latest):
+                payload.data_note = _waiting_note(latest, waiting["missing"], shown, today)
             else:
-                payload.data_note = (
-                    f"{month_day(state.latest)} 的結論還在計算中，"
-                    f"以下是 {month_day(stored.trading_date)} 的結論。"
+                payload.data_note = COMPUTING_NOTE.format(
+                    latest=month_day(latest), shown=month_day(shown)
                 )
             payload.data_complete = False
         return payload
@@ -964,8 +1124,8 @@ class PlaybookService:
 
     async def _prices(
         self, reader: _Reader, symbol: str, as_of: date, sessions: int
-    ) -> tuple[PriceRows, str | None, str | None]:
-        """The newest ``sessions`` of rows up to ``as_of``, with the name and market."""
+    ) -> tuple[PriceRows, MarketStockDay | EtfDay | None]:
+        """The newest ``sessions`` of rows up to ``as_of``, and the last one with a quote."""
         if is_etf_symbol(symbol):
             found: list[Any] = await self.repository.list_etf_rows(
                 [symbol], as_of=as_of, sessions=sessions
@@ -979,16 +1139,17 @@ class PlaybookService:
         rows = price_rows(
             [(r.trading_date, r.close, r.change, r.high, r.low) for r in found], calendar
         )
-        if not found:
-            return rows, None, None
-        return rows, found[-1].name, found[-1].market
+        return rows, found[-1] if found else None
 
     def _levels(
         self, symbol: str, rows: PriceRows, row: MarketFactorSnapshot | None, as_of: date
     ) -> PriceLevels | None:
         ex_date = None if row is None else row.metrics.get("next_ex_date")
-        # Tomorrow's reference price is not today's close on an ex-date.
-        ex_tomorrow = ex_date is not None and date.fromisoformat(ex_date) <= next_weekdays(as_of, 1)
+        # The next session's reference price is not today's close when it is the ex-date.
+        ex_tomorrow = (
+            ex_date is not None
+            and as_of < date.fromisoformat(ex_date) <= next_trading_day(as_of)
+        )
         return price_levels(
             rows,
             etf=is_etf_symbol(symbol),
@@ -1009,27 +1170,36 @@ class PlaybookService:
         Raises ``StockNotFound`` for a symbol nothing is stored about."""
         rulebook = rulebook or self.active
         symbol = await normalize_listed_symbol(self.repository, raw_symbol, include_etf=True)
-        reader = _Reader(self.repository)
         complete, note = True, None
         if as_of is None:
-            state = await self._data_state(reader, now or self.clock())
-            if state is None:
+            current = await self._current(rulebook, now)
+            if current is None:
                 raise StockNotFound(symbol)
+            reader, state, context = current
             as_of, complete, note = state.day, state.current, state.note
-        context = await self._context(reader, rulebook, as_of)
+        else:
+            reader = _Reader(self.repository)
+            context = await self._context(reader, rulebook, as_of)
         etf = is_etf_symbol(symbol)
-        rows, name, market = await self._prices(reader, symbol, as_of, LEVEL_SESSIONS)
+        rows, quoted = await self._prices(reader, symbol, as_of, LEVEL_SESSIONS)
         row = context.rows.get(symbol)
-        if row is not None:
-            name, market = row.name, row.market
-        if name is None or market is None:
+        source = row or quoted
+        if source is None:
             raise StockNotFound(symbol)
+        name, market = source.name, source.market
         levels = self._levels(symbol, rows, row, as_of)
+        halted_on = None
+        if quoted is not None and quoted.trading_date < as_of:
+            halted_on = quoted.trading_date
 
         if etf:
             result = _Assessment("not_listed", "ETF 只看大盤條件與價位", "選股名單不含 ETF。")
         else:
             result = _assess(context, symbol)
+            if row is None and halted_on is not None:
+                result.reason = (
+                    f"最近沒有交易資料（可能停牌），最後一筆收盤是 {month_day(halted_on)}。"
+                )
         primary = result.matches[0] if result.matches else None
 
         sheet = FactSheet(as_of, rulebook.evidence_grades)
@@ -1044,14 +1214,20 @@ class PlaybookService:
                     margin_usage_pct=context.margin_usage.get(symbol),
                 )
         if levels is not None:
-            add_price_facts(sheet, levels)
+            add_price_facts(sheet, levels, quoted_on=halted_on)
         if result.odds is not None:
             add_odds_facts(sheet, "odds", result.odds)
         if result.odds_ignored is not None:
             add_odds_facts(sheet, "odds_ignored", result.odds_ignored)
         shown = []
         if levels is not None:
-            shown = reference_levels(levels, rulebook=rulebook, odds=result.odds, etf=etf)
+            shown = reference_levels(
+                levels,
+                rulebook=rulebook,
+                odds=result.odds,
+                etf=etf,
+                close_note=f"{month_day(halted_on)} 的收盤，之後沒有成交" if halted_on else "",
+            )
             for level in shown:
                 if level.key == "typical_deep_dip":
                     sheet.price("price.typical_deep_dip", level.label, level.price)
@@ -1133,7 +1309,8 @@ class PlaybookService:
                 )
             if primary is not None and primary.key == setup.key:
                 weeks = await self._weeks_on_list(reader, context, setup, symbol)
-                sheet.add("stock.weeks_on_list", "連續上榜", weeks, f"{weeks} 週", unit="週")
+                unit = rules.list_unit(context.rulebook.entry)
+                sheet.add("stock.weeks_on_list", "連續上榜", weeks, f"{weeks} {unit}", unit=unit)
 
     def _entry_plan(
         self, context: _Context, symbol: str, result: _Assessment, etf: bool
@@ -1149,7 +1326,7 @@ class PlaybookService:
             remaining = rulebook.entry.valid_sessions - context.sessions_elapsed
             if remaining >= 0:
                 left = remaining
-                valid_until = next_weekdays(context.as_of, remaining)
+                valid_until = sessions_ahead(context.as_of, remaining)
         return EntryPlan(
             conditions=_entry_conditions(context, symbol, result),
             when_text=rules.describe_entry(rulebook.entry),
@@ -1166,7 +1343,7 @@ class PlaybookService:
         etf: bool,
     ) -> ExitPlan:
         if etf:
-            return ExitPlan(conditions=[], when_text="ETF 不套用出場條件。", next_review_text="")
+            return ExitPlan(conditions=[], when_text=ETF_HOLDING, next_review_text="")
         rulebook = context.rulebook
         by_key = {setup.key: setup for setup in rulebook.setups}
         setup = by_key[result.matches[0].key] if result.matches else None
@@ -1183,7 +1360,7 @@ class PlaybookService:
             # A stock outside the list has no rank to drop from.
             if setup is not None or not isinstance(rule, RankDropExit)
         ]
-        review = "名單在每週最後一個交易日收盤後檢查"
+        review = rules.describe_refresh(rulebook.entry)
         if context.review_date:
             review += f"；目前依 {month_day(context.review_date)} 的名單"
         return ExitPlan(
@@ -1204,29 +1381,58 @@ class PlaybookService:
     ) -> HoldingVerdict | None:
         """What the active rules say about a holding; None while it cannot be judged."""
         symbol = await normalize_listed_symbol(self.repository, raw_symbol, include_etf=True)
-        current = await self._current(now)
+        current = await self._current(self.active, now)
         if current is None:
             return None
-        reader, context = current
+        reader, _, context = current
         return await self._holding(reader, self.active, symbol, entry_date, cost_price, context)
 
-    async def _current(self, now: datetime | None = None) -> tuple[_Reader, _Context] | None:
-        """The active rulebook on the newest day that can be judged; None without data."""
-        reader = _Reader(self.repository)
-        state = await self._data_state(reader, now or self.clock())
-        if state is None:
+    async def _current(
+        self, rulebook: Rulebook, now: datetime | None = None
+    ) -> tuple[_Reader, _DataState, _Context] | None:
+        """``rulebook`` on the newest day that can be judged; None without data. Everything in
+        it is shared between requests, except the reader's own repository."""
+        now = now or self.clock()
+        repo, local = self.repository, now.astimezone(TAIPEI)
+        index = rules.market_index(self.active.market)
+        stats = await repo.latest_playbook_stats(
+            rulebook.id, rulebook.version, rules.spec_hash(rulebook)
+        )
+        key = (
+            repo.cache_namespace,
+            rulebook.id,
+            rulebook.version,
+            rules.spec_hash(rulebook),
+            (await repo.market_data_version()).fingerprint,
+            await repo.latest_market_factor_date(VERSION, None),
+            None if index is None else await repo.latest_index_close_date(index),
+            None if stats is None else (stats.batch, stats.computed_at),
+            # Until the deadline a day without all its data is not shown.
+            local.date(),
+            local.hour < DEADLINE_HOUR,
+        )
+
+        async def load() -> tuple[_Memo, _DataState | None, _Context | None]:
+            reader = _Reader(repo)
+            state = await self._data_state(reader, now)
+            context = None if state is None else await self._context(reader, rulebook, state.day)
+            return reader.memo, state, context
+
+        memo, state, context = await _current_cache.get_or_compute(key, load)
+        if state is None or context is None:
             return None
-        return reader, await self._context(reader, self.active, state.day)
+        context = replace(context, ref=await self._ref(rulebook))
+        return _Reader(repo, memo), state, context
 
     async def holding_item(self, holding: Holding) -> HoldingItem:
-        return await self._holding_item(holding, await self._current())
+        return await self._holding_item(holding, await self._current(self.active))
 
     async def _holding_item(
-        self, holding: Holding, current: tuple[_Reader, _Context] | None
+        self, holding: Holding, current: tuple[_Reader, _DataState, _Context] | None
     ) -> HoldingItem:
         verdict = None
         if current is not None:
-            reader, context = current
+            reader, _, context = current
             verdict = await self._holding(
                 reader,
                 self.active,
@@ -1253,7 +1459,8 @@ class PlaybookService:
         stored = await self.repository.list_playbook_holdings(user_id)
         if not stored:
             return HoldingsResponse(items=[])
-        current = await self._current()  # the whole market's day, read once for all of them
+        # The whole market's day, read once for all of them.
+        current = await self._current(self.active)
         return HoldingsResponse(items=[await self._holding_item(item, current) for item in stored])
 
     async def _purchase_setup(
@@ -1268,7 +1475,7 @@ class PlaybookService:
             return None, UNKNOWN_PURCHASE
         found: list[tuple[int, int, RulebookSetup]] = []
         for index, setup in enumerate(rulebook.setups):
-            ranks = await reader.ranks(rulebook, setup, before[-1])
+            ranks = await reader.review_ranks(rulebook, setup, before[-1])
             if ranks is None:
                 return None, UNKNOWN_PURCHASE
             if ranks.get(symbol, setup.top_n + 1) <= setup.top_n:
@@ -1292,49 +1499,37 @@ class PlaybookService:
             [LEVEL_SESSIONS]
             + [rule.window for rule in rulebook.exits if isinstance(rule, MaBreakExit)]
         )
-        rows, _, _ = await self._prices(reader, symbol, as_of, since + longest)
+        rows, _ = await self._prices(reader, symbol, as_of, since + longest)
         if not rows.dates:
             return None
-        if is_etf_symbol(symbol):
-            setup, note = None, NOT_RULE_BOUGHT
+        etf = is_etf_symbol(symbol)
+        if etf:
+            setup, note = None, None  # the rules say nothing about it
         else:
             setup, note = await self._purchase_setup(reader, context, symbol, entry_date)
         applicable = [
             rule
             for rule in rulebook.exits
-            if setup is not None or not isinstance(rule, RankDropExit)
+            if not etf and (setup is not None or not isinstance(rule, RankDropExit))
         ]
         setups = [setup] if setup else rulebook.setups
 
         returns = daily_returns(rows.close, rows.change)
         adjusted, _ = adjusted_levels(rows.close, returns)
         offset = len(rows.dates) - len(adjusted)
-        index = rules.market_index(rulebook.market)
-        exposure_on: dict[date, float] = {}
-        if index is not None:
-            history = unbroken_tail(
-                [
-                    (row.trading_date, row.close)
-                    for row in await self.repository.list_index_closes(index, end=as_of)
-                ]
-            )
-            if len(history) >= rules.min_history(rulebook.market):
-                values = rules.exposure_by_session(rulebook.market, [c for _, c in history])
-                exposure_on = dict(
-                    zip([d for d, _ in history], map(float, values), strict=True)
-                )
-
+        early = bool(context.sessions) and entry_date < context.sessions[0]
         start = next((i for i, day in enumerate(rows.dates) if day >= entry_date), None)
-        first_trigger: dict[str, date] = {}
-        clock, partial, growth = start, False, 1.0
-        review_set = set(context.reviews)
+        log = _ExitLog()
+        clock, growth = start, 1.0
+        # A review counts on the session it was known, as in the record.
+        due = {known: day for day, known in review_known_on(context.sessions).items()}
         for i in range(start if start is not None else len(rows.dates), len(rows.dates)):
             day = rows.dates[i]
             if i > start:
                 growth *= 1.0 + float(np.nan_to_num(returns[i]))
             rank, is_review = None, False
-            if day in review_set and setup is not None and day >= entry_date:
-                ranks = await reader.ranks(rulebook, setup, day)
+            if day in due and setup is not None:
+                ranks = await reader.review_ranks(rulebook, setup, due[day])
                 if ranks is not None:
                     rank, is_review = ranks.get(symbol), True
             if any(
@@ -1346,60 +1541,72 @@ class PlaybookService:
             ):
                 clock = i
             exit_context = rules.ExitContext(
-                exposure=exposure_on.get(day, 1.0),
+                exposure=context.exposure_on(day),
                 is_review_day=is_review,
                 rank=rank,
                 keep_top=max(item.keep_top for item in setups),
                 sessions_held=i - clock,
                 return_pct=(growth - 1) * 100,
                 levels=adjusted[: max(i - offset + 1, 0)],
-                partial_taken=partial,
             )
             for rule in applicable:
-                if rule.kind in first_trigger or not rules.exit_holds(rule, exit_context):
-                    continue
-                first_trigger[rule.kind] = day
-                if isinstance(rule, TakeProfitExit) and rule.fraction < 1:
-                    partial = True
+                if not (early and isinstance(rule, TakeProfitExit)):
+                    log.add(rule, day, exit_context)
 
         held = None if start is None else len(rows.dates) - 1 - clock
-        return_pct = None if start is None else round((growth - 1) * 100, 2)
+        return_pct = None if start is None or early else round((growth - 1) * 100, 2)
         ranked = symbol in context.rows
         rank_now = None
         if setup is not None:
             rank_now = context.ranks_now[setup.key].get(symbol)
-        position = _Position(context.market, ranked, rank_now, adjusted, held, return_pct)
+        position = _Position(
+            context.market, ranked, rank_now, adjusted, held, return_pct, early_purchase=early
+        )
         conditions = [
-            _exit_condition(rule, setups, position, first_trigger.get(rule.kind))
+            _exit_condition(rule, setups, position, log.since.get(rule.kind))
             for rule in applicable
         ]
+        now_true = [rule for rule in applicable if rule.kind in log.since]
         triggered = [
             TriggeredExit(
                 key=rule.kind,
                 label=_EXIT_LABELS[rule.kind],
-                trigger_date=first_trigger[rule.kind],
+                trigger_date=log.since[rule.kind],
                 text=f"{rules.describe_exit(rule, setups)}"
                 "規則的做法是下一個交易日收盤賣出。",
             )
-            for rule in applicable
-            if rule.kind in first_trigger
+            for rule in now_true
         ]
         pnl = None
         if cost_price:
             pnl = round((float(rows.close[-1]) / cost_price - 1) * 100, 2)
 
-        if triggered:
-            status = "exit"
-            headline = "、".join(
-                f"{item.label}（{month_day(item.trigger_date)}）" for item in triggered
+        def named(items: Sequence[ExitRule], days: dict[str, date]) -> str:
+            return "、".join(
+                f"{_EXIT_LABELS[rule.kind]}（{month_day(days[rule.kind])}）" for rule in items
             )
+
+        notes = [note, EARLY_PURCHASE if early and not etf else None]
+        if any(not _partial(rule) for rule in now_true):
+            status, headline = "exit", named(now_true, log.since)
         else:
-            watch = self._watch(applicable, setups, position)
+            if now_true:  # a part to sell, the rest stays under the other exits
+                watch = f"已符合先賣出一部分的條件：{named(now_true, log.since)}。"
+            else:
+                watch = self._watch(applicable, setups, position)
             status = "watch" if watch else "hold"
-            headline = watch or "目前沒有出場條件成立。"
+            headline = watch or ("規則沒有意見。" if etf else "目前沒有出場條件成立。")
+            cleared = [rule for rule in applicable if rule.kind in log.past]
+            if cleared:
+                notes.append(
+                    f"規則先前已出場：{named(cleared, log.past)}。之後條件已解除，"
+                    "這裡看的是目前的狀況。"
+                )
+        if etf:
+            notes.append(ETF_HOLDING)
         if start is None:
             headline = "還沒有買進日之後的收盤資料。"
-            note = note or "買進日之後還沒有收盤資料。"
+            notes = [note or "買進日之後還沒有收盤資料。"]
         return HoldingVerdict(
             status=status,
             headline=headline,
@@ -1410,7 +1617,7 @@ class PlaybookService:
             conditions=conditions,
             triggered=triggered,
             rule_bought=setup is not None,
-            note=note,
+            note="".join(item for item in notes if item) or None,
         )
 
     @staticmethod

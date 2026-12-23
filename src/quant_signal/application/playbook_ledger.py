@@ -12,17 +12,21 @@ each rulebook keeps the sessions whose new trades were decided (marker rows in
 not rewrite history. Every step uses only what was known on its session, so catching up after
 an outage gives what daily runs would have.
 
-A week's last session that is not a Friday is only known to be a review day once a later week
-has data; the trades are then judged for that review before the next session.
+A ``live`` trade is recorded on the first day the site says 可進場 about the stock: the same
+``_assess`` of the same day the screens use, once per list. When a week ends early without
+notice, its list exists for the books, as for the screens, only from the next session on
+(``review_known_on``).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from bisect import bisect_right
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from typing import Any
 from uuid import uuid4
 
 import numpy as np
@@ -32,11 +36,12 @@ from quant_signal.application.playbook import (
     RECORD_MIN_CLOSED,
     RECORD_MIN_ENTRY_WEEKS,
     PlaybookService,
+    _assess,
     _Context,
     _Reader,
-    entry_review_days,
     liquid_symbols,
-    review_days,
+    marker_id,
+    review_known_on,
 )
 from quant_signal.application.playbook_ports import UNFINISHED_STATES
 from quant_signal.application.ports import QuantRepository
@@ -45,6 +50,7 @@ from quant_signal.domain.playbook import (
     MaBreakExit,
     Odds,
     PlaybookDay,
+    PlaybookTrade,
     PlaybookTradeRecord,
     RecordResponse,
     RecordSummary,
@@ -61,7 +67,6 @@ from quant_signal.quant.playbook_replay import (
     advance_trade,
     new_trade,
     record_fields,
-    review_close,
     trade_from_record,
 )
 from quant_signal.quant.screener import daily_returns
@@ -79,11 +84,6 @@ UNFILLED_NOTE = "有效期內無法成交。"
 VOID_NOTE = "單日變動超過漲跌停限制，價格不可比，這筆不計。"
 WARNING_TEXT = "近期明顯低於歷史，請保守看待。"
 _FEW_TEXT = "筆數太少還不算勝率"
-
-
-def marker_id(rulebook_id: str) -> str:
-    """The ``playbook_days`` id of a rulebook's ledger markers (``~`` is not allowed in ids)."""
-    return f"~{rulebook_id}"[:64]
 
 
 @dataclass
@@ -109,17 +109,16 @@ class _Market:
     read: dict[str, int] = field(default_factory=dict)  # symbol -> first calendar index read
     indexes: dict[str, tuple[list[date], list[float]]] = field(default_factory=dict)
     exposures: dict[tuple[str, str], np.ndarray] = field(default_factory=dict)
-    reviews: dict[date, set[date]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # Session -> the (newest) review day first known after its close.
+        self.due: dict[date, date] = {}
+        for review, known in review_known_on(self.calendar).items():
+            self.due[known] = max(review, self.due.get(known, review))
 
     def index_of(self, day: date) -> int:
         """Place of the last session up to ``day``; -1 before the calendar."""
         return bisect_right(self.calendar, day) - 1
-
-    def reviews_known(self, day: date) -> set[date]:
-        """The review days as they could be told after the close of ``day``."""
-        if day not in self.reviews:
-            self.reviews[day] = set(review_days(self.calendar[: self.index_of(day) + 1]))
-        return self.reviews[day]
 
     async def load(self, symbols: Sequence[str], first: int) -> None:
         """Daily closes and changes of ``symbols`` from calendar place ``first`` on."""
@@ -171,8 +170,8 @@ class _Market:
     async def session(self, trade: Trade, rulebook: Rulebook, day: date) -> Session:
         setup = _setup(rulebook, trade.setup)
         ranks = None
-        if day in self.reviews_known(day):
-            ranks = await self.reader.ranks(rulebook, setup, day)
+        if (due := self.due.get(day)) is not None:
+            ranks = await self.reader.ranks(rulebook, setup, due)
         place = self.index_of(day)
         close = self.prices.get(trade.symbol, {}).get(day, (None, None))[0]
         levels: Sequence[float] | np.ndarray = ()
@@ -207,21 +206,6 @@ class _Market:
         for day in self.calendar[self.index_of(start) : self.index_of(until) + 1]:
             if day < trade.review_date or (trade.last_day is not None and day <= trade.last_day):
                 continue
-            previous = trade.last_day
-            if (
-                previous is not None
-                and previous.weekday() < 4
-                and previous not in self.reviews_known(previous)
-                and previous in self.reviews_known(day)
-            ):
-                seen = await self.session(trade, rulebook, previous)
-                # The review of ``previous`` is known now: judge it before today's close.
-                ranks = await self.reader.ranks(
-                    rulebook, _setup(rulebook, trade.setup), previous
-                )
-                if ranks is not None:
-                    seen = replace(seen, is_review_day=True, rank=ranks.get(trade.symbol))
-                    trade = review_close(trade, seen, rulebook, ignore_market=ignore_market)
             session = await self.session(trade, rulebook, day)
             trade = advance_trade(trade, session, rulebook, ignore_market=ignore_market)
             if trade.finished:
@@ -316,155 +300,101 @@ class PlaybookLedger:
             return
         marker = marker_id(rulebook.id)
         last = await repo.latest_playbook_day(marker, rulebook.version)
-        contexts: dict[date, _Context] = {}
-
-        async def context_of(day: date) -> _Context:
-            if day not in contexts:
-                contexts[day] = await self.service._context(market.reader, rulebook, day)
-            return contexts[day]
-
-        async def mark(day: date, review: bool) -> None:
-            payload = {}
-            if review:
-                context = await context_of(day)
-                payload["universe"] = liquid_symbols(rulebook, list(context.rows.values()))
-            await repo.save_playbook_day(
-                PlaybookDay(
-                    rulebook_id=marker,
-                    version=rulebook.version,
-                    trading_date=day,
-                    review_date=day if review else None,
-                    data_complete=True,
-                    payload=payload,
-                    created_at=now,
-                )
-            )
-
         for day in market.calendar[: market.index_of(until) + 1]:
             if day < start or (last is not None and day <= last.trading_date):
                 continue
-            known = market.reviews_known(day)
-            place = market.index_of(day)
-            # The newest session is left for a later round while its list (on a review day)
+            review = market.due.get(day)
+            # The newest session is left for a later round while its list (when one is due)
             # or index close is still missing, even when the day was published without it.
             if day == market.calendar[-1] and (
-                (day in known and await market.reader.snapshot_day(day) != day)
+                (review is not None and await market.reader.snapshot_day(review) != review)
                 or await market.exposure(rulebook, day, exact=True) is None
             ):
                 break
-            # Review days that can first be told today: today, or a week that ended early.
-            fresh = {day} & known
-            if place and market.calendar[place - 1].weekday() < 4:
-                before = market.calendar[place - 1]
-                if before >= start and before in known:
-                    fresh.add(before)
-                    await mark(before, True)
-            entry = entry_review_days(rulebook, sorted(known))
-            window = [
-                review
-                for review in entry
-                if review >= start
-                and place - market.index_of(review) < rulebook.entry.valid_sessions
-            ]
-            await self._open_session(
-                market, rulebook, day, until, window, fresh & set(entry), context_of, stats
-            )
-            await mark(day, day in known)
+            context = await self.service._context(market.reader, rulebook, day)
+            await self._open_session(market, context, start, until, stats)
+            if review is not None and review != day and review >= start:
+                await self._mark(market, rulebook, review, review, now)
+            await self._mark(market, rulebook, day, day if review == day else None, now)
             stats.sessions += 1
 
-    async def _open_session(
-        self,
-        market: _Market,
-        rulebook: Rulebook,
-        day: date,
-        until: date,
-        window: Sequence[date],
-        fresh: set[date],
-        context_of,
-        stats: LedgerStats,
+    async def _mark(
+        self, market: _Market, rulebook: Rulebook, day: date, review: date | None, now: datetime
     ) -> None:
-        if not window:
-            return
-        hash_ = rules.spec_hash(rulebook)
-        history = await self.repository.latest_playbook_stats(rulebook.id, rulebook.version, hash_)
-        books: list[Book] = ["shadow"] if rulebook.status == "shadow" else ["live", "blocked"]
-        for setup in rulebook.setups:
-            found = None if history is None else history.setups.get(setup.key)
-            enough = found is not None and found.evidence_grade == "enough"
-            listed: dict[date, dict[str, int]] = {}
-            for review in window:
-                ranks = await market.reader.ranks(rulebook, setup, review)
-                if ranks is None:
-                    continue
-                context = await context_of(review)
-                listed[review] = {
-                    symbol: rank
-                    for symbol, rank in ranks.items()
-                    if rank <= setup.top_n and not self._avoided(context, symbol)
-                }
-            for book in books:
-                if book != "shadow" and not enough:
-                    continue  # not "可進場" and not "kept out by the market only"
-                candidates: dict[str, date] = {}
-                for review in sorted(listed):
-                    if book == "blocked":
-                        exposure = await market.exposure(rulebook, review, exact=True)
-                        if review not in fresh or exposure is None or exposure > 0:
-                            continue
-                    for symbol in listed[review]:
-                        # The newest list before today wins; else today's own.
-                        if review < day or symbol not in candidates:
-                            candidates[symbol] = review
-                if book != "blocked":
-                    if not await market.exposure(rulebook, day, exact=True):
-                        continue
-                for symbol, review in sorted(candidates.items()):
-                    promised = None
-                    if found is not None:
-                        odds = found.market_ignored if book == "blocked" else found.normal
-                        promised = None if odds is None else odds.model_dump(mode="json")
-                    stats.opened += await self._add(
-                        market,
-                        rulebook,
-                        setup,
-                        symbol,
-                        review,
-                        day,
-                        until,
-                        review in fresh,
-                        book,
-                        await context_of(review),
-                        listed[review][symbol],
-                        promised,
-                    )
-
-    @staticmethod
-    def _avoided(context: _Context, symbol: str) -> bool:
-        row = context.rows.get(symbol)
-        return row is not None and any(
-            rules.avoid_holds(rule, flags=row.flags, crowded_weak=context.crowded.get(symbol))
-            for rule in context.rulebook.avoid
+        """``day`` is decided. A review day also keeps what its snapshot is needed for later:
+        the stocks the baseline buys, and the ranks a holding is judged by."""
+        payload: dict[str, Any] = {}
+        if review is not None:
+            rows = await market.reader.snapshot(review)
+            payload["universe"] = liquid_symbols(rulebook, rows)
+            if rows:
+                payload["ranks"] = {}
+                for setup in rulebook.setups:
+                    ranks = await market.reader.ranks(rulebook, setup, review)
+                    payload["ranks"][setup.key] = {
+                        symbol: rank
+                        for symbol, rank in (ranks or {}).items()
+                        if rank <= setup.keep_top
+                    }
+        await self.repository.save_playbook_day(
+            PlaybookDay(
+                rulebook_id=marker_id(rulebook.id),
+                version=rulebook.version,
+                trading_date=day,
+                review_date=review,
+                data_complete=True,
+                payload=payload,
+                created_at=now,
+            )
         )
+
+    async def _open_session(
+        self, market: _Market, context: _Context, start: date, until: date, stats: LedgerStats
+    ) -> None:
+        """The trades of one day: what the site says that day about the newest list. Lists
+        from before ``start``, the first recorded day, are not ours to record."""
+        review, rulebook = context.review_date, context.rulebook
+        if review is None or review < start:
+            return
+        known = review_known_on(context.sessions)[review]
+        exposure = context.market.exposure
+        for setup in rulebook.setups:
+            _, _, grade, _ = context.odds(setup.key)
+            book: Book
+            if rulebook.status == "shadow":
+                book, due = "shadow", context.entry_open
+            elif grade != "enough":
+                continue  # not 可進場, and not kept out by the market only
+            elif context.entry_open:
+                book, due = "live", True
+            else:
+                book = "blocked"
+                due = known == context.as_of and exposure is not None and exposure <= 0
+            if not due:
+                continue
+            for symbol, rank in context.ranks[setup.key].items():
+                if rank > setup.top_n:
+                    continue
+                if _assess(context, symbol).status in ("avoid", "insufficient"):
+                    continue
+                stats.opened += await self._add(
+                    market, context, setup, symbol, rank, known, until, book
+                )
 
     async def _add(
         self,
         market: _Market,
-        rulebook: Rulebook,
+        context: _Context,
         setup: RulebookSetup,
         symbol: str,
-        review: date,
-        day: date,
-        until: date,
-        fresh: bool,
-        book: Book,
-        context: _Context,
         rank: int,
-        promised: dict | None,
+        known: date,
+        until: date,
+        book: Book,
     ) -> bool:
-        """Record one trade of the list of ``review`` decided on ``day``, unless the stock had
-        an unfinished one of this setup or (outside ``blocked``) the market had already allowed
-        buying it on an earlier session, when it would have been recorded then or was not
-        "可進場". ``fresh``: the review day could only be told today, so nothing was earlier."""
+        """Record one trade of the current list, signalled today, unless this list already
+        gave one or the stock still had an unfinished one of this setup when it came out."""
+        rulebook, review, day = context.rulebook, context.review_date, context.as_of
         stored, _ = await self.repository.list_playbook_trades(
             rulebook_id=rulebook.id,
             version=rulebook.version,
@@ -474,24 +404,27 @@ class PlaybookLedger:
         )
         for trade in stored:
             last_day = date.fromisoformat(trade.progress["last_day"])
-            unfinished = trade.state in UNFINISHED_STATES
-            for moment in (review, day):
-                if trade.review_date < moment and (unfinished or last_day > moment):
-                    return False
-            if trade.review_date == review:
+            if (
+                trade.review_date == review
+                or trade.state in UNFINISHED_STATES
+                or last_day > known
+            ):
                 return False
         ignore_market = book == "blocked"
-        trade = await market.carry(
-            new_trade(setup.key, symbol, review),
-            rulebook,
-            day,
-            ignore_market=ignore_market,
-        )
-        if not ignore_market and not (
-            trade.signalled and (fresh or trade.signal_date == day)
-        ):
-            return False
-        trade = await market.carry(trade, rulebook, until, ignore_market=ignore_market)
+        started = new_trade(setup.key, symbol, review)
+        if day != review:
+            started = new_trade(
+                setup.key,
+                symbol,
+                review,
+                last_day=market.calendar[market.index_of(day) - 1],
+                waited=context.sessions_elapsed - 2,
+            )
+        trade = await market.carry(started, rulebook, until, ignore_market=ignore_market)
+        odds = context.stats.setups.get(setup.key) if context.stats else None
+        promised = None
+        if odds is not None:
+            promised = odds.market_ignored if ignore_market else odds.normal
         row = context.rows[symbol]
         record = PlaybookTradeRecord(
             id=uuid4(),
@@ -504,11 +437,11 @@ class PlaybookLedger:
                 "rank": rank,
                 "close": row.close,
                 "flags": list(row.flags),
-                "market_exposure": await market.exposure(rulebook, review, exact=True),
+                "market_exposure": context.market.exposure,
                 "margin_usage_pct": context.margin_usage.get(symbol),
                 "index": _INDEX_NAMES.get(rules.market_index(rulebook.market) or ""),
             },
-            promised_odds=promised,
+            promised_odds=None if promised is None else promised.model_dump(mode="json"),
             note=_note(trade, book),
             setup=setup.key,
             symbol=symbol,
@@ -527,16 +460,23 @@ class PlaybookLedger:
         for record in waiting:
             key = (record.rulebook_id, record.version, record.review_date)
             groups.setdefault(key, []).append(record)
-        for (rulebook_id, version, review), records in groups.items():
+        universes: dict[tuple[str, int, date], list[str]] = {}
+        for key in groups:
+            rulebook_id, version, review = key
             marked = await self.repository.get_playbook_day(
                 marker_id(rulebook_id), version, review
             )
-            universe = [] if marked is None else marked.payload.get("universe", [])
+            universes[key] = [] if marked is None else marked.payload.get("universe", [])
+        # One read for all of them: the lists overlap a lot.
+        oldest = min(market.index_of(review) for _, _, review in groups)
+        await market.load(sorted(set().union(*universes.values())), oldest - 1)
+        for key, records in groups.items():
+            review, universe = key[2], universes[key]
+            await asyncio.sleep(0)  # the prices of the live matcher share this loop
             rulebook = Rulebook.model_validate(records[0].rulebook)
             first = market.index_of(review)
             last = max(market.index_of(record.exit_date) for record in records)
             days = market.calendar[max(first, 0) : last + 1]
-            await market.load(universe, first - 1)
             baseline = with_baseline(
                 [trade_from_record(record) for record in records],
                 days,
@@ -583,14 +523,21 @@ class PlaybookLedger:
     ) -> RecordResponse:
         """The public record. ``state`` and ``symbol`` narrow the listed trades only, never
         the summaries."""
-        everything, _ = await self.repository.list_playbook_trades(
+        everything = await self.repository.list_playbook_results(
             rulebook_id=rulebook_id, version=version, setup=setup, book=book
         )
-        groups: dict[tuple[str, int, str, str], list[PlaybookTradeRecord]] = {}
+        # Which blocked trades were bought after all, when the market turned in time.
+        live = everything
+        if book == "blocked":
+            live = await self.repository.list_playbook_results(
+                rulebook_id=rulebook_id, version=version, setup=setup, book="live"
+            )
+        bought = {_list_key(trade) for trade in live if trade.book == "live"}
+        groups: dict[tuple[str, int, str, Book], list[PlaybookTrade]] = {}
         for trade in everything:
             key = (trade.rulebook_id, trade.version, trade.setup, trade.book)
             groups.setdefault(key, []).append(trade)
-        summaries = [await self._summary(groups[key]) for key in sorted(groups)]
+        summaries = [await self._summary(key, groups[key], bought) for key in sorted(groups)]
         trades, total = await self.repository.list_playbook_trades(
             rulebook_id=rulebook_id,
             version=version,
@@ -605,9 +552,21 @@ class PlaybookLedger:
             summaries=summaries, trades=[trade.public() for trade in trades], total=total
         )
 
-    async def _summary(self, trades: Sequence[PlaybookTradeRecord]) -> RecordSummary:
-        first = trades[0]
-        rulebook = Rulebook.model_validate(first.rulebook)
+    async def _summary(
+        self,
+        key: tuple[str, int, str, Book],
+        trades: Sequence[PlaybookTrade],
+        bought: set[tuple],
+    ) -> RecordSummary:
+        rulebook_id, version, setup, book = key
+        newest, _ = await self.repository.list_playbook_trades(
+            rulebook_id=rulebook_id, version=version, setup=setup, book=book, limit=1
+        )
+        rulebook = Rulebook.model_validate(newest[0].rulebook)
+        repeated = 0
+        if book == "blocked":
+            kept = [trade for trade in trades if _list_key(trade) not in bought]
+            repeated, trades = len(trades) - len(kept), kept
         closed = [t for t in trades if t.state == "closed" and t.net_return_pct is not None]
         open_ = [t for t in trades if t.state == "open" and t.net_return_pct is not None]
         wins = sum(t.net_return_pct > 0 for t in closed)
@@ -615,24 +574,33 @@ class PlaybookLedger:
         enough = len(closed) >= RECORD_MIN_CLOSED and weeks >= RECORD_MIN_ENTRY_WEEKS
 
         stats = await self.repository.latest_playbook_stats(
-            first.rulebook_id, first.version, rules.spec_hash(rulebook)
+            rulebook_id, version, rules.spec_hash(rulebook)
         )
-        found = None if stats is None else stats.setups.get(first.setup)
+        found = None if stats is None else stats.setups.get(setup)
         historical: Odds | None = None
         if found is not None:
-            historical = found.market_ignored if first.book == "blocked" else found.normal
+            historical = found.market_ignored if book == "blocked" else found.normal
         live: Odds | None = None
         if enough:
             live = summarize(
-                [trade_from_record(t) for t in closed], designed_on=rulebook.designed_on
+                [
+                    trade_from_record(PlaybookTradeRecord(**t.model_dump(), rulebook={}))
+                    for t in closed
+                ],
+                designed_on=rulebook.designed_on,
             )
 
         text = warning = None
-        if first.book == "blocked":
-            bought = closed + open_
-            if bought:
-                mean = float(np.mean([t.net_return_pct for t in bought]))
-                text = f"大盤叫你等的 {len(bought)} 檔，後來平均 {mean:+.1f}%。"
+        if book == "blocked":
+            followed = closed + open_
+            if followed:
+                mean = float(np.mean([t.net_return_pct for t in followed]))
+                text = f"大盤叫你等的 {len(followed)} 檔，後來平均 {mean:+.1f}%。"
+            if repeated:
+                text = (
+                    f"{text or ''}另有 {repeated} 檔在名單有效期內等到大盤轉強，"
+                    "記在正式紀錄，這裡不算。"
+                )
         elif closed:
             counts = f"已結束 {len(closed)} 筆：{wins} 賺 {len(closed) - wins} 賠"
             if not enough:
@@ -649,11 +617,11 @@ class PlaybookLedger:
         ):
             warning = WARNING_TEXT
         return RecordSummary(
-            rulebook_id=first.rulebook_id,
-            version=first.version,
-            setup=first.setup,
-            setup_label=_label(rulebook, first.setup),
-            book=first.book,
+            rulebook_id=rulebook_id,
+            version=version,
+            setup=setup,
+            setup_label=_label(rulebook, setup),
+            book=book,
             closed=len(closed),
             wins=wins,
             losses=len(closed) - wins,
@@ -669,6 +637,11 @@ class PlaybookLedger:
             comparison_text=text,
             warning_text=warning,
         )
+
+
+def _list_key(trade: PlaybookTrade) -> tuple[str, int, str, str, date]:
+    """One stock on one list of one rulebook, whatever the book."""
+    return trade.rulebook_id, trade.version, trade.setup, trade.symbol, trade.review_date
 
 
 def _label(rulebook: Rulebook, key: str) -> str:

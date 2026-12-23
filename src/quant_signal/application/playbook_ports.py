@@ -26,6 +26,7 @@ from quant_signal.domain.playbook import (
     PlaybookDebate,
     PlaybookDebateRecord,
     PlaybookStats,
+    PlaybookTrade,
     PlaybookTradeRecord,
     TradeState,
 )
@@ -109,6 +110,18 @@ class PlaybookRepository(Protocol):
     ) -> tuple[list[PlaybookTradeRecord], int]:
         """Matching trades (None = no filter), newest review_date first, then setup, symbol,
         book, rulebook_id, version; with the number of matches before ``limit``/``offset``."""
+        ...
+
+    async def list_playbook_results(
+        self,
+        *,
+        rulebook_id: str | None = None,
+        version: int | None = None,
+        setup: str | None = None,
+        book: Book | None = None,
+    ) -> list[PlaybookTrade]:
+        """Every matching trade in the same order, without its JSON columns (counting and
+        averaging the whole record does not need them)."""
         ...
 
     async def list_unfinished_playbook_trades(self) -> list[PlaybookTradeRecord]:

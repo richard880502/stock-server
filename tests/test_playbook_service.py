@@ -328,6 +328,12 @@ async def test_an_etf_only_gets_the_market_condition_and_prices():
     assert (verdict.status, verdict.odds_state, verdict.odds) == ("not_listed", "unavailable", None)
     assert [c.key for c in verdict.entry.conditions] == ["market"]
     assert verdict.exits.conditions == []
+    # Marked as held it says the same: no exit applies, nothing is "triggered".
+    world.market_up = False
+    await world.set_index(False)
+    held = await world.service.holding_status("0050.TW", date(2026, 12, 14), 40, now=at(FRIDAY))
+    assert (held.status, held.triggered, held.conditions) == ("hold", [], [])
+    assert held.pnl_pct == 25 and "ETF" in held.note
     assert "close" in [level.key for level in verdict.levels]
 
 
@@ -373,6 +379,49 @@ async def test_the_previous_day_is_kept_until_six_the_next_morning():
     assert (await world.service.today(at(date(2026, 12, 19), 9))).data_note is None
 
 
+async def test_today_reads_only_the_stored_day(monkeypatch):
+    world = await World().fill(last_margin=None)
+    await world.service.build_day(at(FRIDAY, 20))
+
+    async def heavy(*args, **kwargs):
+        raise AssertionError("/today must not compute anything")
+
+    for name in ("list_market_factors", "list_index_closes", "list_market_stock_rows"):
+        monkeypatch.setattr(world.repo, name, heavy)
+    asked = []
+    dates = world.repo.list_market_trading_dates
+
+    async def newest(market, *, as_of, limit, require=None):
+        asked.append(limit)
+        return await dates(market, as_of=as_of, limit=limit, require=require)
+
+    monkeypatch.setattr(world.repo, "list_market_trading_dates", newest)
+    today = await world.service.today(at(FRIDAY, 21))
+    assert "今天的融資融券還沒公布" in today.data_note and asked == [1]
+    # Past midnight the same stored note does not call it today any more.
+    today = await world.service.today(at(date(2026, 12, 19), 2))
+    assert "12/18 的融資融券還沒公布" in today.data_note
+
+
+async def test_stock_pages_share_one_reading_of_the_market(monkeypatch):
+    world = await World().fill()
+    calls = []
+    read = world.repo.list_market_factors
+
+    async def counted(day, version):
+        calls.append(day)
+        return await read(day, version)
+
+    monkeypatch.setattr(world.repo, "list_market_factors", counted)
+    assert (await world.verdict(A)).status == "enter"
+    once = len(calls)
+    assert (await world.verdict(B)).status == "enter" and len(calls) == once
+    # New statistics, or new data, are seen at once.
+    world.repo.playbook_stats.clear()
+    await world.set_stats("weak")
+    assert (await world.verdict(A)).status == "wait"
+
+
 async def test_building_twice_changes_nothing_and_the_first_run_says_so():
     world = await World().fill()
     first = await world.service.today(at(FRIDAY))
@@ -392,6 +441,8 @@ async def test_new_and_dropped_names_and_weeks_on_the_list():
     assert entries[B].is_new and entries[B].weeks_on_list == 1
     assert not entries[A].is_new and entries[A].weeks_on_list > 1
     assert [(d.setup, d.symbol) for d in today.dropped] == [("surprise", C)]
+    assert entries[B].listed_text == "本週新上榜" and "週" in entries[A].listed_text
+    assert "每週" in today.refresh_text
 
 
 # --------------------------------------------------------------------------- review days
@@ -429,12 +480,139 @@ async def test_a_stock_not_bought_by_the_rules_has_no_rank_exit():
 
 async def test_dropping_out_of_the_list_triggers_on_the_review_day():
     world = await World().fill()
-    await world.set_snapshot(date(2026, 12, 11), {A: {"score": 1}})
+    for day in (date(2026, 12, 11), FRIDAY):
+        await world.set_snapshot(day, {A: {"score": 1}})
     holding = await world.service.holding_status(A, date(2026, 12, 7), now=at(FRIDAY))
     assert holding.rule_bought and holding.status == "exit"
     assert [(t.key, t.trigger_date) for t in holding.triggered] == [
         ("rank_drop", date(2026, 12, 11))
     ]
+
+
+async def set_levels(world, levels):
+    """Index closes from the end backwards; the earlier sessions rise slowly to 20000."""
+    first = len(world.sessions) - len(levels)
+    closes = [20000 - (first - i) for i in range(first)] + levels
+    await world.repo.save_index_closes(
+        [
+            IndexClose(
+                market="TW",
+                trading_date=day,
+                close=close,
+                source="test",
+                available_at=at(day, 14),
+            )
+            for day, close in zip(world.sessions, closes, strict=True)
+        ]
+    )
+
+
+async def test_a_market_exit_that_is_over_no_longer_says_sell():
+    world = await World().fill(index=False)
+    off = world.sessions[-8]  # the third close below the line
+    await set_levels(world, [15000.0] * 5 + [25000.0] * 5)
+    holding = await world.service.holding_status(A, date(2026, 11, 30), now=at(FRIDAY))
+    assert holding.status != "exit" and holding.triggered == []
+    assert f"大盤轉弱（{off.month}/{off.day}）" in holding.note and "已解除" in holding.note
+    market = next(c for c in holding.conditions if c.key == "market_off")
+    assert market.status == "fail" and "收盤起成立" not in market.needed_text
+
+    # Weak again: the date is that of the current spell.
+    world = await World().fill(index=False)
+    await set_levels(world, [15000.0] * 5 + [25000.0] * 5 + [15000.0] * 4)
+    holding = await world.service.holding_status(A, date(2026, 11, 30), now=at(FRIDAY))
+    assert holding.status == "exit"
+    assert [t.trigger_date for t in holding.triggered] == [world.sessions[-2]]
+
+
+async def test_a_partial_target_is_a_warning_and_the_rest_is_kept():
+    rulebook = book("revenue_hold_v1.json", status="active")
+    world = await World(rulebook=rulebook).fill()
+    rises = [d for d in world.sessions if d > date(2026, 12, 14)]
+    await world.repo.upsert_market_stock_days(
+        [stock_day(A, d, close=109.0 + 9 * i, change=9.0) for i, d in enumerate(rises)]
+    )
+    holding = await world.service.holding_status(A, date(2026, 12, 14), now=at(FRIDAY))
+    assert holding.return_pct > 20
+    assert holding.status == "watch" and "先賣出一部分" in holding.headline
+    assert [t.key for t in holding.triggered] == ["take_profit"]
+
+
+async def test_a_purchase_before_the_stored_prices_has_no_return():
+    rulebook = book("revenue_hold_v1.json", status="active")
+    world = await World(rulebook=rulebook).fill()
+    holding = await world.service.holding_status(A, date(2020, 1, 2), 50, now=at(FRIDAY))
+    assert holding.return_pct is None and holding.pnl_pct == pytest.approx(100)
+    assert next(c for c in holding.conditions if c.key == "take_profit").status == "unknown"
+    assert "買進日早於" in holding.note
+
+
+@pytest.mark.parametrize(
+    ("levels", "exposure", "said"),
+    [
+        # Out; one close back above the line: days are missing, not a price move.
+        ([15000.0] * 5 + [25000.0], 0, "已在均線上方連續 1 日，再 2 日就轉為可進場"),
+        ([15000.0] * 5, 0, "才到均線"),
+        ([15000.0] * 2, 1, "已在均線下方連續 2 日，再 1 日就轉為空手"),
+    ],
+)
+async def test_the_market_text_says_what_is_really_missing(levels, exposure, said):
+    world = await World().fill(index=False)
+    await set_levels(world, levels)
+    verdict = await world.verdict(A)
+    needed = condition(verdict, "market").needed_text
+    assert said in needed
+    market = (await world.today()).market
+    assert market.exposure == exposure
+    if "連續" in said:
+        assert "還差" not in needed and "%" not in market.change_text
+        assert said.split("，")[1] in market.change_text
+
+
+@pytest.mark.parametrize(
+    ("ex_date", "limits", "warned"),
+    [
+        ("2026-12-18", True, False),  # today: tomorrow is an ordinary day again
+        ("2026-12-21", False, True),  # the next session
+        ("2026-12-22", True, True),
+    ],
+)
+async def test_limits_are_hidden_only_right_before_the_ex_date(ex_date, limits, warned):
+    away = (date.fromisoformat(ex_date) - FRIDAY).days
+    metrics = {"next_ex_date": ex_date, "days_to_ex": away}
+    world = await World().fill(rows={A: {"score": 85, "metrics": metrics}})
+    verdict = await world.verdict(A)
+    assert ("limit_up" in {level.key for level in verdict.levels}) == limits
+    assert ("ex_date_near" in {c.key for c in verdict.contradictions}) == warned
+
+
+async def test_the_validity_skips_scheduled_holidays():
+    wednesday = date(2026, 12, 23)
+    world = await World(last=wednesday).fill()
+    verdict = await world.verdict(A)
+    # Session 4 of the list of the 18th; Friday the 25th is a holiday.
+    assert verdict.entry.sessions_left == 1
+    assert verdict.entry.valid_until == date(2026, 12, 24)
+    world = await World(last=date(2026, 12, 22)).fill()
+    verdict = await world.verdict(A)
+    assert (verdict.entry.sessions_left, verdict.entry.valid_until) == (2, date(2026, 12, 24))
+    world = await World(last=date(2026, 12, 21)).fill()
+    assert (await world.verdict(A)).entry.valid_until == date(2026, 12, 24)
+
+
+async def test_a_suspended_stock_is_called_that_and_its_price_is_dated():
+    world = await World().fill()
+    last = date(2026, 12, 9)
+    for key, row in list(world.repo.market_stock_days.items()):
+        if row.symbol == A and row.trading_date > last:
+            del world.repo.market_stock_days[key]
+    kept = [snapshot(s, FRIDAY, score) for s, score in STOCKS.items() if s != A]
+    await world.repo.replace_market_factors(FRIDAY, VERSION, kept)
+    verdict = await world.verdict(A)
+    assert verdict.status == "insufficient" and "停牌" in verdict.status_reason
+    assert "12/9" in verdict.status_reason
+    assert next(f for f in verdict.facts if f.id == "price.close").as_of == last
+    assert "12/9" in next(level for level in verdict.levels if level.key == "close").note
 
 
 async def test_near_the_rank_limit_it_says_watch():

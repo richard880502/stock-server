@@ -22,6 +22,7 @@ from quant_signal.domain.playbook import (
     Odds,
     Rulebook,
 )
+from quant_signal.quant.paper_calendar import next_trading_day
 from quant_signal.quant.price_levels import PriceLevels, dip_price, loss_per_100k
 
 # Share of the listed shares that may be bought on margin (the usual 25% quota).
@@ -80,12 +81,11 @@ def number_text(value: float, unit: str = "", decimals: int = 1, *, signed: bool
     return text + unit if unit in ("", "%") else f"{text} {unit}"
 
 
-def next_weekdays(day: date, count: int) -> date:
-    """``day`` moved ``count`` weekdays ahead (holidays are not known in advance)."""
-    while count > 0:
-        day += timedelta(days=1)
-        if day.weekday() < 5:
-            count -= 1
+def sessions_ahead(day: date, count: int) -> date:
+    """``day`` moved ``count`` trading days ahead (closures not in the exchange calendar,
+    e.g. for a typhoon, are not known in advance)."""
+    for _ in range(count):
+        day = next_trading_day(day)
     return day
 
 
@@ -260,10 +260,21 @@ def add_stock_facts(
     )
 
 
-def add_price_facts(sheet: FactSheet, levels: PriceLevels) -> None:
-    sheet.price("price.close", "收盤", levels.close, in_stats=True)
+def add_price_facts(
+    sheet: FactSheet, levels: PriceLevels, *, quoted_on: date | None = None
+) -> None:
+    """``quoted_on``: the day of the newest close, earlier than the sheet's for a stock that
+    has stopped trading."""
+    sheet.price("price.close", "收盤", levels.close, in_stats=True, as_of=quoted_on)
     sheet.number(
-        "price.change_pct", "單日漲跌", levels.change_pct, "%", 2, signed=True, source=PRICE_SOURCE
+        "price.change_pct",
+        "單日漲跌",
+        levels.change_pct,
+        "%",
+        2,
+        signed=True,
+        source=PRICE_SOURCE,
+        as_of=quoted_on,
     )
     for fact_id, label, value in (
         ("price.ma20", "20 日均線價", levels.ma20),
@@ -276,9 +287,15 @@ def add_price_facts(sheet: FactSheet, levels: PriceLevels) -> None:
     ):
         if value is None and fact_id.startswith("price.limit_"):
             continue  # not shown (or no limit), which is not a gap in the data
-        sheet.price(fact_id, label, value)
+        sheet.price(fact_id, label, value, as_of=quoted_on)
     sheet.number(
-        "price.atr14_pct", "平常日波動", levels.atr14_pct, "%", 1, source=PRICE_SOURCE
+        "price.atr14_pct",
+        "平常日波動",
+        levels.atr14_pct,
+        "%",
+        1,
+        source=PRICE_SOURCE,
+        as_of=quoted_on,
     )
 
 
@@ -309,7 +326,7 @@ def add_odds_facts(sheet: FactSheet, prefix: str, odds: Odds) -> None:
 
 
 def reference_levels(
-    levels: PriceLevels, *, rulebook: Rulebook, odds: Odds | None, etf: bool
+    levels: PriceLevels, *, rulebook: Rulebook, odds: Odds | None, etf: bool, close_note: str = ""
 ) -> list[Level]:
     """The reference prices of spec 1.2; ``odds`` supplies the usual deepest dip."""
 
@@ -317,7 +334,7 @@ def reference_levels(
         change = round((price / levels.close - 1) * 100, 2)
         return Level(key=key, label=label, price=price, change_pct=change, note=note, **extra)
 
-    out = [level("close", "收盤", levels.close)]
+    out = [level("close", "收盤", levels.close, close_note)]
     for key, label, price, note in (
         ("ma20", "20 日均線價", levels.ma20, ""),
         ("ma60", "60 日均線價", levels.ma60, ""),
@@ -380,8 +397,8 @@ def contradictions(
             "trend.ma60_gap_pct",
         )
     days = metrics.get("days_to_ex")
-    if days is not None and 0 <= days:
-        if as_of + timedelta(days=days) <= next_weekdays(as_of, EX_DATE_SESSIONS):
+    if days is not None and days > 0:  # on the ex-date itself it is no longer ahead
+        if as_of + timedelta(days=days) <= sessions_ahead(as_of, EX_DATE_SESSIONS):
             add("ex_date_near", f"{EX_DATE_SESSIONS} 個交易日內除權息。", "risk.days_to_ex")
     dropped = [
         key

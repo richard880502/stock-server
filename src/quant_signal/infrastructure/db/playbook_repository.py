@@ -24,6 +24,7 @@ from quant_signal.domain.playbook import (
     PlaybookDay,
     PlaybookDebateRecord,
     PlaybookStats,
+    PlaybookTrade,
     PlaybookTradeRecord,
     TradeState,
 )
@@ -49,6 +50,28 @@ def _pb_values(record: BaseModel) -> dict[str, Any]:
         if isinstance(value, (dict, list)):
             values[name] = as_json[name]
     return values
+
+
+def _pb_where(**wanted: Any) -> list[Any]:
+    """Equality filters on the trades table; None: no filter."""
+    return [
+        getattr(PlaybookTradeRow, name) == value
+        for name, value in wanted.items()
+        if value is not None
+    ]
+
+
+def _pb_trade_order() -> tuple[Any, ...]:
+    """Within one review date. "C" collation: the same order as Python's, whatever the
+    database locale."""
+    cls = PlaybookTradeRow
+    return (
+        cls.setup.collate("C"),
+        cls.symbol.collate("C"),
+        cls.book.collate("C"),
+        cls.rulebook_id.collate("C"),
+        cls.version,
+    )
 
 
 class PlaybookRepositoryMixin:
@@ -164,47 +187,47 @@ class PlaybookRepositoryMixin:
         offset: int = 0,
     ) -> tuple[list[PlaybookTradeRecord], int]:
         cls = PlaybookTradeRow
-        wanted = {
-            cls.rulebook_id: rulebook_id,
-            cls.version: version,
-            cls.setup: setup,
-            cls.state: state,
-            cls.book: book,
-            cls.symbol: symbol,
-        }
-        where = [column == value for column, value in wanted.items() if value is not None]
+        where = _pb_where(
+            rulebook_id=rulebook_id,
+            version=version,
+            setup=setup,
+            state=state,
+            book=book,
+            symbol=symbol,
+        )
         total = await self.session.scalar(select(func.count()).select_from(cls).where(*where))
         rows = await self.session.execute(
             select(cls)
             .where(*where)
-            # "C" collation: the same order as Python's, whatever the database locale.
-            .order_by(
-                cls.review_date.desc(),
-                cls.setup.collate("C"),
-                cls.symbol.collate("C"),
-                cls.book.collate("C"),
-                cls.rulebook_id.collate("C"),
-                cls.version,
-            )
+            .order_by(cls.review_date.desc(), *_pb_trade_order())
             .limit(limit)
             .offset(offset)
             .execution_options(populate_existing=True)
         )
         return [_pb_record(PlaybookTradeRecord, row) for row in rows.scalars()], int(total or 0)
 
+    async def list_playbook_results(
+        self,
+        *,
+        rulebook_id: str | None = None,
+        version: int | None = None,
+        setup: str | None = None,
+        book: Book | None = None,
+    ) -> list[PlaybookTrade]:
+        cls = PlaybookTradeRow
+        rows = await self.session.execute(
+            select(*(getattr(cls, name) for name in PlaybookTrade.model_fields))
+            .where(*_pb_where(rulebook_id=rulebook_id, version=version, setup=setup, book=book))
+            .order_by(cls.review_date.desc(), *_pb_trade_order())
+        )
+        return [PlaybookTrade.model_validate(dict(row)) for row in rows.mappings()]
+
     async def list_unfinished_playbook_trades(self) -> list[PlaybookTradeRecord]:
         cls = PlaybookTradeRow
         rows = await self.session.execute(
             select(cls)
             .where(cls.state.in_(UNFINISHED_STATES))
-            .order_by(
-                cls.review_date,
-                cls.setup.collate("C"),
-                cls.symbol.collate("C"),
-                cls.book.collate("C"),
-                cls.rulebook_id.collate("C"),
-                cls.version,
-            )
+            .order_by(cls.review_date, *_pb_trade_order())
             .execution_options(populate_existing=True)
         )
         return [_pb_record(PlaybookTradeRecord, row) for row in rows.scalars()]
