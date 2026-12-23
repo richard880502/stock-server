@@ -333,8 +333,19 @@
 
 .alert-evidence {
   margin-top: 2px;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+
+.alert-detail {
+  margin-top: 2px;
   font-size: var(--text-xs);
   color: var(--text-3);
+}
+
+.alert-detail summary {
+  width: fit-content;
+  cursor: pointer;
 }
 
 .alert-more {
