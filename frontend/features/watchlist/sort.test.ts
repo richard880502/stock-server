@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WatchlistItem } from "@/lib/api/types";
-import { DEFAULT_SORT, nextSort, SORT_OPTIONS, sortItems, sortToValue, valueToSort } from "./sort";
+import { actionRank, DEFAULT_SORT, nextSort, SORT_OPTIONS, sortItems, sortToValue, valueToSort } from "./sort";
 
 const item = (symbol: string, day: number | null, d20: number | null = null): WatchlistItem => ({
   symbol,
@@ -40,6 +40,35 @@ describe("sortItems", () => {
   });
 });
 
+describe("needs action first", () => {
+  it("ranks triggered exits, entries, watched holdings, holdings, waiting, then the rest", () => {
+    const ranks = [
+      actionRank("exit", []),
+      actionRank(null, ["wait", "enter"]),
+      actionRank("watch", ["enter"]),
+      actionRank("hold", []),
+      actionRank(null, ["wait"]),
+      actionRank(null, ["avoid"]),
+      actionRank(null, []),
+    ];
+    expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+    expect(new Set(ranks).size).toBe(ranks.length);
+  });
+
+  it("sorts by rank and keeps the order added among equals", () => {
+    const ranks = new Map([["C", actionRank("exit", [])], ["D", actionRank(null, ["enter"])]]);
+    const sorted = sortItems(items, { key: "action", dir: "desc" }, ranks);
+    expect(sorted.map((i) => i.symbol)).toEqual(["C", "D", "A", "B"]);
+    expect(items.map((i) => i.symbol)).toEqual(["A", "B", "C", "D"]);
+  });
+
+  it("toggles between action first and the order added", () => {
+    const on = nextSort(DEFAULT_SORT, "action");
+    expect(on).toEqual({ key: "action", dir: "desc" });
+    expect(nextSort(on, "action")).toEqual(DEFAULT_SORT);
+  });
+});
+
 describe("nextSort", () => {
   it("cycles desc → asc → order added", () => {
     let sort = nextSort({ key: "added", dir: "desc" }, "day_change_pct");
@@ -66,9 +95,10 @@ describe("select value mapping (phone sort menu)", () => {
     }
   });
 
-  it("offers order added plus both directions for each column", () => {
+  it("offers order added, action first and both directions for each column", () => {
     expect(SORT_OPTIONS.map((o) => o.value)).toEqual([
       "added",
+      "action",
       "day_change_pct:desc",
       "day_change_pct:asc",
       "change_20d_pct:desc",
