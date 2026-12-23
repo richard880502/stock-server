@@ -46,9 +46,31 @@ import { ValuationBody, valuationMetrics } from "./valuation-tab";
 const html = (node: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(node);
 
 describe("KeyFacts", () => {
-  it("shows rank, highlights, flags and labelled score bars", () => {
+  it("leads with signed price-position facts and their data date", () => {
+    const entry = {
+      ...FACTORS_FULL.entry!,
+      metrics: { ma20_gap_pct: 3.24, ma60_gap_pct: -5.5, high_52w_gap_pct: -12, ret_20d: 0, ret_60d: 18.4 },
+    };
+    const out = html(createElement(KeyFacts, { factors: { ...FACTORS_FULL, entry } }));
+    for (const text of ["+3.2%", "−5.5%", "−12.0%", "0.0%", "+18.4%"]) expect(out).toContain(text);
+    for (const text of ["高於 20 日均線", "低於 60 日均線", "比 52 週高點低", "20 個交易日持平", "60 個交易日上漲"]) {
+      expect(out).toContain(text);
+    }
+    expect(out).toContain("選股快照資料日 2026-11-27");
+    expect(out).not.toContain("無資料");
+    expect(out.indexOf("距 20 日均線")).toBeLessThan(out.indexOf("多因子參考排名"));
+  });
+  it("says 無資料 for missing price facts instead of zero", () => {
+    const entry = { ...FACTORS_FULL.entry!, metrics: { ma20_gap_pct: null } };
+    const out = html(createElement(KeyFacts, { factors: { ...FACTORS_FULL, entry } }));
+    expect(out.match(/>無資料</g)).toHaveLength(5);
+    expect(out).not.toContain("0.0%");
+  });
+  it("shows highlights and flags, then the rank with its score bars collapsed", () => {
     const out = html(createElement(KeyFacts, { factors: FACTORS_FULL }));
-    expect(out).toContain("綜合排名 312 / 1,947");
+    expect(out).toContain('<details class="pf-rank"><summary>多因子參考排名 312 / 1,947</summary>');
+    expect(out.indexOf("外資連買 5 日")).toBeLessThan(out.indexOf("多因子參考排名"));
+    expect(out).not.toContain("綜合排名");
     expect(out).toContain("外資連買 5 日");
     expect(out).toContain("注意股");
     expect(out).toContain('aria-label="資金流向"');

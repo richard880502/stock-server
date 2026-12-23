@@ -148,8 +148,8 @@ describe("tabs", () => {
 
 describe("key facts", () => {
   it("words the rank, with and without a universe", () => {
-    expect(rankText(312, 1947)).toBe("綜合排名 312 / 1,947");
-    expect(rankText(5, 0)).toBe("綜合排名 5");
+    expect(rankText(312, 1947)).toBe("多因子參考排名 312 / 1,947");
+    expect(rankText(5, 0)).toBe("多因子參考排名 5");
     expect(rankText(null, 100)).toBeNull();
   });
   it("labels scores from the catalogue, in catalogue order, dropping nulls", () => {

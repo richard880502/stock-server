@@ -14,9 +14,11 @@
   color: var(--text-2);
   font-size: var(--text-sm);
 }
-.pf-fact.rank { background: var(--accent-soft); color: var(--accent-strong); font-weight: var(--weight-medium); }
 .pf-fact.warn { background: var(--warn-soft); color: var(--warn); }
 .pf-keyfacts-empty { font-size: var(--text-sm); color: var(--text-3); }
+.pf-rank { font-size: var(--text-sm); color: var(--text-3); }
+.pf-rank summary { cursor: pointer; min-height: 1.75rem; }
+.pf-rank[open] summary { margin-bottom: var(--space-2); }
 .pf-scores {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
