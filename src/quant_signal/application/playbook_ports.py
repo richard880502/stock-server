@@ -11,6 +11,7 @@ The screener, market and price readers the playbook also needs are the existing 
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime
 from typing import Any, Protocol
 from uuid import UUID
@@ -22,6 +23,7 @@ from quant_signal.domain.playbook import (
     DebateStatus,
     Holding,
     PlaybookDay,
+    PlaybookDebate,
     PlaybookDebateRecord,
     PlaybookStats,
     PlaybookTradeRecord,
@@ -201,4 +203,42 @@ class PlaybookRepository(Protocol):
     async def refund_usage(self, user_id: UUID, action: str, day: date) -> int:
         """Give back one use counted by ``consume_usage``, never going below zero; returns
         the count left."""
+        ...
+
+
+class DebateUnavailable(Exception):
+    """A debate cannot be run for this stock now; the message is shown to the user (409)."""
+
+
+class DebateService(Protocol):
+    """What the REST routes call. ``application.playbook_debate.create_debate_service()``
+    returns one; it is called once per request, so it must be cheap and keep whatever its
+    background runs share at module level.
+
+    ``repository`` belongs to the request and is closed when the call returns: a background
+    run opens its own. Both methods raise ``StockNotFound`` for an unknown symbol. No user,
+    holding or cost is ever passed in.
+    """
+
+    async def latest(self, repository: Any, symbol: str) -> PlaybookDebate | None:
+        """The stored debate of the symbol's current data; no model call, no quota."""
+        ...
+
+    async def start(
+        self,
+        repository: Any,
+        symbol: str,
+        *,
+        charge: Callable[[], Awaitable[None]],
+        refund: Callable[[], Awaitable[None]],
+    ) -> PlaybookDebate:
+        """Return the finished or running debate, or claim a new one and run it in the
+        background.
+
+        ``charge`` is awaited only by the call that will run the models, after its claim and
+        before any model call; when it raises (quota used up, no model configured), release
+        the claim and let the error through. A background run that fails awaits ``refund``,
+        which works after the request has ended and gives back at most the one use. Raising
+        from ``start`` itself refunds too.
+        """
         ...

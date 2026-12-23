@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -116,6 +117,27 @@ async def require_principal(
     return Principal("anonymous")
 
 
+async def charge_quota(
+    principal: Principal, repository: QuantRepository, action: str
+) -> date | None:
+    """Count one use of ``action`` for a signed-in user, raising 429 once today's limit is
+    reached. Returns the day it was counted on (what a refund needs), None for API keys and
+    anonymous callers, who are not limited."""
+    if principal.kind != "user" or principal.user is None:
+        return None
+    now = utcnow()
+    limit = quota_limit(get_settings(), action)
+    day = quota_day(now)
+    allowed, _ = await repository.consume_usage(principal.user.id, action, day, limit=limit)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"今日{QUOTA_LABELS[action]}次數已達上限（{limit} 次），請明天再試。",
+            headers={"Retry-After": str(seconds_until_quota_reset(now))},
+        )
+    return day
+
+
 def enforce_quota(action: str):
     """Per-user daily limit on an expensive endpoint; API keys and anonymous
     callers (auth disabled, e.g. local development) are not limited."""
@@ -124,18 +146,6 @@ def enforce_quota(action: str):
         principal: Annotated[Principal, Depends(require_principal)],
         repository: Annotated[QuantRepository, Depends(_get_repository)],
     ) -> None:
-        if principal.kind != "user" or principal.user is None:
-            return
-        now = utcnow()
-        limit = quota_limit(get_settings(), action)
-        allowed, _ = await repository.consume_usage(
-            principal.user.id, action, quota_day(now), limit=limit
-        )
-        if not allowed:
-            raise HTTPException(
-                status_code=429,
-                detail=f"今日{QUOTA_LABELS[action]}次數已達上限（{limit} 次），請明天再試。",
-                headers={"Retry-After": str(seconds_until_quota_reset(now))},
-            )
+        await charge_quota(principal, repository, action)
 
     return dependency
