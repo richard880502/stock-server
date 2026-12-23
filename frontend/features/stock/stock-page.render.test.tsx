@@ -95,7 +95,7 @@ describe("StockPage states", () => {
     const out = html("6488.TWO");
     expect(out).toContain("上櫃");
     expect(out).toContain("/backtest?symbol=6488.TWO");
-    expect(out).toContain("/forecast?symbol=6488.TWO");
+    expect(out).not.toContain("/forecast");
     expect(out).toContain("/watchlist?view=terminal");
   });
 

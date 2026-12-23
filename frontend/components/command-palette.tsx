@@ -142,7 +142,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const current = symbolFromPath(pathname) ?? query.symbol;
     const actions: Command[] = [
       { id: "act:backtest", group: "動作" as const, label: `回測 ${current}`, run: () => router.push(backtestHref(current)) },
-      { id: "act:forecast", group: "動作" as const, label: `情境預測 ${current}`, run: () => router.push(forecastHref(current)) },
+      { id: "act:forecast", group: "動作" as const, label: `波動範圍 ${current}`, run: () => router.push(forecastHref(current)) },
       { id: "act:paper", group: "動作" as const, label: `模擬買進 ${current}`, run: () => router.push(paperLink(current, "buy")) },
       {
         id: "act:watch",
