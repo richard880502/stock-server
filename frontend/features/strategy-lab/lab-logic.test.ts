@@ -2,8 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import { ApiError, RateLimitError } from "@/lib/api/errors";
 import type { LabMeta, LabMetric } from "@/lib/api/strategy-lab-types";
+import type { ScreenerPreset } from "@/lib/api/types";
 import {
+  canRunPreset,
   canSubmit,
+  chosenPreset,
+  elapsedText,
+  orderPresets,
+  presetSpec,
+  runHref,
   finishedWhilePolling,
   goalCounter,
   historyGroups,
@@ -189,5 +196,74 @@ describe("labErrorMessage", () => {
   it("explains network failures and unknown errors in Chinese", () => {
     expect(labErrorMessage(new TypeError("Failed to fetch"))).toContain("無法連線");
     expect(labErrorMessage("boom")).toBe("發生未預期的錯誤，請稍後再試。");
+  });
+});
+
+describe("ready-made combinations", () => {
+  const preset = (key: string, filters: ScreenerPreset["filters"] = []): ScreenerPreset => ({
+    key,
+    label: key,
+    description: "",
+    sort: "surprise",
+    order: "desc",
+    filters,
+    columns: [],
+  });
+
+  it("offers the featured presets first and keeps the rest in order", () => {
+    const list = [preset("balanced"), preset("chip_momentum"), preset("stable"), preset("revenue_surprise")];
+    expect(orderPresets(list).map((item) => item.key)).toEqual([
+      "revenue_surprise",
+      "chip_momentum",
+      "balanced",
+      "stable",
+    ]);
+    expect(chosenPreset(orderPresets(list), "gone")?.key).toBe("revenue_surprise");
+    expect(chosenPreset([], "stable")).toBeNull();
+  });
+
+  it("turns a preset into the rules as they are", () => {
+    const spec = presetSpec(
+      preset("p", [
+        { key: "avg_turnover_20d", min: 5e7, max: null },
+        { key: "trend_aligned", equals: true },
+      ]),
+      { presetKey: "p", holdSessions: 60, topN: 10, marketRule: false },
+    );
+    expect(spec).toEqual({
+      name: "p・60日・10檔",
+      filters: [
+        { key: "avg_turnover_20d", min: 5e7 },
+        { key: "trend_aligned", equals: true },
+      ],
+      sort: "surprise",
+      order: "desc",
+      top_n: 10,
+      hold_sessions: 60,
+    });
+  });
+
+  it("adds the market filter only when asked", () => {
+    const spec = presetSpec(preset("p"), { presetKey: "p", holdSessions: 20, topN: 20, marketRule: true });
+    expect(spec.market_filter).toEqual({ kind: "index_above_ma", window: 60, confirm: 3 });
+  });
+
+  it("needs the history but not the AI model", () => {
+    expect(canRunPreset("llm")).toBe(true);
+    expect(canRunPreset("ready")).toBe(true);
+    expect(canRunPreset("panel")).toBe(false);
+    expect(canRunPreset("guest")).toBe(false);
+  });
+
+  it("keeps the other query parameters when naming the run", () => {
+    expect(runHref(new URLSearchParams("symbol=2330.TW&run=old"), "new")).toBe(
+      "/backtest?symbol=2330.TW&run=new&view=lab",
+    );
+  });
+
+  it("says how long the wait has been", () => {
+    expect(elapsedText(-5)).toBe("已等 0 秒");
+    expect(elapsedText(45_900)).toBe("已等 45 秒");
+    expect(elapsedText(125_000)).toBe("已等 2 分 5 秒");
   });
 });

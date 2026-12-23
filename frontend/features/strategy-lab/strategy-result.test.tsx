@@ -1,6 +1,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@/components/watchlist-star", () => ({
+  WatchlistStar: ({ symbol }: { symbol: string }) => createElement("span", { "data-star": symbol }),
+}));
 
 import type { StudyCurve } from "@/lib/api/types";
 import type {
@@ -205,7 +209,7 @@ describe("StrategyRunView", () => {
       createElement(StrategyRunView, { run: run({ status: "running", result: null, verdict: null }) }),
     );
     expect(html).toContain("你的需求：幫我找法人一直在買的股票");
-    expect(html).toContain("回測中：系統正在用固定的回測程式計算，通常幾十秒內完成。");
+    expect(html).toContain("回測中：系統正在用固定的回測程式計算，通常約 1–3 分鐘，");
     expect(html).not.toContain("lab-numbers");
     expect(html).not.toContain("期間報酬");
   });
@@ -214,7 +218,7 @@ describe("StrategyRunView", () => {
     const html = renderToStaticMarkup(
       createElement(StrategyRunView, { run: run({ status: "queued", result: null, verdict: null }) }),
     );
-    expect(html).toContain("排隊中：系統正在用固定的回測程式計算，通常幾十秒內完成。");
+    expect(html).toContain("排隊中：系統正在用固定的回測程式計算，通常約 1–3 分鐘，");
   });
 
   it("shows the failure reason", () => {
@@ -313,6 +317,14 @@ describe("StrategyVerdictCard", () => {
 });
 
 describe("StrategyNumbers", () => {
+  it("links every listed stock and gives it a watchlist star", () => {
+    const html = renderToStaticMarkup(createElement(StrategyNumbers, { result: RESULT }));
+    for (const pick of RESULT.latest_picks) {
+      expect(html).toContain(`href="/stock/${pick.symbol}"`);
+      expect(html).toContain(`data-star="${pick.symbol}"`);
+    }
+  });
+
   it("labels every statistic", () => {
     const html = renderToStaticMarkup(createElement(StrategyNumbers, { result: RESULT, name: SPEC.name }));
     for (const label of [

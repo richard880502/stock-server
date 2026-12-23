@@ -1,12 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type Ref } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Card } from "@/components/card";
+import { useScreenerMeta } from "@/features/screener/use-screener-meta";
 import { useSession } from "@/lib/api/session";
-import { getLabMeta, getRun, listRuns, proposeStrategy } from "@/lib/api/strategy-lab";
+import { getLabMeta, getRun, listRuns, proposeStrategy, submitRun } from "@/lib/api/strategy-lab";
 import type { LabMeta, StrategyRun, StrategyRunList as RunList, StrategyStatus } from "@/lib/api/strategy-lab-types";
+import type { ScreenerPreset } from "@/lib/api/types";
 import {
+  canRunPreset,
   canSubmit,
+  chosenPreset,
   EXAMPLE_GOALS,
   finishedWhilePolling,
   goalCounter,
@@ -17,12 +22,20 @@ import {
   labErrorMessage,
   labGate,
   type LabGate,
+  orderPresets,
   POLL_INTERVAL_MS,
   pollDecision,
+  presetSpec,
+  QUICK_DEFAULT,
+  QUICK_TOP_CHOICES,
+  type QuickChoice,
+  RUN_PARAM,
+  runHref,
   shouldRetryPoll,
+  WAIT_ESTIMATE,
 } from "./lab-logic";
 import { isPending } from "./describe";
-import { StrategyRunView } from "./strategy-result";
+import { Elapsed, StrategyRunView } from "./strategy-result";
 import { StrategyRunList } from "./strategy-run-list";
 
 const CLOSING_NOTE = "研究工具，不構成投資建議。通過檢查只代表過去這段期間的表現，不代表未來。";
@@ -30,7 +43,7 @@ const CLOSING_NOTE = "研究工具，不構成投資建議。通過檢查只代�
 const GATE_NOTICE: Partial<Record<LabGate, string>> = {
   guest: "策略實驗室需要以 Google 帳戶登入；使用 API 金鑰或密碼登入時無法使用。請登出後改用 Google 帳戶登入。",
   panel: "歷史資料還在準備中，現在還不能測試策略，請稍後再回來。",
-  llm: "尚未設定 AI 模型，目前無法把你的需求寫成條件。",
+  llm: "尚未設定 AI 模型，目前無法把你的需求寫成條件；仍可直接回測現成組合。",
 };
 
 export type StrategyLabViewProps = {
@@ -48,7 +61,124 @@ export type StrategyLabViewProps = {
   onGoalChange: (value: string) => void;
   onSubmit: () => void;
   onSelect: (id: string) => void;
+  /** The screener's presets; empty while they load. */
+  presets: ScreenerPreset[];
+  quick: QuickChoice;
+  quickSubmitting: boolean;
+  quickError: string | null;
+  /** When the pending AI proposal was sent (epoch ms). */
+  submittingSince?: number;
+  /** The result column, scrolled into view after a run is opened. */
+  mainRef?: Ref<HTMLDivElement>;
+  onQuickChange: (choice: QuickChoice) => void;
+  onQuickSubmit: () => void;
 };
+
+/** Backtest a screener preset as it is: nothing to type and no model call. */
+function QuickRunForm({
+  gate,
+  meta,
+  presets,
+  quick,
+  quickSubmitting,
+  quickError,
+  onQuickChange,
+  onQuickSubmit,
+}: Pick<
+  StrategyLabViewProps,
+  "gate" | "meta" | "presets" | "quick" | "quickSubmitting" | "quickError" | "onQuickChange" | "onQuickSubmit"
+>) {
+  const preset = chosenPreset(presets, quick.presetKey);
+  const off = !canRunPreset(gate) || preset === null;
+  const tops = QUICK_TOP_CHOICES.filter((top) => !meta || (top >= meta.top_min && top <= meta.top_max));
+  return (
+    <form
+      className="lab-form"
+      aria-label="直接回測現成組合"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!off && !quickSubmitting) onQuickSubmit();
+      }}
+    >
+      <div className="lab-quick-fields">
+        <label className="field">
+          <span className="field-label">現成組合</span>
+          <select
+            className="input"
+            value={preset?.key ?? ""}
+            disabled={off}
+            onChange={(event) => onQuickChange({ ...quick, presetKey: event.target.value })}
+          >
+            {presets.map((item) => (
+              <option key={item.key} value={item.key}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span className="field-label">持有天數</span>
+          <select
+            className="input"
+            value={quick.holdSessions}
+            disabled={off}
+            onChange={(event) => onQuickChange({ ...quick, holdSessions: Number(event.target.value) })}
+          >
+            {(meta?.hold_choices ?? [quick.holdSessions]).map((hold) => (
+              <option key={hold} value={hold}>
+                {hold} 個交易日
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span className="field-label">檔數</span>
+          <select
+            className="input"
+            value={quick.topN}
+            disabled={off}
+            onChange={(event) => onQuickChange({ ...quick, topN: Number(event.target.value) })}
+          >
+            {tops.map((top) => (
+              <option key={top} value={top}>
+                {top} 檔
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span className="field-label">大盤規則</span>
+          <select
+            className="input"
+            value={quick.marketRule ? "on" : "off"}
+            disabled={off}
+            onChange={(event) => onQuickChange({ ...quick, marketRule: event.target.value === "on" })}
+          >
+            <option value="off">不加，一直持股</option>
+            <option value="on">加大盤濾網</option>
+          </select>
+        </label>
+      </div>
+      {preset && <p className="note">{preset.description}</p>}
+      {quick.marketRule && (
+        <p className="note">
+          大盤濾網：最近 3 天收盤都在 60 日均線之上才持股，否則持有現金。判定方式和市場頁的「大盤進退場」不同。
+        </p>
+      )}
+      <div className="lab-actions">
+        <button type="submit" className="button primary" disabled={off || quickSubmitting}>
+          直接回測現成組合
+        </button>
+        <p className="note">不需要打字，也不使用 AI 次數；回測{WAIT_ESTIMATE}。</p>
+      </div>
+      {quickError && (
+        <p className="lab-error" role="alert">
+          {quickError}
+        </p>
+      )}
+    </form>
+  );
+}
 
 /** Everything the lab shows, decided from props only (the stateful part is StrategyLabSection). */
 export function StrategyLabView({
@@ -64,6 +194,14 @@ export function StrategyLabView({
   onGoalChange,
   onSubmit,
   onSelect,
+  presets,
+  quick,
+  quickSubmitting,
+  quickError,
+  submittingSince,
+  mainRef,
+  onQuickChange,
+  onQuickSubmit,
 }: StrategyLabViewProps) {
   const maxGoal = meta?.max_goal ?? 200;
   const line = meta ? historyLine(meta) : null;
@@ -110,6 +248,17 @@ export function StrategyLabView({
         </p>
       )}
 
+      <QuickRunForm
+        gate={gate}
+        meta={meta}
+        presets={presets}
+        quick={quick}
+        quickSubmitting={quickSubmitting}
+        quickError={quickError}
+        onQuickChange={onQuickChange}
+        onQuickSubmit={onQuickSubmit}
+      />
+
       <form
         className="lab-form"
         onSubmit={(event) => {
@@ -152,7 +301,13 @@ export function StrategyLabView({
           </button>
           {submitting && (
             <p className="lab-submitting" role="status">
-              AI 正在把你的需求寫成條件，大約需要一分鐘…
+              AI 正在把你的需求寫成條件，接著回測，全部{WAIT_ESTIMATE}
+              {submittingSince !== undefined && (
+                <>
+                  ，<Elapsed since={submittingSince} />
+                </>
+              )}
+              …
             </p>
           )}
         </div>
@@ -164,7 +319,7 @@ export function StrategyLabView({
       </form>
 
       <div className="lab-layout">
-        <div className="lab-main">
+        <div className="lab-main" ref={mainRef}>
           {run ? (
             <>
               <StrategyRunView run={run} />
@@ -175,7 +330,7 @@ export function StrategyLabView({
               )}
             </>
           ) : (
-            <p className="note lab-placeholder">送出需求後，條件與回測結果會顯示在這裡。</p>
+            <p className="note lab-placeholder">選一個現成組合或送出需求後，條件與回測結果會顯示在這裡。</p>
           )}
         </div>
         <Card className="lab-side" title="測試過的策略" sub={history ? `共 ${history.total} 筆` : undefined}>
@@ -205,6 +360,43 @@ export function StrategyLabSection() {
 
   // Bumped whenever a different run takes the stage; late answers for an old one are dropped.
   const stage = useRef(0);
+  // The run named by the last load or ?run= write, so the URL effect does not load it twice.
+  const shown = useRef<string | null>(null);
+  // False once the user left the lab: a late answer must not rewrite the URL.
+  const mounted = useRef(true);
+  const mainRef = useRef<HTMLDivElement>(null);
+  const [scrollRound, setScrollRound] = useState(0);
+
+  const router = useRouter();
+  const runParam = useSearchParams()?.get(RUN_PARAM) ?? null;
+  const { meta: screener, error: screenerError } = useScreenerMeta();
+  const presets = orderPresets(screener?.presets ?? []);
+  const [quick, setQuick] = useState<QuickChoice>(QUICK_DEFAULT);
+  const [quickSubmitting, setQuickSubmitting] = useState(false);
+  const [quickError, setQuickError] = useState<string | null>(null);
+  const [submittingSince, setSubmittingSince] = useState<number>();
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    // Instant on purpose: a smooth scroll is cancelled by the ?run= URL update.
+    if (scrollRound > 0) mainRef.current?.scrollIntoView({ block: "start" });
+  }, [scrollRound]);
+
+  const remember = useCallback(
+    (id: string) => {
+      if (!mounted.current) return;
+      shown.current = id;
+      const current = new URLSearchParams(window.location.search);
+      router.replace(runHref(current, id), { scroll: false });
+    },
+    [router],
+  );
 
   const refreshHistory = useCallback(async () => {
     try {
@@ -276,27 +468,52 @@ export function StrategyLabSection() {
     };
   }, [runId, pending, pollRound, refreshHistory]);
 
-  const submit = useCallback(async () => {
-    setSubmitting(true);
-    setError(null);
-    try {
-      const created = await proposeStrategy(goal.trim());
+  /** A newly created (or found again) run takes the stage. */
+  const present = useCallback(
+    (created: StrategyRun) => {
       stage.current += 1;
       setTimedOut(false);
       setPollRound((round) => round + 1);
       setRun(created);
+      setScrollRound((round) => round + 1);
+      remember(created.id);
       void refreshHistory();
+    },
+    [refreshHistory, remember],
+  );
+
+  const submit = useCallback(async () => {
+    setSubmitting(true);
+    setSubmittingSince(Date.now());
+    setError(null);
+    try {
+      present(await proposeStrategy(goal.trim()));
     } catch (reason) {
       // The typed goal stays: only the message changes.
       setError(labErrorMessage(reason));
     } finally {
       setSubmitting(false);
     }
-  }, [goal, refreshHistory]);
+  }, [goal, present]);
 
-  const select = useCallback(async (id: string) => {
+  const preset = chosenPreset(presets, quick.presetKey);
+  const submitQuick = async () => {
+    if (!preset) return;
+    setQuickSubmitting(true);
+    setQuickError(null);
+    try {
+      present(await submitRun(presetSpec(preset, quick)));
+    } catch (reason) {
+      setQuickError(labErrorMessage(reason));
+    } finally {
+      setQuickSubmitting(false);
+    }
+  };
+
+  const load = useCallback(async (id: string, scroll: boolean) => {
     stage.current += 1;
     const mine = stage.current;
+    shown.current = id;
     setError(null);
     setTimedOut(false);
     try {
@@ -304,11 +521,22 @@ export function StrategyLabSection() {
       if (stage.current === mine) {
         setRun(picked);
         setPollRound((round) => round + 1);
+        if (scroll) setScrollRound((round) => round + 1);
       }
     } catch (reason) {
       if (stage.current === mine) setError(labErrorMessage(reason));
     }
   }, []);
+
+  // Coming back to the page (or following a link) with ?run= opens that run again.
+  useEffect(() => {
+    if (signedIn === true && runParam && runParam !== shown.current) void load(runParam, false);
+  }, [signedIn, runParam, load]);
+
+  const select = (id: string) => {
+    remember(id);
+    void load(id, true);
+  };
 
   return (
     <StrategyLabView
@@ -323,7 +551,15 @@ export function StrategyLabSection() {
       selectedId={run?.id ?? null}
       onGoalChange={setGoal}
       onSubmit={() => void submit()}
-      onSelect={(id) => void select(id)}
+      onSelect={select}
+      presets={presets}
+      quick={quick}
+      quickSubmitting={quickSubmitting}
+      quickError={quickError ?? screenerError}
+      submittingSince={submittingSince}
+      mainRef={mainRef}
+      onQuickChange={setQuick}
+      onQuickSubmit={() => void submitQuick()}
     />
   );
 }
