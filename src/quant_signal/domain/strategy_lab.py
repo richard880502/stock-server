@@ -64,6 +64,7 @@ class StrategySpecOut(BaseModel):
     rationale: str
     fingerprint: str  # sha256 of the rules only
     universe: Literal["all", "tech", "non_tech"] = "all"
+    industries: list[str] = []  # official industry names the list is limited to; empty: any
     market_filter: MarketFilterOut | None = None
 
 

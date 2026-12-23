@@ -66,6 +66,11 @@ export function describeUniverse(universe: StrategyUniverse | undefined): string
   return `選股範圍：${UNIVERSE_TEXT[universe ?? "all"]}`;
 }
 
+/** "產業：通信網路業、半導體業"; null when the strategy is not limited to any. */
+export function describeIndustries(industries: string[] | undefined): string | null {
+  return industries?.length ? `產業：${industries.join("、")}` : null;
+}
+
 /** The market-timing rule in words. */
 export function describeMarketFilter(filter: MarketFilter | null | undefined): string {
   if (!filter) return "大盤擇時：不使用，每一期都持股";

@@ -10,6 +10,7 @@ import { PresetCurve } from "@/features/screener/preset-curve";
 import {
   describeDefence,
   describeFilter,
+  describeIndustries,
   describeMarketFilter,
   describeOffsets,
   describeRanking,
@@ -35,11 +36,13 @@ function shortCode(symbol: string): string {
 
 /** The rules in words, so the reader can check them before looking at any number. */
 export function StrategyRules({ spec }: { spec: StrategySpec }) {
+  const industries = describeIndustries(spec.industries);
   return (
     <section className="lab-rules" aria-label="策略條件">
       <h3 className="lab-subheading">{spec.name}</h3>
       <ul className="lab-rule-list">
         <li>{describeUniverse(spec.universe)}</li>
+        {industries && <li>{industries}</li>}
         {spec.filters.length === 0 && <li>沒有篩選條件</li>}
         {spec.filters.map((filter) => (
           <li key={filter.key}>{describeFilter(filter)}</li>

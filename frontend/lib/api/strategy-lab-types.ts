@@ -47,6 +47,8 @@ export type StrategySpec = {
   rationale: string;
   fingerprint: string;
   universe?: StrategyUniverse;
+  /** Official industries the list is limited to; missing or empty means any. */
+  industries?: string[];
   market_filter?: MarketFilter | null;
 };
 

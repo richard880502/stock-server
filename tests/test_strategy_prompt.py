@@ -157,6 +157,17 @@ def test_payload_limits_match_strategy_spec() -> None:
     }
 
 
+def test_payload_lists_the_industries_only_when_they_are_known() -> None:
+    catalogue = build_catalogue(METRICS, SCORES)
+    payload = build_payload("目標", catalogue, industry_names=["半導體業", "通信網路業"])
+    assert payload["limits"]["industries"] == ["半導體業", "通信網路業"]
+    assert payload["limits"]["max_industries"] == strategy_spec.MAX_INDUSTRIES
+    assert "industries" in payload["output_format"]
+    plain = build_payload("目標", catalogue)
+    assert "industries" not in plain["limits"] and "industries" not in plain["output_format"]
+    assert "industries" in SYSTEM_PROMPT
+
+
 def test_payload_metrics_mirror_catalogue() -> None:
     catalogue = build_catalogue(METRICS, SCORES)
     payload = build_payload("目標", catalogue)

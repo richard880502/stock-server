@@ -475,6 +475,14 @@ describe("market phases, universe and timing", () => {
     expect(plain).toContain("不使用");
   });
 
+  it("names the chosen industries, and nothing when there are none", () => {
+    const rules = (industries?: string[]) =>
+      renderToStaticMarkup(createElement(StrategyRules, { spec: { ...SPEC, industries } }));
+    expect(rules(["通信網路業", "半導體業"])).toContain("產業：通信網路業、半導體業");
+    expect(rules([])).not.toContain("產業：");
+    expect(rules()).not.toContain("產業：");
+  });
+
   it("shows the defensive list and when it is the one to hold", () => {
     const rules = renderToStaticMarkup(
       createElement(StrategyRules, {

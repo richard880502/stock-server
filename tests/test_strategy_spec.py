@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from quant_signal.quant.strategy_spec import (
     HOLD_CHOICES,
     MAX_FILTERS,
@@ -272,3 +274,86 @@ def test_fingerprint_changes_when_a_bound_changes() -> None:
     assert errors == []
     assert first is not None and changed is not None
     assert first.fingerprint() != changed.fingerprint()
+
+
+KNOWN = frozenset({"半導體業", "通信網路業", "光電業"})
+
+
+def _parse_industries(value: object) -> tuple[StrategySpec | None, list[str]]:
+    return parse_strategy(
+        {**VALID, "industries": value},
+        numeric_keys=NUMERIC,
+        bool_keys=BOOL,
+        sort_keys=SORT,
+        industry_names=KNOWN,
+    )
+
+
+def test_industries_are_kept_sorted_and_left_out_when_empty() -> None:
+    spec, errors = _parse_industries(["通信網路業", " 半導體業 "])
+    assert errors == [] and spec is not None
+    assert spec.industries == ("半導體業", "通信網路業")
+    assert spec.canonical()["industries"] == ["半導體業", "通信網路業"]
+    for empty in (None, []):
+        spec, errors = _parse_industries(empty)
+        assert errors == [] and spec is not None
+        assert spec.industries == () and "industries" not in spec.canonical()
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("半導體業", "必須是清單"),
+        ([1], "每一項"),
+        (["  "], "每一項"),
+        (["半導體業", "半導體業"], "不可重複"),
+        ([f"業{n}" for n in range(9)], "最多 8 個"),
+        (["半導體"], "只能填官方產業別名稱"),
+    ],
+)
+def test_bad_industries_are_refused(value: object, message: str) -> None:
+    spec, errors = _parse_industries(value)
+    assert spec is None
+    assert any(message in error for error in errors), errors
+
+
+def test_industries_cannot_be_checked_against_an_empty_table() -> None:
+    spec, errors = parse_strategy(
+        {**VALID, "industries": ["半導體業"]},
+        numeric_keys=NUMERIC,
+        bool_keys=BOOL,
+        sort_keys=SORT,
+        industry_names=frozenset(),
+    )
+    assert spec is None and errors == ["目前沒有產業分類資料，無法限定產業"]
+
+
+def test_industries_change_the_fingerprint_whatever_their_order() -> None:
+    plain, _ = _parse(VALID)
+    one, _ = _parse_industries(["通信網路業", "半導體業"])
+    two, _ = _parse_industries(["半導體業", "通信網路業"])
+    assert plain is not None and one is not None and two is not None
+    assert one.fingerprint() == two.fingerprint() != plain.fingerprint()
+
+
+def test_fingerprints_without_industries_are_unchanged() -> None:
+    """Pinned from before ``industries`` existed: stored runs are recognised by these."""
+    raw = {
+        "name": "x",
+        "filters": [
+            {"key": "pe", "min": 0, "max": 15},
+            {"key": "is_dividend_payer", "equals": True},
+        ],
+        "sort": "momentum_20",
+    }
+    timed = {**raw, "universe": "tech", "market_filter": {"kind": "index_above_ma"}}
+    prints = [
+        spec.fingerprint()
+        for spec, _errors in (_parse(raw), _parse({**raw, "industries": []}), _parse(timed))
+        if spec is not None
+    ]
+    assert prints == [
+        "424771f0bdbaa2781fef6050b3e42d07427ad52f7d97441d537a5aaaa8344211",
+        "424771f0bdbaa2781fef6050b3e42d07427ad52f7d97441d537a5aaaa8344211",
+        "4da0ed0a1d579c5c051429aa49bdbb308213281303a9b7a4081fbf79c0403e54",
+    ]

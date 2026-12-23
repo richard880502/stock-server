@@ -366,7 +366,8 @@ one as the other AI routes). Refusals happen before the model is called and use 
 ### `POST /api/v1/strategy-lab/runs`
 
 Body `{"spec": {...}}`: a strategy written by hand (`name`, `filters`, `sort`, `order`, `top_n`,
-`hold_sessions`, `rationale`, and the optional `universe` and `market_filter`). No model call. Returns a `queued` `StrategyRun` (`source` =
+`hold_sessions`, `rationale`, and the optional `universe`, `industries` and `market_filter`). No
+model call. Returns a `queued` `StrategyRun` (`source` =
 `manual`). A strategy using a metric with no history, or fewer sample dates than the holding period
 needs (`limits.min_history_dates`), is refused with **422** and the reasons.
 
@@ -374,6 +375,11 @@ needs (`limits.min_history_dates`), is refused with **422** and the reasons.
 通信網路業, 其他電子業, 電子通路業, 資訊服務業) or `non_tech` (every other known industry). It
 narrows what the list is picked from, not the liquid universe it is compared with; the stored
 history has no industry, so today's classification is used for every date.
+
+`industries` is a list of up to 8 official industry names (e.g. `["通信網路業", "半導體業"]`); the
+list is picked only from stocks in them, and also within `universe` when that is set. Absent or
+empty means no limit. A name not in today's classification, or a list with no overlap with
+`universe`, is refused with **422**. It does not apply to the `otherwise` list below.
 
 `market_filter` is `{"kind": "index_above_ma", "window": 20-120 (60), "confirm": 1-10 (3)}`: the
 list is held only while the market series has closed above its `window`-session average on each

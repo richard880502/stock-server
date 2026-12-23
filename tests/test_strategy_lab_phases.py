@@ -10,6 +10,7 @@ import pytest
 from strategy_lab_support import (
     DAYS,
     GOOD_SPEC,
+    ME,
     SESSIONS,
     series,
     study_service,
@@ -19,6 +20,7 @@ from strategy_lab_support import (
 from quant_signal.application import factor_study as study_module
 from quant_signal.application.strategy_lab import (
     TIMING_KEY,
+    LabInvalid,
     PanelUnavailable,
     StrategyBacktest,
     StrategyLab,
@@ -120,6 +122,35 @@ async def test_the_universe_limits_the_list_and_not_the_benchmark(market, univer
     assert all(int(p.symbol[:4]) % 2 == parity for p in result.latest_picks)
     assert result.curve.benchmark_return_pct == everything.curve.benchmark_return_pct
     assert any("產業分類" in note for note in result.notes)
+
+
+async def test_industries_limit_the_list_and_narrow_the_universe(market) -> None:
+    repo, _report = market
+    for changes, parity in (
+        ({"industries": ["金融保險"]}, 1),
+        ({"industries": ["半導體業", "金融保險"], "universe": "tech"}, 0),
+    ):
+        result = (await StrategyBacktest(repo).run(spec_of(**changes))).result
+        assert result.latest_picks
+        assert all(int(p.symbol[:4]) % 2 == parity for p in result.latest_picks)
+        assert any("產業分類" in note for note in result.notes)
+    with pytest.raises(PanelUnavailable, match="航運業"):
+        await StrategyBacktest(repo).run(spec_of(industries=["航運業"]))
+
+
+async def test_a_new_strategy_checks_its_industries_and_a_stored_one_keeps_them(market) -> None:
+    repo, _report = market
+    lab = StrategyLab(repo)
+    for changes, message in (
+        ({"industries": ["航運業"]}, "只能填官方產業別名稱"),
+        ({"industries": ["金融保險"], "universe": "tech"}, "沒有任何交集"),
+    ):
+        with pytest.raises(LabInvalid, match=message):
+            await lab.submit(ME, {**GOOD_SPEC, **changes})
+    run = await lab.submit(ME, {**GOOD_SPEC, "industries": ["半導體業"]})
+    assert run.spec.industries == ["半導體業"]
+    repo.market_industries.clear()  # the stored rules are still shown
+    assert (await lab.get(ME, run.id)).spec.industries == ["半導體業"]
 
 
 async def test_without_an_industry_table_a_limited_universe_cannot_run(market) -> None:
