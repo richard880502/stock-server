@@ -4,7 +4,9 @@ import {
   LEVEL_TEXT,
   STATUS_TEXT,
   describeFilter,
+  describeMarketFilter,
   describeRanking,
+  describeTiming,
   formatAmount,
   formatShare,
   formatSignedPct,
@@ -156,5 +158,22 @@ describe("numbers with a sign", () => {
     expect(formatShare(0)).toBe("0%");
     expect(formatShare(null)).toBe("—");
     expect(formatShare(Number.NaN)).toBe("—");
+  });
+});
+
+describe("market timing wording", () => {
+  const rule = { kind: "index_above_ma" as const, window: 60, confirm: 3 };
+
+  it("states both directions of the rule", () => {
+    expect(describeMarketFilter(rule)).toBe(
+      "大盤擇時：加權指數連 3 日跌破 60 日均線出場、連 3 日站上進場；出場期間持有現金",
+    );
+  });
+
+  it("marks a result of the old rule", () => {
+    const stored = { latest_invested: true, exits: 2, reentries: 1, cash_share: 0.5 };
+    expect(describeMarketFilter(rule, true)).toContain("舊版規則");
+    expect(describeTiming(stored)).toContain("舊版擇時規則");
+    expect(describeTiming({ ...stored, rule_version: 2 })).not.toContain("舊版");
   });
 });

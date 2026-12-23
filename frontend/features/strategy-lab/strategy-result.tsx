@@ -22,6 +22,7 @@ import {
   LEVEL_TEXT,
   levelTone,
   STATUS_TEXT,
+  isOldTimingRule,
 } from "./describe";
 
 /** Red for a positive number, green for a negative one (Taiwan convention). */
@@ -35,7 +36,7 @@ function shortCode(symbol: string): string {
 }
 
 /** The rules in words, so the reader can check them before looking at any number. */
-export function StrategyRules({ spec }: { spec: StrategySpec }) {
+export function StrategyRules({ spec, oldTiming = false }: { spec: StrategySpec; oldTiming?: boolean }) {
   const industries = describeIndustries(spec.industries);
   return (
     <section className="lab-rules" aria-label="策略條件">
@@ -48,7 +49,7 @@ export function StrategyRules({ spec }: { spec: StrategySpec }) {
           <li key={filter.key}>{describeFilter(filter)}</li>
         ))}
         <li>{describeRanking(spec)}</li>
-        <li>{describeMarketFilter(spec.market_filter)}</li>
+        <li>{describeMarketFilter(spec.market_filter, oldTiming)}</li>
         {spec.market_filter?.otherwise && <li>{describeDefence(spec.market_filter.otherwise)}</li>}
       </ul>
       {spec.rationale && <p className="lab-rationale">AI 的說明：{spec.rationale}</p>}
@@ -372,7 +373,7 @@ export function StrategyRunView({ run }: { run: StrategyRun }) {
         <StrategyRejected run={run} />
       ) : (
         <>
-          {run.spec && <StrategyRules spec={run.spec} />}
+          {run.spec && <StrategyRules spec={run.spec} oldTiming={isOldTimingRule(run.result?.market_timing)} />}
           {isPending(run.status) && (
             <p className="lab-status" role="status">
               {STATUS_TEXT[run.status]}：系統正在用固定的回測程式計算，通常幾十秒內完成。

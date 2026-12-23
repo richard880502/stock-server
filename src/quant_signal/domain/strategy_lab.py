@@ -118,6 +118,7 @@ class MarketTiming(BaseModel):
     """What the market filter did to the held list."""
 
     latest_invested: bool  # whether the rule holds stocks on the newest sample date
+    rule_version: int = 1  # ``MARKET_RULE_VERSION``; runs stored before it was recorded: 1
     # Averages over the starting weeks, the filter being read on every sample date.
     exits: float | None = None  # times the list was sold because the market turned
     reentries: float | None = None  # times it was bought back

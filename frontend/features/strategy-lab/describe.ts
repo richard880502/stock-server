@@ -71,10 +71,20 @@ export function describeIndustries(industries: string[] | undefined): string | n
   return industries?.length ? `產業：${industries.join("、")}` : null;
 }
 
-/** The market-timing rule in words. */
-export function describeMarketFilter(filter: MarketFilter | null | undefined): string {
+/** True for a result computed before the lab used the same rule as the market card. */
+export function isOldTimingRule(timing: MarketTiming | null | undefined): boolean {
+  return !!timing && (timing.rule_version ?? 1) < 2;
+}
+
+/** The market-timing rule in words; `oldRule` words it as an older stored run applied it. */
+export function describeMarketFilter(filter: MarketFilter | null | undefined, oldRule = false): string {
   if (!filter) return "大盤擇時：不使用，每一期都持股";
-  return `大盤擇時：大盤連續 ${filter.confirm} 天收在 ${filter.window} 日均線之上才持股，否則${filter.otherwise ? "改持防守名單" : "持有現金"}`;
+  const { window, confirm } = filter;
+  const instead = filter.otherwise ? "改持防守名單" : "持有現金";
+  if (oldRule) {
+    return `大盤擇時（舊版規則）：流動股序列連續 ${confirm} 天收在 ${window} 日均線之上才持股，否則${instead}`;
+  }
+  return `大盤擇時：加權指數連 ${confirm} 日跌破 ${window} 日均線出場、連 ${confirm} 日站上進場；出場期間${instead}`;
 }
 
 /** The defensive list in one line. */
@@ -141,11 +151,13 @@ export function describeOffsets(offsets: OffsetResult[] | undefined): string | n
 /** What the market filter did: exits and re-entries, or (older runs) periods in cash. */
 export function describeTiming(timing: MarketTiming, defended = false): string {
   const { exits, reentries, cash_share: share, periods, cash_periods: cash } = timing;
+  const older = isOldTimingRule(timing) ? "這是舊版擇時規則算出的結果，重新送出同樣的條件會用新規則重算。" : "";
   if (exits === null || exits === undefined) {
-    return `大盤擇時：${periods} 個持有期間中，有 ${cash} 期持有現金。`;
+    return `大盤擇時：${periods} 個持有期間中，有 ${cash} 期持有現金。${older}`;
   }
   return (
     `大盤擇時：平均出場 ${numberText(exits)} 次、重新進場 ${numberText(reentries ?? 0)} 次，` +
-    (defended ? "不符合期間改持防守名單。" : `持有現金的時間占 ${formatShare(share)}。`)
+    (defended ? "不符合期間改持防守名單。" : `持有現金的時間占 ${formatShare(share)}。`) +
+    older
   );
 }

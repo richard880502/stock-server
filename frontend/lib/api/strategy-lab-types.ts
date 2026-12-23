@@ -88,6 +88,8 @@ export type MarketPhase = {
 
 export type MarketTiming = {
   latest_invested: boolean;
+  /** Version of the timing rule the run was computed with; missing or 1: the old rule. */
+  rule_version?: number;
   /** Averages over the starting weeks. */
   exits?: number | null;
   reentries?: number | null;

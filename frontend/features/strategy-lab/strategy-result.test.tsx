@@ -404,7 +404,7 @@ describe("market phases, universe and timing", () => {
   const timed: StrategyResult = {
     ...RESULT,
     market_weighting: "equal",
-    market_timing: { exits: 2.5, reentries: 2, cash_share: 0.25, latest_invested: false },
+    market_timing: { exits: 2.5, reentries: 2, cash_share: 0.25, latest_invested: false, rule_version: 2 },
     offsets: [-1, 1].map((offset) => ({
       offset: offset > 0 ? 1 : 0,
       first_trade: "2025-01-02",
@@ -469,7 +469,7 @@ describe("market phases, universe and timing", () => {
       }),
     );
     expect(html).toContain("科技股（半導體");
-    expect(html).toContain("連續 3 天收在 60 日均線之上");
+    expect(html).toContain("連 3 日跌破 60 日均線出場、連 3 日站上進場");
     const plain = renderToStaticMarkup(createElement(StrategyRules, { spec: SPEC }));
     expect(plain).toContain("選股範圍：全市場");
     expect(plain).toContain("不使用");
@@ -504,7 +504,7 @@ describe("market phases, universe and timing", () => {
         },
       }),
     );
-    expect(rules).toContain("否則改持防守名單");
+    expect(rules).toContain("出場期間改持防守名單");
     expect(rules).toContain("防守名單：非科技股；沒有篩選條件；依「60 日波動率」由低到高排序，取前 10 檔");
     const html = render({ ...timed, latest_defensive_picks: [{ symbol: "2412.TW", name: "中華電" }] });
     expect(html).toContain("應持有下面的防守名單");

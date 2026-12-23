@@ -14,6 +14,7 @@ import logging
 import math
 import time
 import uuid
+from bisect import bisect_right
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -64,10 +65,11 @@ from quant_signal.quant.market_phases import (
     ZIGZAG_REVERSAL_PCT,
     Basket,
     choose_weighting,
-    confirmed_above_average,
     market_series,
     zigzag,
 )
+from quant_signal.quant.market_position import MAX_GAP, unbroken_tail
+from quant_signal.quant.market_timing import holding_by_session
 from quant_signal.quant.panel_history import min_history_dates, window_start
 from quant_signal.quant.screener import FACTOR_LABELS, METRICS, SCORE_KEYS, VERSION
 from quant_signal.quant.strategy_panel import PanelRow, decode_day
@@ -83,6 +85,7 @@ from quant_signal.quant.strategy_prompt import (
 from quant_signal.quant.strategy_spec import (
     CONFIRM_RANGE,
     HOLD_CHOICES,
+    MARKET_RULE_VERSION,
     MAX_FILTERS,
     MAX_TOP,
     MIN_TOP,
@@ -119,6 +122,7 @@ TECH_INDUSTRIES = frozenset(
 # average has history (two calendar days per session, holidays included).
 WARMUP_DAYS = 2 * (WINDOW_RANGE[1] + CONFIRM_RANGE[1])
 TIMING_KEY = "market_filter"
+TIMING_INDEX = "TW"  # the TAIEX, the index the market card's timing rule reads
 
 LAB_NOTES = [
     "回測用的是『因子成效』研究存下來的歷史選股快照，每個取樣日的條件只用當天以前的資料。",
@@ -580,7 +584,7 @@ async def load_market(repository: Any, report: Any, days: Sequence[date]) -> Mar
         raise PanelUnavailable("歷史資料剛更新過，這個策略需要重新送出")
     # Little before the first sample date is used, and the stored history can be several
     # times longer than what the study covered.
-    # The sessions before the first sample date only warm up the market's moving average.
+    # The sessions before the first sample date only work the market series of the phases back.
     sessions = await complete_sessions(
         repository, first_day=min(days) - timedelta(days=WARMUP_DAYS), last_day=report.as_of
     )
@@ -659,20 +663,18 @@ class StrategyBacktest:
                     if report.history[key] == start
                 ]
 
+        timing_states: dict[date, bool] = {}
         if spec.market_filter is not None:
             # Like a metric that starts late: the test begins on the first sample date the
             # moving average can be worked out.
-            need = spec.market_filter.window + spec.market_filter.confirm - 2
-            position = {day: index for index, day in enumerate(market.sessions)}
-            ready = next((i for i, day in enumerate(days) if position[day] >= need), len(days))
-            if ready >= len(days):
-                raise PanelUnavailable("股價歷史不夠長，算不出大盤均線，請縮短均線天數")
+            timing_states = await self._timing_states(spec.market_filter, days)
+            ready = next((i for i, day in enumerate(days) if day in timing_states), len(days))
             if ready > first:
                 first = ready
                 limits = [
                     StrategyLimit(
                         key=TIMING_KEY,
-                        label=f"大盤 {spec.market_filter.window} 日均線",
+                        label=f"加權指數 {spec.market_filter.window} 日均線",
                         first_day=days[ready],
                     )
                 ]
@@ -730,8 +732,34 @@ class StrategyBacktest:
             first,
             limits,
             benchmarks,
+            frozenset(day for day in days[first:] if not timing_states.get(day, True)),
         )
         return BacktestOutcome(result=outcome[0], verdict=outcome[1], batch=batch)
+
+    async def _timing_states(self, rule: Any, days: Sequence[date]) -> dict[date, bool]:
+        """Whether the market rule holds stocks after the close of each sample date it can be
+        worked out on. It reads the TAIEX closes exactly as the market card does: the newest
+        unbroken run from its beginning, because the rule remembers which side it is on."""
+        rows = await self.repository.list_index_closes(TIMING_INDEX, end=days[-1])
+        history = unbroken_tail([(row.trading_date, row.close) for row in rows])
+        if not history:
+            raise PanelUnavailable("目前沒有加權指數收盤資料，無法回測大盤擇時，請稍後再試")
+        if days[-1] - history[-1][0] > MAX_GAP:
+            raise PanelUnavailable("加權指數收盤資料還沒更新到最新取樣日，請稍後再試")
+        dates = [day for day, _ in history]
+        holding = holding_by_session(
+            [close for _, close in history], rule.window, rule.confirm
+        )
+        # The first close on which the rule could have confirmed anything.
+        first_known = rule.window + rule.confirm - 2
+        states = {
+            day: holding[at]
+            for day in days
+            if (at := bisect_right(dates, day) - 1) >= first_known
+        }
+        if not states:
+            raise PanelUnavailable("加權指數歷史不夠長，算不出大盤均線，請縮短均線天數")
+        return states
 
     async def _allowed(
         self, universe: str, industries: tuple[str, ...] = ()
@@ -780,6 +808,7 @@ class StrategyBacktest:
         first: int = 0,
         limits: Sequence[StrategyLimit] = (),
         benchmarks: dict[int, np.ndarray] | None = None,
+        cash_days: frozenset[date] = frozenset(),
     ) -> tuple[StrategyResult, Verdict]:
         """``days`` is the whole stored history and ``measures`` aligns with it; the strategy
         is tested from ``days[first]`` on (the dates before it hold no list)."""
@@ -789,7 +818,6 @@ class StrategyBacktest:
         baskets = [Basket(day=m.day, symbols=m.universe, caps=m.caps) for m in measures]
         weighting = choose_weighting(baskets)
         levels = market_series(sessions, daily, baskets, weighting=weighting)
-        cash_days = _cash_days(spec, days[first:], sessions, levels)
         position = {day: index for index, day in enumerate(sessions)}
         horizons: list[StrategyHorizon] = []
         for horizon in maths.HORIZONS:
@@ -909,22 +937,6 @@ class StrategyBacktest:
         return result, verdict
 
 
-def _cash_days(
-    spec: StrategySpec, days: Sequence[date], sessions: list[date], levels: np.ndarray
-) -> frozenset[date]:
-    """The sample dates on which the market filter keeps the money in cash. Each decision
-    reads the market up to that day's close only."""
-    rule = spec.market_filter
-    if rule is None:
-        return frozenset()
-    position = {day: index for index, day in enumerate(sessions)}
-    return frozenset(
-        day
-        for day in days
-        if not confirmed_above_average(levels, position[day], rule.window, rule.confirm)
-    )
-
-
 def _held(pick_day: maths.PickDay, off: bool, other: maths.PickDay | None) -> maths.PickDay:
     """What was held on a date: the list, or while the market filter is off the defensive
     list, or cash (which returns nothing, whatever the universe did)."""
@@ -1019,6 +1031,7 @@ def _phases(sessions: list[date], levels: np.ndarray, runs: Offsets) -> list[Mar
 def _timing(runs: Offsets, latest_invested: bool) -> MarketTiming:
     return MarketTiming(
         latest_invested=latest_invested,
+        rule_version=MARKET_RULE_VERSION,
         exits=_mean([item.exits for item in runs.items]),
         reentries=_mean([item.reentries for item in runs.items]),
         cash_share=_mean([item.cash_share for item in runs.items]),
@@ -1049,10 +1062,11 @@ def _extra_notes(spec: StrategySpec, weighting: str, phased: bool) -> list[str]:
         if rule.otherwise is not None:
             instead = "改持防守名單（不符合期間照原換股日更新）"
         notes.append(
-            f"大盤擇時：每個取樣日（約每週）收盤時檢查，大盤序列（{weights}）須連續 "
-            f"{rule.confirm} 天收在 {rule.window} 日均線之上才持股；一轉為不符合就賣出並{instead}，"
-            "恢復符合時買進當天的名單，之後回到原本的換股日。每次買賣的手續費與證交稅照算。"
-            "「不同持有天數」的表格只看買進當天的訊號。"
+            f"大盤擇時：加權指數收盤連 {rule.confirm} 日跌破 {rule.window} 日均線出場、連 "
+            f"{rule.confirm} 日站上進場（與市場頁「大盤進退場」同一套規則）。每個取樣日"
+            f"（約每週）收盤時看規則目前的狀態，轉為出場就賣出並{instead}，轉為進場就買進當天的"
+            "名單，之後回到原本的換股日。每次買賣的手續費與證交稅照算。「不同持有天數」的表格"
+            "只看買進當天的狀態。"
         )
     return notes
 
