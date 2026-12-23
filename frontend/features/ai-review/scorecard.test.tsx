@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ReviewGroup, ReviewSummary } from "@/lib/api/ai-review";
-import { GroupTable, LegacyNote, ScoreSummary } from "./scorecard";
+import { GroupTable, ScopeNote, ScoreSummary } from "./scorecard";
 
 const html = (node: React.ReactElement | null) => renderToStaticMarkup(node);
 
@@ -15,6 +15,7 @@ const group = (overrides: Partial<ReviewGroup> = {}): ReviewGroup => ({
   bullish_avg_return_pct: 1.23,
   bearish: 32,
   bearish_avg_return_pct: 0.75,
+  directional_excess_count: 35,
   avg_directional_excess_pct: 0.9,
   paired: 36,
   paired_hits: 18,
@@ -38,6 +39,7 @@ const small = (overrides: Partial<ReviewGroup> = {}): ReviewGroup =>
     bullish_avg_return_pct: null,
     bearish: 2,
     bearish_avg_return_pct: null,
+    directional_excess_count: 7,
     avg_directional_excess_pct: null,
     paired: 4,
     paired_hits: 3,
@@ -75,7 +77,7 @@ describe("ScoreSummary", () => {
     expect(out).toContain("偏多・共 40 筆");
     expect(out).toContain("+0.75%");
     expect(out).toContain("偏空或謹慎，正值代表股價上漲・共 32 筆");
-    expect(out).toContain("照 AI 方向操作的超額報酬");
+    expect(out).toContain("照 AI 方向操作的超額報酬・共 35 筆"); // not the 72 that took a side
     expect(out).toContain("AI 與量化都有方向・18／36 筆");
     expect(out).toContain("AI 與量化都有方向・24／36 筆");
     expect(out).toContain("已評分 32 筆，等待中 6 筆，未列入 2 筆（回溯日期、資料不足或遇到除權）。");
@@ -158,6 +160,7 @@ describe("GroupTable", () => {
     expect(out).toContain("6 筆");
     expect(out).toContain("2 筆");
     expect(out).toContain("3／1，共 4 筆");
+    expect(out).toContain('<td class="num muted">7 筆</td>'); // the excess counts its own samples
   });
 
   it("renders nothing for an empty list", () => {
@@ -165,16 +168,17 @@ describe("GroupTable", () => {
   });
 });
 
-describe("LegacyNote", () => {
-  it("says the two records cannot be compared, without a link before that page exists", () => {
-    const out = html(<LegacyNote views={[{ href: "/" }]} />);
-    expect(out).toContain("舊版 AI 判讀");
-    expect(out).toContain("不能直接比較");
+describe("ScopeNote", () => {
+  it("names what is scored and nothing else before the entry/exit page exists", () => {
+    const out = html(<ScopeNote views={[{ href: "/" }]} />);
+    expect(out).toContain("AI 判讀、多空辯論與交易提案的成績");
+    expect(out).not.toMatch(/舊版|進出場/);
     expect(out).not.toContain("<a ");
   });
 
   it("links to the record tab once the entry/exit page is in the navigation", () => {
-    const out = html(<LegacyNote views={[{ href: "/playbook" }]} />);
+    const out = html(<ScopeNote views={[{ href: "/playbook" }]} />);
     expect(out).toContain('href="/playbook?tab=record"');
+    expect(out).toContain("不能直接比較");
   });
 });

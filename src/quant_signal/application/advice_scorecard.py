@@ -111,6 +111,7 @@ def summarize(key: str, samples: Sequence[ScoredSample]) -> ReviewGroup:
         bullish_avg_return_pct=_mean(bullish_returns),
         bearish=len(bearish_returns),
         bearish_avg_return_pct=_mean(bearish_returns),
+        directional_excess_count=len(directional_excesses),
         avg_directional_excess_pct=_mean(directional_excesses),
         paired=paired,
         paired_hits=paired_hits,

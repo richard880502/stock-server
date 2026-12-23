@@ -153,6 +153,7 @@ def test_directional_excess_is_signed_and_skips_neutral_and_missing():
     group = summarize("all", enough(samples))
     # bullish +0.2, bearish -1 * 1.0 = -1.0, so (-0.8) / 2
     assert group.avg_directional_excess_pct == -0.4
+    assert group.directional_excess_count == 2 * MIN_RATE_SAMPLES < group.directional
 
 
 def test_rates_and_averages_are_rounded_to_four_decimals():

@@ -60,7 +60,7 @@ export function RecordsTable(props: {
             <th scope="col">日期</th>
             <th scope="col">類型</th>
             <th scope="col">AI 立場</th>
-            <th scope="col">量化訊號</th>
+            <th scope="col">技術訊號</th>
             <th scope="col">{horizon}日報酬</th>
             <th scope="col">相對大盤</th>
             <th scope="col">結果</th>
@@ -173,7 +173,7 @@ export function RecordDetail(props: {
               <dd>{stanceLabel(record.stance)}</dd>
             </div>
             <div className="air-fact">
-              <dt>量化訊號</dt>
+              <dt>技術訊號</dt>
               <dd>{signalLabel(record.signal_action)}</dd>
             </div>
             {record.entry_price !== null && (

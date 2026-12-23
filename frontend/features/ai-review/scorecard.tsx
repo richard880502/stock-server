@@ -15,19 +15,24 @@ import { formatPctValue, formatRate, GROUP_TITLE, groupLabel, type GroupField } 
 const toneOf = (value: number | null): string =>
   value === null || value === 0 ? "" : value > 0 ? "text-up" : "text-down";
 
-/** The entry/exit page, whose 成績 tab holds the new track record. */
+/** The entry/exit page, whose 成績 tab holds the track record of the fixed rules. */
 const RECORD_PAGE = "/playbook";
 
 /**
- * Says that these figures are the old AI reads and cannot be set against the entry/exit
- * record. The link appears once that page is in the navigation.
+ * What these figures cover. Once the entry/exit page is in the navigation it also says that the
+ * record there is a separate one.
  */
-export function LegacyNote({ views = VIEWS }: { views?: readonly { href: string }[] }) {
+export function ScopeNote({ views = VIEWS }: { views?: readonly { href: string }[] }) {
   const hasRecordPage = views.some((view) => view.href === RECORD_PAGE);
   return (
     <p className="note">
-      這是舊版 AI 判讀的成績，以建議當天的收盤價為進場價，和進出場建議的成績不能直接比較。
-      {hasRecordPage && <Link href={`${RECORD_PAGE}?tab=record`}>查看進出場建議的成績</Link>}
+      這裡是 AI 判讀、多空辯論與交易提案的成績，以建議當天的收盤價為進場價。
+      {hasRecordPage && (
+        <>
+          和「進出場」頁依固定規則給的建議是兩套成績，不能直接比較。
+          <Link href={`${RECORD_PAGE}?tab=record`}>查看進出場建議的成績</Link>
+        </>
+      )}
     </p>
   );
 }
@@ -140,7 +145,7 @@ export function ScoreSummary({ summary }: { summary: ReviewSummary }) {
           <ReturnStat
             label="相對大盤"
             value={overall.avg_directional_excess_pct}
-            count={overall.directional}
+            count={overall.directional_excess_count}
             note="照 AI 方向操作的超額報酬"
           />
           <RateStat
@@ -151,7 +156,7 @@ export function ScoreSummary({ summary }: { summary: ReviewSummary }) {
             note="AI 與量化都有方向"
           />
           <RateStat
-            label="同批量化訊號命中率"
+            label="同批技術訊號命中率"
             rate={overall.signal_hit_rate}
             hits={overall.signal_hits}
             total={overall.paired}
@@ -215,7 +220,7 @@ export function GroupTable({
                 </td>
                 <ReturnCell value={group.bullish_avg_return_pct} count={group.bullish} />
                 <ReturnCell value={group.bearish_avg_return_pct} count={group.bearish} />
-                <ReturnCell value={group.avg_directional_excess_pct} count={group.directional} />
+                <ReturnCell value={group.avg_directional_excess_pct} count={group.directional_excess_count} />
                 <td className="num">
                   {group.paired_hit_rate === null ? (
                     <span className="muted">{`${group.paired_hits}／${group.signal_hits}，共 ${group.paired} 筆`}</span>

@@ -144,7 +144,8 @@ class ReviewGroup(BaseModel):
     bullish_avg_return_pct: float | None = None  # the stock's own return, not signed
     bearish: int = 0  # bearish or cautious advice
     bearish_avg_return_pct: float | None = None  # positive: the stock rose anyway
-    # Mean of direction * excess: positive when siding with the advice beat the index.
+    directional_excess_count: int = 0  # directional outcomes that have an index return
+    # Mean of direction * excess over those: positive when siding with the advice beat the index.
     avg_directional_excess_pct: float | None = None
     # AI against the quant signal, only on the outcomes where both took a side.
     paired: int = 0

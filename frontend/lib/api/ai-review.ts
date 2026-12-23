@@ -47,6 +47,8 @@ export type ReviewGroup = {
   /** Bearish or cautious advice. */
   bearish: number;
   bearish_avg_return_pct: number | null;
+  /** Directional outcomes that have an index return: the samples behind the average below. */
+  directional_excess_count: number;
   avg_directional_excess_pct: number | null;
   /** Outcomes where both the AI and the quant signal took a side. */
   paired: number;
