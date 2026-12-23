@@ -28,6 +28,7 @@ from quant_signal.domain.advice import (
 )
 from quant_signal.domain.etf import is_etf_symbol
 from quant_signal.domain.short_data import DividendEvent
+from quant_signal.domain.tw_trading import MAX_DAILY_MOVE
 from quant_signal.quant.advice_outcome import DayPrice, evaluate_outcome
 
 log = logging.getLogger(__name__)
@@ -40,9 +41,6 @@ ENTRY_LOOKBACK_SESSIONS = 10  # how far back a suspended stock's last row may be
 # A stock with no row on the horizon-th session (suspended, delisted) or an index close that
 # never arrives is finalised with what there is once this many extra sessions have passed.
 FINAL_GRACE_SESSIONS = 3
-# Taiwan's daily price limit is 10%: a bigger close-to-close move means a split, a capital
-# reduction or similar, so prices before and after it are not comparable.
-MAX_DAILY_MOVE = 0.11
 
 
 @dataclass
