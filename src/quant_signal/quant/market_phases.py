@@ -20,6 +20,7 @@ __all__ = [
     "choose_weighting",
     "confirmed_above_average",
     "market_series",
+    "side_of_average",
     "zigzag",
 ]
 
@@ -122,16 +123,22 @@ def market_series(
     return levels
 
 
+def side_of_average(levels: np.ndarray, index: int, window: int) -> int | None:
+    """1 when session ``index`` closed above its own ``window``-session average, -1 below it,
+    0 exactly on it. None when there is not enough history to say."""
+    if index - window + 1 < 0 or index >= len(levels):
+        return None
+    average = float(np.mean(levels[index - window + 1 : index + 1]))
+    return int(levels[index] > average) - int(levels[index] < average)
+
+
 def confirmed_above_average(levels: np.ndarray, index: int, window: int, confirm: int) -> bool:
     """True when each of the ``confirm`` sessions ending at ``index`` closed above its own
     ``window``-session average. False when there is not enough history to say."""
-    if index - confirm + 1 - window + 1 < 0 or index >= len(levels):
-        return False
-    for end in range(index - confirm + 1, index + 1):
-        average = float(np.mean(levels[end - window + 1 : end + 1]))
-        if not levels[end] > average:
-            return False
-    return True
+    return all(
+        side_of_average(levels, end, window) == 1
+        for end in range(index - confirm + 1, index + 1)
+    )
 
 
 def zigzag(

@@ -23,6 +23,7 @@ import type {
   MarketMetric,
   MarketRankings,
   MarketScope,
+  MarketTiming,
   PriceSeries,
   ScreenerMeta,
   ScreenerResponse,
@@ -281,6 +282,9 @@ export function getSectorStocks(
 
 export const getMarketDataStatus = (init?: Init) =>
   fetchJson<MarketDataStatus[]>(apiUrl("/api/v1/market/data-status"), init);
+
+export const getMarketTiming = (market: MarketCode, init?: Init) =>
+  fetchJson<MarketTiming>(apiUrl(`/api/v1/market/timing?market=${market}`), init);
 
 /** Whole-market backfill progress, one item per exchange (TW 上市, TWO 上櫃). */
 export const getBackfillStatus = (init?: Init) =>

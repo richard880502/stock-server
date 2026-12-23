@@ -17,6 +17,7 @@ import { METRICS } from "./metrics";
 import { RankingBoard } from "./ranking-board";
 import { SectorFlowSection } from "../sector-flow/sector-flow-section";
 import { SectorSection } from "./sector-section";
+import { TimingCard } from "./timing-card";
 import { useCommittedAsOf } from "./use-committed-as-of";
 import { useMarketParams } from "./use-market-params";
 import { useMarketResource } from "./use-market-resource";
@@ -67,6 +68,8 @@ export function MarketView() {
         </div>
         <p>看資金流向哪裡：法人買賣超、成交與信用排行，再對照整體資金趨勢。</p>
       </div>
+
+      <TimingCard />
 
       <MarketControls
         market={params.market}
