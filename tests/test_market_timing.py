@@ -11,7 +11,7 @@ from quant_signal.adapters.rest.main import app, get_repository
 from quant_signal.application.data_sync import TAIPEI
 from quant_signal.domain.market_position import IndexClose
 from quant_signal.infrastructure.memory import MemoryQuantRepository
-from quant_signal.quant.market_timing import market_timing
+from quant_signal.quant.market_timing import holding_by_session, market_timing
 
 # 60 flat sessions: the line can be judged and nothing has crossed it.
 FLAT = [100.0] * 60
@@ -136,3 +136,15 @@ async def test_rest_timing_endpoint():
     assert found.json()["trips"][0]["exit_close"] == 80.0
     assert empty.status_code == 200 and empty.json()["as_of"] is None
     assert unknown.status_code == 422
+
+
+def test_holding_by_session_agrees_with_the_timing_state():
+    values = FLAT + [90.0] * 5 + [70.0] * 60 + [95.0] * 5 + [60.0] * 2
+    for end in range(62, len(values) + 1):
+        state = market_timing("TW", days(values[:end])).state
+        assert holding_by_session(values[:end])[-1] == (state == "holding")
+    holding = holding_by_session(values)
+    assert len(holding) == len(values) and holding[:62].all() and not holding[62]
+    slower = holding_by_session(values, confirm=5)
+    assert slower[62] and not slower[64]
+    assert holding_by_session([]).tolist() == []

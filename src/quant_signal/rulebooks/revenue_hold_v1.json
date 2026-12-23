@@ -1,0 +1,23 @@
+{
+  "id": "revenue_hold",
+  "version": 1,
+  "status": "shadow",
+  "label": "營收公布後抱 60 日 v1",
+  "designed_on": "2026-12-24",
+  "active_since": null,
+  "stats_checked": false,
+  "min_turnover": 50000000,
+  "market": {"kind": "quarter_line", "index": "TW", "window": 60, "confirm": 3},
+  "setups": [
+    {"key": "surprise", "label": "營收驚奇", "preset": "revenue_surprise", "top_n": 10, "keep_top": 60}
+  ],
+  "entry": {"trigger": "revenue_day", "valid_sessions": 5},
+  "exits": [
+    {"kind": "time_stop", "sessions": 60, "restart_on_relist": false},
+    {"kind": "take_profit", "pct": 20, "fraction": 0.5}
+  ],
+  "avoid": [{"kind": "disposition"}],
+  "cost": {"buy_pct": 0.2425, "sell_pct": 0.5425},
+  "gate": {"min_trades": 150, "min_entry_dates": 30},
+  "evidence_grades": {"stock.rank.surprise": "tested_useful"}
+}
