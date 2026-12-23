@@ -37,6 +37,7 @@ export const ODDS: Odds = {
   entry_dates: 280,
   unfilled: 31,
   open_trades: 12,
+  void: 0,
   win_rate_pct: 47,
   avg_win_pct: 14,
   avg_loss_pct: -7,
@@ -223,7 +224,7 @@ const BASE: PlaybookVerdict = {
   status_reason: "大盤規則目前空手，轉為可進場後才動作。",
   entry: {
     conditions: [LISTED, MARKET_OFF],
-    when_text: "大盤轉為可進場後，下一個交易日收盤買；本週名單 5 個交易日內有效。",
+    when_text: "每週最後一個交易日檢查名單，名單 5 個交易日內有效；有效期內第一次符合進場條件時，規則的做法是在下一個交易日收盤買。",
     valid_until: null,
     sessions_left: null,
   },
@@ -313,6 +314,8 @@ const COMPUTING: PlaybookVerdict = {
   evidence_grade: null,
 };
 
+const ETF_HOLDING_TEXT = "ETF 不在規則範圍，沒有出場條件；大盤條件與參考價位仍可看。";
+
 const ETF: PlaybookVerdict = {
   ...NOT_LISTED,
   symbol: "0050.TW",
@@ -320,13 +323,13 @@ const ETF: PlaybookVerdict = {
   headline: "ETF 只看大盤條件與價位",
   status_reason: "選股名單不含 ETF。",
   entry: { ...BASE.entry, conditions: [MARKET_OFF], when_text: "ETF 不在規則的進場範圍。" },
-  exits: { conditions: [], when_text: "ETF 不套用出場條件。", next_review_text: "" },
+  exits: { conditions: [], when_text: ETF_HOLDING_TEXT, next_review_text: "" },
   facts: [FACTS[0], FACTS[2]],
 };
 
 export const HOLDING_HOLD: HoldingVerdict = {
   status: "hold",
-  headline: "續抱",
+  headline: "目前沒有出場條件成立。",
   entry_date: "2026-11-23",
   cost_price: 268,
   pnl_pct: 11.9,
@@ -349,7 +352,7 @@ export const HOLDING_WATCH: HoldingVerdict = {
 export const HOLDING_EXIT: HoldingVerdict = {
   ...HOLDING_HOLD,
   status: "exit",
-  headline: "出場條件已觸發",
+  headline: "大盤轉弱（12/22）",
   conditions: [
     { ...EXITS[0], status: "pass", actual_text: "連續跌破 3 日", needed_text: "" },
     EXITS[1],
@@ -366,6 +369,29 @@ export const HOLDING_EXIT: HoldingVerdict = {
   note: "這檔不是依規則買的，歷史勝率不適用。",
 };
 
+/** Weak again, and out of the list since an earlier review. */
+export const HOLDING_EXIT_TWO: HoldingVerdict = {
+  ...HOLDING_EXIT,
+  headline: "大盤轉弱（11/11）、掉出名單（12/11）",
+  triggered: [
+    { ...HOLDING_EXIT.triggered[0], trigger_date: "2026-11-11" },
+    {
+      key: "rank_drop",
+      label: "掉出名單",
+      trigger_date: "2026-12-11",
+      text: "週檢查日名次掉出前 60 名，或失去名次。規則的做法是下一個交易日收盤賣出。",
+    },
+  ],
+};
+
+const HOLDING_ETF: HoldingVerdict = {
+  ...HOLDING_HOLD,
+  headline: "規則沒有意見。",
+  conditions: [],
+  rule_bought: false,
+  note: ETF_HOLDING_TEXT,
+};
+
 /** One verdict per status and state. */
 export const VERDICTS = {
   enter: ENTER,
@@ -378,6 +404,7 @@ export const VERDICTS = {
   holding: { ...BASE, holding: HOLDING_HOLD },
   holdingWatch: { ...BASE, holding: HOLDING_WATCH },
   exitTriggered: { ...BASE, holding: HOLDING_EXIT },
+  etfHolding: { ...ETF, holding: HOLDING_ETF },
 } satisfies Record<string, PlaybookVerdict>;
 
 const entry: TodayEntry = {
@@ -390,6 +417,7 @@ const entry: TodayEntry = {
   reason_text: "等大盤轉為可進場",
   is_new: false,
   weeks_on_list: 3,
+  listed_text: "連續上榜 3 週（未測試過預測力）",
   on_both_lists: true,
   close: 300,
   change_pct: 1.4,
@@ -425,6 +453,7 @@ export const TODAY: PlaybookToday = {
           rank_now: null,
           is_new: true,
           weeks_on_list: 1,
+          listed_text: "本週新上榜",
           on_both_lists: false,
           close: null,
           change_pct: null,
@@ -441,6 +470,7 @@ export const TODAY: PlaybookToday = {
     },
   ],
   dropped: [{ setup: "chips", symbol: "3017.TW", name: "示例散熱" }],
+  refresh_text: "名單每週最後一個交易日收盤後更新。",
   record_line: {
     closed: 12,
     wins: 5,
@@ -480,6 +510,7 @@ export const TODAY_FIRST_RUN: PlaybookToday = {
   market: null,
   lists: [],
   dropped: [],
+  refresh_text: "",
   record_line: null,
   disclaimer: DISCLAIMER,
 };
@@ -587,7 +618,7 @@ export const RECORD: RecordResponse = {
       live_odds: null,
       historical_odds: ODDS,
       entry_weeks: 5,
-      comparison_text: null,
+      comparison_text: "已結束 12 筆：5 賺 7 賠，筆數太少還不算勝率。",
       warning_text: null,
     },
   ],

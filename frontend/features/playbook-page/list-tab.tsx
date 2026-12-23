@@ -43,7 +43,7 @@ function Entry({ entry }: { entry: TodayEntry }) {
       <p className="note">
         名單日第 {entry.rank} 名
         {entry.rank_now !== null && `（最新第 ${entry.rank_now} 名）`}
-        {entry.is_new ? "｜本週新上榜" : `｜連續上榜 ${entry.weeks_on_list} 週（未測試過預測力）`}
+        {entry.listed_text && `｜${entry.listed_text}`}
         {entry.on_both_lists && "｜兩份名單都上榜"}
       </p>
       <p className="pbp-reason">{entry.reason_text}</p>
@@ -85,7 +85,7 @@ function SetupList({
         );
       })}
       {!entries.length && (
-        <p className="note">{status ? "這個狀態目前沒有股票。" : "本週名單沒有股票。"}</p>
+        <p className="note">{status ? "這個狀態目前沒有股票。" : "目前的名單沒有股票。"}</p>
       )}
       {gone.length > 0 && (
         <p className="note">
@@ -125,12 +125,13 @@ export function ListView({ data, state }: { data: PlaybookToday; state: PageStat
         <p className="note">
           {[
             data.as_of && `依 ${shortDate(data.as_of)} 收盤`,
-            data.review_date && `名單依 ${shortDate(data.review_date)} 收盤，每週最後交易日更新`,
+            data.review_date && `名單依 ${shortDate(data.review_date)} 收盤`,
             rulebook && rulebook.label,
           ]
             .filter(Boolean)
             .join(" · ")}
         </p>
+        {data.refresh_text && <p className="note">{data.refresh_text}</p>}
         {data.data_note && <p className="note">{data.data_note}</p>}
       </section>
 

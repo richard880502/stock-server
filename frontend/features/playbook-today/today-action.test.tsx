@@ -10,6 +10,7 @@ vi.mock("@/lib/use-watchlist", () => ({
 import {
   DISCLAIMER,
   HOLDING_EXIT,
+  HOLDING_EXIT_TWO,
   HOLDING_WATCH,
   HOLDINGS,
   TODAY,
@@ -45,7 +46,7 @@ describe("TodayActionView", () => {
       "還差 +6.8%",
       "我的股票",
       WATCH_TITLE_MARKET_OUT,
-      "本週名單依 12/18 收盤",
+      "名單每週最後一個交易日收盤後更新。目前名單依 12/18 收盤",
       TODAY.record_line!.text,
       "每 100 次約 47 次賺",
       DISCLAIMER,
@@ -76,6 +77,21 @@ describe("TodayActionView", () => {
     expect(out).toContain("連續上榜 3 週（未測試過預測力）");
     expect(out).toContain("本週新上榜");
     expect(out).toContain("加入自選股：2383.TW");
+  });
+
+  it("takes the words about the list from the backend", () => {
+    const monthly = {
+      ...TODAY,
+      refresh_text: "名單每月更新一次（10 日後的第一個週檢查日收盤後）。",
+      lists: TODAY.lists.map((list) => ({
+        ...list,
+        entries: list.entries.map((entry) => ({ ...entry, listed_text: "本月新上榜" })),
+      })),
+    };
+    const out = html(<TodayActionView today={monthly} />);
+    expect(out).toContain("名單每月更新一次");
+    expect(out).toContain("本月新上榜");
+    expect(out).not.toMatch(/每週|本週/);
   });
 
   it("asks a signed-out visitor to sign in", () => {
@@ -116,10 +132,18 @@ describe("HoldingsList", () => {
     const out = html(
       <HoldingsList items={[held("2345.TW", HOLDING_WATCH), held("2383.TW", HOLDING_EXIT), HOLDINGS.items[0]]} />,
     );
-    expect(out).toContain("規則條件：出場。大盤規則已轉空手");
+    expect(out).toContain("規則條件：出場。大盤轉弱（12/22）。");
     expect(out).toContain("留意：名次第 57");
     expect(out.indexOf("規則條件：出場")).toBeLessThan(out.indexOf("留意："));
     expect(out).not.toContain("沒有訊號");
+  });
+});
+
+describe("exit text", () => {
+  it("dates every condition and says what to do once", () => {
+    const out = html(<HoldingsList items={[held("2383.TW", HOLDING_EXIT_TWO)]} />);
+    expect(out).toContain("大盤轉弱（11/11）、掉出名單（12/11）");
+    expect(out.split("規則的做法是")).toHaveLength(2);
   });
 });
 

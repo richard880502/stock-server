@@ -11,14 +11,16 @@ import { stockHref } from "@/lib/stock-routes";
 
 export const NOTHING_MARKED = "標記你持有哪幾檔，這裡就會提醒出場。";
 
+const EXIT_HOW = "規則的做法是條件成立後的下一個交易日收盤賣出。";
+
 /** Holdings with something to do; "hold" is not listed. */
 const URGENCY: Partial<Record<HoldingState, number>> = { exit: 0, watch: 1 };
 
 const actionText = ({ holding }: HoldingItem) => {
   if (!holding) return "";
   if (holding.status === "watch") return `留意：${holding.headline}`;
-  const why = holding.triggered.map((item) => item.text).join("") || holding.headline;
-  return `規則條件：出場。${why}`;
+  // The headline names every condition with the date it began: one from weeks ago is not news.
+  return `規則條件：出場。${holding.headline}。${EXIT_HOW}`;
 };
 
 export function HoldingsList({ items }: { items: HoldingItem[] }) {

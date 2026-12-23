@@ -8,7 +8,10 @@ import "./playbook.css";
  */
 
 /** "+14%", "+2.1%", "−0.8%": one decimal only when there is one to show. */
-const pct = (value: number) => `${formatSigned(value, Number.isInteger(Math.round(value * 10) / 10) ? 0 : 1)}%`;
+const pct = (value: number) => {
+  const rounded = Math.round(value * 10) / 10 || 0; // "|| 0": no "−0%"
+  return `${formatSigned(rounded, Number.isInteger(rounded) ? 0 : 1)}%`;
+};
 const count = (value: number) => value.toLocaleString("zh-TW");
 const ratio = (value: number) => value.toFixed(1);
 const wins = (winRate: number) => Math.round(winRate);
@@ -99,6 +102,7 @@ function Details({ odds, ignored }: { odds: Odds; ignored: Odds | null }) {
           <li>最差一筆 {pct(odds.worst_pct)}</li>
           <li>
             未成交 {count(odds.unfilled)} 筆、尚未結束 {count(odds.open_trades)} 筆
+            {odds.void > 0 && `、作廢 ${count(odds.void)} 筆（單日變動超過漲跌停限制，價格不可比，不計入）`}
           </li>
         </ul>
       </div>

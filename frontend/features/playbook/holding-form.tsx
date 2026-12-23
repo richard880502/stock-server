@@ -1,12 +1,22 @@
 "use client";
 
 import { type FormEvent, useState } from "react";
-import { deletePlaybookHolding, type HoldingVerdict, savePlaybookHolding } from "@/lib/api/playbook";
+import { deletePlaybookHolding, type HoldingInput, type HoldingVerdict, savePlaybookHolding } from "@/lib/api/playbook";
 import { useSession } from "@/lib/api/session";
 import { formatPrice, formatSigned, today } from "@/lib/format";
 import { HoldingTag } from "./status-tag";
 
 export const HOLDING_NEEDS_LOGIN = "登入後可追蹤自己的股票。";
+
+/** The form's text as a request, or why it cannot be one. An unreadable cost is never dropped. */
+export function parseHolding(entryDate: string, cost: string): { input: HoldingInput } | { error: string } {
+  if (!entryDate) return { error: "請填買進日" };
+  const text = cost.trim().replaceAll(",", "");
+  if (!text) return { input: { entry_date: entryDate, cost_price: null } };
+  const price = /^\d+(\.\d+)?$/.test(text) ? Number(text) : 0;
+  if (!(price > 0)) return { error: "成本要是大於 0 的數字" };
+  return { input: { entry_date: entryDate, cost_price: price } };
+}
 
 /**
  * "我有持有": the purchase date (and optionally the cost) turn the card into hold / watch / exit
@@ -45,10 +55,9 @@ export function HoldingForm({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const price = cost.trim() === "" ? null : Number(cost);
-    if (!entryDate) return setError("請填買進日");
-    if (price !== null && !(price > 0)) return setError("成本要是大於 0 的數字");
-    void run(() => savePlaybookHolding(symbol, { entry_date: entryDate, cost_price: price }));
+    const parsed = parseHolding(entryDate, cost);
+    if ("error" in parsed) return setError(parsed.error);
+    void run(() => savePlaybookHolding(symbol, parsed.input));
   };
 
   const remove = () =>
@@ -75,10 +84,9 @@ export function HoldingForm({
         <span className="field-label">成本（選填）</span>
         <input
           className="input"
-          type="number"
+          type="text"
           inputMode="decimal"
-          min="0"
-          step="any"
+          autoComplete="off"
           value={cost}
           onChange={(event) => setCost(event.target.value)}
         />

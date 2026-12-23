@@ -82,7 +82,10 @@ function Summary({ summary, rulebook }: { summary: RecordSummary; rulebook?: Rul
           />
         </>
       )}
-      {summary.comparison_text && <p>{summary.comparison_text}</p>}
+      {/* Below the threshold the text of a real book only repeats the counts above. */}
+      {summary.comparison_text && (summary.book === "blocked" || (summary.live_odds && summary.historical_odds)) && (
+        <p>{summary.comparison_text}</p>
+      )}
       {summary.warning_text && <p className="pb-unchecked">{summary.warning_text}</p>}
     </section>
   );
@@ -190,15 +193,16 @@ function Select({
   );
 }
 
-function Filters({
+export function RecordFilters({
   state,
-  rulebooks,
+  rules,
   onChange,
 }: {
   state: PageState;
-  rulebooks: RulebookView[];
+  rules: RulesResponse | null;
   onChange: (next: PageState) => void;
 }) {
+  const rulebooks = sortRulebooks(rules?.rulebooks ?? []);
   const set = (patch: Partial<PageState>) => onChange({ ...state, ...patch, page: 1 });
   const version = state.rulebook && state.version ? versionKey(state.rulebook, state.version) : "";
   const setups = new Map(rulebooks.flatMap((item) => item.setups.map((setup) => [setup.key, setup.label])));
@@ -242,13 +246,11 @@ export function RecordView({
   data,
   rules,
   state,
-  onChange,
 }: {
   data: RecordResponse;
   /** Null while loading or unavailable: ids are shown in place of the labels. */
   rules: RulesResponse | null;
   state: PageState;
-  onChange: (next: PageState) => void;
 }) {
   const rulebooks = sortRulebooks(rules?.rulebooks ?? []);
   const summaries = data.summaries.filter(
@@ -261,7 +263,6 @@ export function RecordView({
   const pages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
   return (
     <>
-      <Filters state={state} rulebooks={rulebooks} onChange={onChange} />
       <Summaries summaries={summaries} rulebooks={rulebooks} />
       <section className="card pbp-card" aria-label="每一筆紀錄">
         <h2 className="card-title">每一筆紀錄（{data.total} 筆）</h2>
@@ -300,11 +301,23 @@ export function RecordView({
 }
 
 export function RecordTab({ state, onChange }: { state: PageState; onChange: (next: PageState) => void }) {
-  const { data, error, reload } = usePlaybookResource(JSON.stringify(recordQuery(state)), loadRecord);
+  const { data, error, loading, previous, reload } = usePlaybookResource(
+    JSON.stringify(recordQuery(state)),
+    loadRecord,
+  );
   const rules = useRulebooks();
   return (
-    <Resource data={data} error={error} reload={reload}>
-      {(record) => <RecordView data={record} rules={rules.data} state={state} onChange={onChange} />}
-    </Resource>
+    <>
+      {/* Outside the answer: choosing a filter or a page must not take the control, its focus
+          or the scroll position away while the next answer loads. */}
+      <RecordFilters state={state} rules={rules.data} onChange={onChange} />
+      <Resource data={data ?? previous} error={error} reload={reload}>
+        {(record) => (
+          <div className="pbp-answer" aria-busy={loading || undefined}>
+            <RecordView data={record} rules={rules.data} state={state} />
+          </div>
+        )}
+      </Resource>
+    </>
   );
 }

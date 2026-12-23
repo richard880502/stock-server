@@ -21,7 +21,7 @@ const stateFromHref = (state: PageState) => stateOf(playbookHref(state).split("?
 const WIN_RATE = /每 100 次約|勝率[^。<]{0,8}\d+%/;
 
 const record = (data: RecordResponse, state = stateOf("tab=record"), rules: RulesResponse | null = RULES) =>
-  renderToStaticMarkup(<RecordView data={data} rules={rules} state={state} onChange={() => {}} />);
+  renderToStaticMarkup(<RecordView data={data} rules={rules} state={state} />);
 
 describe("URL state", () => {
   it("keeps the tab and the filters through a round trip", () => {
@@ -88,6 +88,13 @@ describe("record tab", () => {
     const out = record({ ...RECORD, summaries: [{ ...summary, void: 2 }] });
     for (const text of ["5 賺 7 賠", "未結束 4 筆", "未成交 1 筆", "作廢 2 筆"]) expect(out).toContain(text);
     expect(out).not.toMatch(WIN_RATE);
+    // The same counts are not said twice.
+    expect(out.split("已結束 12 筆")).toHaveLength(2);
+  });
+
+  it("says how the stocks the market kept out did", () => {
+    const text = "大盤叫你等的 12 檔，後來平均 −1.0%。";
+    expect(record({ ...RECORD, summaries: [{ ...summary, book: "blocked", comparison_text: text }] })).toContain(text);
   });
 
   it("puts the live record next to history once the backend gives it", () => {

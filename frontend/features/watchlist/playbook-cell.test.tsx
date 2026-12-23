@@ -85,6 +85,11 @@ describe("PlaybookCell", () => {
     expect(out).not.toContain("等待");
   });
 
+  it("does not offer to mark an ETF, but lets a marked one go", () => {
+    expect(cell("0050.TW")).not.toContain("標記持有");
+    expect(cell("0050.TW", playbook(TODAY, holdings(["0050.TW", HOLDING_HOLD])))).toContain("已賣出");
+  });
+
   it("keeps a holding without a verdict visible", () => {
     const out = cell("1101.TW", playbook(TODAY, holdings(["1101.TW", null])));
     expect(out).toContain("已標記持有");

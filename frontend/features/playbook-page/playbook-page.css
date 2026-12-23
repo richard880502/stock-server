@@ -1,10 +1,14 @@
 /* 進出場 page. Shared pieces (.pb-*) come from features/playbook/playbook.css. */
 
-.pbp-page {
+.pbp-page,
+.pbp-answer {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
   min-width: 0;
+}
+.pbp-answer[aria-busy="true"] {
+  opacity: 0.6;
 }
 .pbp-page > .lab-switch {
   align-self: flex-start;

@@ -67,6 +67,8 @@ export type Odds = {
   entry_dates: number;
   unfilled: number;
   open_trades: number;
+  /** Left out: a price change beyond the daily limits. */
+  void: number;
   win_rate_pct: number;
   avg_win_pct: number;
   avg_loss_pct: number;
@@ -262,7 +264,9 @@ export type TodayEntry = {
   status: PlaybookStatus;
   reason_text: string;
   is_new: boolean;
+  /** Lists in a row with the stock in them; `listed_text` says it in words. */
   weeks_on_list: number;
+  listed_text: string;
   on_both_lists: boolean;
   close: number | null;
   change_pct: number | null;
@@ -301,6 +305,8 @@ export type PlaybookToday = {
   market: TodayMarket | null;
   lists: TodayList[];
   dropped: DroppedEntry[];
+  /** When the lists change. */
+  refresh_text: string;
   record_line: RecordLine | null;
   disclaimer: string;
 };

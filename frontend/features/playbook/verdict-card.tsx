@@ -12,6 +12,7 @@ import { HoldingTag, StatusTag } from "./status-tag";
 import { usePlaybookStock } from "./use-playbook";
 import "./playbook.css";
 
+export const RELOAD_FAILED = "已儲存，但最新結果讀取失敗，這張卡片還是舊的內容。";
 export const PAST_DATE_NOTE = "這張卡永遠顯示最新，不隨日期變動。";
 
 function Shell({ children, busy = false }: { children: ReactNode; busy?: boolean }) {
@@ -48,11 +49,14 @@ export function VerdictCard({
   verdict,
   pastDate = false,
   onHoldingChanged = () => {},
+  reloadError = null,
 }: {
   verdict: PlaybookVerdict;
   /** The page is showing an earlier date; this card does not follow it. */
   pastDate?: boolean;
   onHoldingChanged?: () => void;
+  /** Fetching again after a saved change failed: what is shown is from before it. */
+  reloadError?: string | null;
 }) {
   const { holding, entry, exits, rulebook } = verdict;
   const exitConditions = holding ? holding.conditions : exits.conditions;
@@ -136,6 +140,18 @@ export function VerdictCard({
         </Section>
       )}
 
+      {reloadError && (
+        <div role="alert">
+          <p className="inline-error">
+            {RELOAD_FAILED}（{reloadError}）
+          </p>
+          <div className="pb-actions">
+            <button type="button" className="button small" onClick={onHoldingChanged}>
+              重試
+            </button>
+          </div>
+        </div>
+      )}
       {showHolding && <HoldingForm symbol={verdict.symbol} holding={holding} onChanged={onHoldingChanged} />}
 
       {verdict.missing.length > 0 && (
@@ -149,7 +165,16 @@ export function VerdictCard({
 /** The card with its own data: it does not wait for, or depend on, the quant signal. */
 export function PlaybookStockCard({ symbol, pastDate = false }: { symbol: string; pastDate?: boolean }) {
   const { data, error, loading, reload } = usePlaybookStock(symbol);
-  if (data) return <VerdictCard verdict={data} pastDate={pastDate} onHoldingChanged={reload} />;
+  if (data) {
+    return (
+      <VerdictCard
+        verdict={data}
+        pastDate={pastDate}
+        onHoldingChanged={reload}
+        reloadError={error?.message ?? null}
+      />
+    );
+  }
   if (loading) {
     return (
       <Shell busy>

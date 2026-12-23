@@ -8,7 +8,7 @@ vi.mock("@/lib/api/session", () => ({ useSession: () => session }));
 import { VERDICTS } from "./fixtures";
 import { HOLDING_NEEDS_LOGIN } from "./holding-form";
 import { OddsLine } from "./odds-line";
-import { PAST_DATE_NOTE, VerdictCard } from "./verdict-card";
+import { PAST_DATE_NOTE, RELOAD_FAILED, VerdictCard } from "./verdict-card";
 
 const html = (verdict: PlaybookVerdict, pastDate = false) =>
   renderToStaticMarkup(<VerdictCard verdict={verdict} pastDate={pastDate} />);
@@ -80,11 +80,37 @@ describe("VerdictCard", () => {
   it("shows a triggered exit for a holder", () => {
     session.user = { id: "u1" };
     const out = html(VERDICTS.exitTriggered);
-    expect(out).toContain("出場條件已觸發");
+    expect(out).toContain("大盤轉弱（12/22）");
     expect(out).toContain("已觸發");
     expect(out).toContain("2026-12-22 大盤轉弱");
     expect(out).toContain("歷史勝率不適用");
     expect(out).toContain("已賣出");
+  });
+
+  it("does not call anything triggered on a held ETF", () => {
+    session.user = { id: "u1" };
+    const out = html(VERDICTS.etfHolding);
+    expect(out).toContain("續抱");
+    expect(out).toContain("ETF 不在規則範圍");
+    expect(out).not.toContain("已觸發");
+  });
+
+  it("says that a saved change is not on screen yet when fetching again failed", () => {
+    expect(html(VERDICTS.holding)).not.toContain(RELOAD_FAILED);
+    const out = renderToStaticMarkup(<VerdictCard verdict={VERDICTS.holding} reloadError="連線逾時" />);
+    expect(out).toContain(RELOAD_FAILED);
+    expect(out).toContain("連線逾時");
+    expect(out).toContain("重試");
+  });
+
+  it("prints a tiny loss as zero, and voided trades only when there are some", () => {
+    const line = (changes: object) =>
+      renderToStaticMarkup(
+        <OddsLine odds={{ ...VERDICTS.wait.odds!, ...changes }} state="ready" statsChecked variant="full" />,
+      );
+    expect(line({ median_pct: -0.02 })).toContain("中位數 0%");
+    expect(line({})).not.toContain("作廢");
+    expect(line({ void: 3 })).toContain("作廢 3 筆");
   });
 
   it("notes that it does not follow a past date", () => {

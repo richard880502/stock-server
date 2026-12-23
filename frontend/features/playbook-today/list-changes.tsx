@@ -40,6 +40,7 @@ export function mergeLists(lists: TodayList[]): ListRow[] {
         rank: Math.min(row.rank, entry.rank),
         is_new: row.is_new && entry.is_new,
         weeks_on_list: Math.max(row.weeks_on_list, entry.weeks_on_list),
+        listed_text: entry.weeks_on_list > row.weeks_on_list ? entry.listed_text : row.listed_text,
         on_both_lists: true,
         ranks: [...row.ranks, rank],
       });
@@ -71,25 +72,28 @@ function Row({ row, marketOut }: { row: ListRow; marketOut: boolean }) {
       </div>
       <p className="note">
         {row.ranks.map((item) => `${item.label} 第 ${item.rank} 名`).join("、")}
-        {row.is_new ? "｜本週新上榜" : row.weeks_on_list > 1 && `｜連續上榜 ${row.weeks_on_list} 週（未測試過預測力）`}
+        {row.listed_text && `｜${row.listed_text}`}
         {showReason && row.reason_text && `｜${row.reason_text}`}
       </p>
     </li>
   );
 }
 
-/** Block 3: this week's list, or only the enterable stocks on a day that has any. */
+/** Block 3: the current list, or only the enterable stocks on a day that has any. */
 export function ListChanges({
   lists,
   dropped,
   exposure,
   reviewDate,
+  refreshText,
 }: {
   lists: TodayList[];
   dropped: DroppedEntry[];
   /** Share the market rule holds; 0 = out. */
   exposure: number;
   reviewDate: string | null;
+  /** When the lists change, from the backend. */
+  refreshText: string;
 }) {
   const marketOut = exposure <= 0;
   const all = mergeLists(lists);
@@ -101,7 +105,7 @@ export function ListChanges({
     <section className="ta-block" aria-label="名單">
       <h3>{title}</h3>
       {rows.length === 0 ? (
-        <p className="note">本週名單沒有股票。</p>
+        <p className="note">目前的名單沒有股票。</p>
       ) : (
         <ul className="ta-rows">
           {rows.slice(0, LIST_ROWS).map((row) => (
@@ -111,10 +115,14 @@ export function ListChanges({
       )}
       {dropped.length > 0 && (
         <p className="note">
-          本週掉出名單：{[...new Set(dropped.map((item) => `${item.name} ${item.symbol.replace(/\.TWO?$/, "")}`))].join("、")}
+          掉出名單：{[...new Set(dropped.map((item) => `${item.name} ${item.symbol.replace(/\.TWO?$/, "")}`))].join("、")}
         </p>
       )}
-      {reviewDate && <p className="note">名單每週最後交易日更新，本週名單依 {shortDate(reviewDate)} 收盤</p>}
+      {reviewDate && (
+        <p className="note">
+          {refreshText}目前名單依 {shortDate(reviewDate)} 收盤
+        </p>
+      )}
       <Link href="/playbook" className="today-more">
         {more > 0 ? `另有 ${more} 檔，到進出場看全部 →` : "到進出場看全部 →"}
       </Link>

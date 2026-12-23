@@ -62,6 +62,7 @@ export function TodayActionView({ today, holdings = <MyStocks /> }: { today: Pla
           dropped={today.dropped}
           exposure={market.exposure}
           reviewDate={today.review_date}
+          refreshText={today.refresh_text}
         />
       )}
       {today.as_of && <Record today={today} />}

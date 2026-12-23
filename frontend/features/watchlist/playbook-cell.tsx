@@ -18,6 +18,7 @@ import {
 } from "@/lib/api/playbook";
 import type { WatchlistItem } from "@/lib/api/types";
 import { shortDate } from "@/lib/format";
+import { isEtfSymbol } from "@/lib/symbols";
 import "./playbook-cell.css";
 
 /** What today's lists and the holdings say about one stock. */
@@ -138,8 +139,9 @@ export function PlaybookCell({
         <ListState info={info} playbook={playbook} />
         {held ? (
           <SoldButton symbol={held.symbol} name={name} onSold={reload} />
-        ) : playbook.holdings.data ? (
-          // Offered only once the holdings are known, so a stored one is never overwritten blind.
+        ) : playbook.holdings.data && !isEtfSymbol(item.symbol) ? (
+          // Offered only once the holdings are known, so a stored one is never overwritten blind;
+          // not for an ETF, which has no exit conditions to follow.
           <>
             <button
               type="button"
