@@ -185,6 +185,34 @@ export function resolveEffective(state: ScreenerState, meta: ScreenerMeta | null
   };
 }
 
+const sameRanges = (a: Record<string, RangeFilter>, b: Record<string, RangeFilter>) => {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].every((key) => a[key]?.min === b[key]?.min && a[key]?.max === b[key]?.max);
+};
+
+const sameKeys = (a: string[], b: string[]) => a.length === b.length && a.every((key) => b.includes(key));
+
+/**
+ * Whether the screen on display differs from the preset as defined (conditions, sort, market,
+ * industries, search or the 處置 toggle), so the preset's past record does not describe it.
+ * Values are compared, so putting a setting back by hand counts as unchanged.
+ */
+export function isAdjusted(state: ScreenerState, meta: ScreenerMeta | null): boolean {
+  const { preset, sort, order, filters, flags } = resolveEffective(state, meta);
+  if (!preset) return false;
+  const defaults = presetDefaults(preset, meta);
+  return (
+    state.market !== "ALL" ||
+    state.industries.length > 0 ||
+    state.q.trim() !== "" ||
+    state.includeRisk ||
+    sort !== preset.sort ||
+    order !== preset.order ||
+    !sameRanges(filters, defaults.filters) ||
+    !sameKeys(flags, defaults.flags)
+  );
+}
+
 /* ---- URL ------------------------------------------------------------------ */
 
 type SearchSource = Pick<URLSearchParams, "get" | "getAll">;
@@ -283,6 +311,9 @@ export const selectPreset = (state: ScreenerState, key: string): ScreenerState =
   filters: {},
   flags: [],
 });
+
+/** Back to the current preset exactly as defined, dropping every adjustment. */
+export const restorePreset = (state: ScreenerState): ScreenerState => ({ ...INITIAL_STATE, preset: state.preset });
 
 const materialize = (state: ScreenerState, effective: Effective): ScreenerState =>
   state.custom ? state : { ...state, custom: true, filters: { ...effective.filters }, flags: [...effective.flags] };
@@ -463,7 +494,7 @@ export function cellValue(entry: ScreenerEntry, key: string): number | boolean |
   return null;
 }
 
-/** The columns of a table / card: composite is always shown separately, so it is dropped here. */
+/** The preset's columns plus the sort key; composite only leads a table when it is the sort key. */
 export function visibleColumns(effective: Effective): string[] {
   const keys = (effective.preset?.columns ?? []).filter((key) => key !== "composite");
   if (effective.sort !== "composite" && !keys.includes(effective.sort)) keys.push(effective.sort);
