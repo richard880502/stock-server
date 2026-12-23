@@ -10,6 +10,7 @@ import { ChipPanel } from "@/features/signal/chip-panel";
 import { AlertsCard, FactorsCard, type SourcedAlert } from "@/features/signal/evidence-cards";
 import { VerdictHero } from "@/features/signal/verdict-hero";
 import { paperLink } from "@/features/paper/paper-math";
+import { PlaybookStockCard } from "@/features/playbook/verdict-card";
 import { StockPenalties } from "@/features/regulator/stock-penalties";
 import { StockSentiment } from "@/features/sentiment/stock-sentiment";
 import { StockTimelineCard } from "@/features/timeline/timeline-card";
@@ -20,6 +21,7 @@ import { useSession } from "@/lib/api/session";
 import { useDashboard } from "@/lib/dashboard-context";
 import { useLiveQuotes } from "@/lib/live-quotes";
 import { searchInstruments } from "@/lib/api/endpoints";
+import { today } from "@/lib/format";
 import { backtestHref, stockHref } from "@/lib/stock-routes";
 import { isEtfSymbol } from "@/lib/symbols";
 import { PriceChartCard } from "./price-chart-card";
@@ -138,6 +140,8 @@ function StockPageBody({ symbol }: { symbol: string }) {
   );
 
   const etf = isEtfSymbol(symbol);
+  // First in #summary in all three states below, so it stays mounted while the signal arrives.
+  const playbook = <PlaybookStockCard symbol={symbol} pastDate={asOfParam !== null && asOfParam < today()} />;
   let body: ReactNode;
   if (!signal || !synced) {
     if (synced && (syncWait || (error && !loading))) {
@@ -146,6 +150,7 @@ function StockPageBody({ symbol }: { symbol: string }) {
       body = (
         <div className="stock-grid">
           <Cell id="summary" className="stock-main">
+            {playbook}
             <QuickStockPanel
               symbol={symbol}
               syncWait={syncWait}
@@ -161,6 +166,7 @@ function StockPageBody({ symbol }: { symbol: string }) {
       body = (
         <div className="stock-grid" aria-busy="true">
           <Cell id="summary" className="stock-main">
+            {playbook}
             <VerdictPlaceholder />
           </Cell>
           {rail}
@@ -180,6 +186,7 @@ function StockPageBody({ symbol }: { symbol: string }) {
     body = (
       <div className="stock-grid">
         <Cell id="summary" className="stock-main">
+          {playbook}
           <VerdictHero signal={signal} name={name} alertCount={alerts.length} refreshing={refreshing} showIdentity={false} />
         </Cell>
         {rail}
