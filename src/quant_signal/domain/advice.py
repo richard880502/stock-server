@@ -24,6 +24,8 @@ HORIZONS: tuple[int, ...] = (5, 20, 60)
 # 60 sessions is about 90 calendar days: a record still open this many days after its
 # ``as_of`` can never resolve, so the job stops measuring it and the scorecard excludes it.
 ABANDON_AFTER_DAYS = 200
+# The scorecard gives a rate or an average only from this many samples; below it, counts only.
+MIN_RATE_SAMPLES = 30
 
 HEADLINE_LIMIT = 300
 TEXT_LIMIT = 8000
@@ -128,21 +130,28 @@ class AdviceOutcome(BaseModel):
 
 
 class ReviewGroup(BaseModel):
-    """Scorecard figures for one slice of advice. Rates are 0-1; averages are percent."""
+    """Scorecard figures for one slice of advice. Rates are 0-1; averages are percent.
+
+    A rate or average is None when fewer than ``MIN_RATE_SAMPLES`` samples stand behind it.
+    """
 
     key: str
     count: int  # outcomes in the slice
     directional: int  # those whose advice took a side (+1 or -1)
     hits: int  # directional outcomes where the stock moved the advised way
     hit_rate: float | None = None  # hits / directional
-    avg_return_pct: float | None = None
-    avg_excess_pct: float | None = None
+    bullish: int = 0  # advice that expected a rise
+    bullish_avg_return_pct: float | None = None  # the stock's own return, not signed
+    bearish: int = 0  # bearish or cautious advice
+    bearish_avg_return_pct: float | None = None  # positive: the stock rose anyway
     # Mean of direction * excess: positive when siding with the advice beat the index.
     avg_directional_excess_pct: float | None = None
-    # The quant signal scored on the same outcomes.
-    signal_directional: int = 0
+    # AI against the quant signal, only on the outcomes where both took a side.
+    paired: int = 0
+    paired_hits: int = 0  # the AI's hits among them
+    paired_hit_rate: float | None = None  # paired_hits / paired
     signal_hits: int = 0
-    signal_hit_rate: float | None = None
+    signal_hit_rate: float | None = None  # signal_hits / paired
     with_levels: int = 0  # outcomes whose advice gave a stop or a target
     target_first: int = 0
     stop_first: int = 0  # includes "both"
@@ -155,6 +164,7 @@ class ReviewSummary(BaseModel):
     scored: int  # samples with a final outcome at this horizon
     pending: int  # eligible samples whose window is not complete yet
     excluded: int  # backdated, insufficient data or a corporate action
+    min_samples: int = MIN_RATE_SAMPLES
     overall: ReviewGroup
     by_kind: list[ReviewGroup]
     by_prompt_version: list[ReviewGroup]
