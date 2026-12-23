@@ -146,6 +146,11 @@ describe("rules tab", () => {
     expect(out).toContain("歷史勝率計算中");
   });
 
+  it("says how long each rulebook holds, since records per trade depend on it", () => {
+    expect(out).toContain("通常持有約 34 個交易日");
+    expect(out).toContain("持有天數不同，每筆平均不能直接比大小");
+  });
+
   it("gives the plain text, the dates and a way to the backtest page", () => {
     expect(out).toContain(RULES.rulebooks[0].plain_text[0]);
     expect(out).toContain("尚未啟用");

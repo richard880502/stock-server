@@ -35,6 +35,7 @@ function Headline({ odds }: { odds: Odds }) {
       每 100 次約 {wins(odds.win_rate_pct)} 次賺、{100 - wins(odds.win_rate_pct)} 次賠｜賺平均 {pct(odds.avg_win_pct)}
       、賠平均 {pct(odds.avg_loss_pct)}（{ratio(odds.payoff)} 比 1）｜平均每次 {pct(odds.expectancy_pct)}｜中位數{" "}
       {pct(odds.median_pct)}
+      {Number.isFinite(odds.median_sessions) && `｜通常持有約 ${count(Math.round(odds.median_sessions))} 個交易日`}
     </p>
   );
 }

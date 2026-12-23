@@ -55,6 +55,16 @@ describe("VerdictCard", () => {
     }
   });
 
+  it("says how long a trade is usually held, and only that is left out when unknown", () => {
+    const odds = VERDICTS.wait.odds!;
+    const line = (median_sessions: number) =>
+      renderToStaticMarkup(<OddsLine odds={{ ...odds, median_sessions }} state="ready" statsChecked />);
+    expect(line(5.4)).toContain("中位數 −0.8%｜通常持有約 5 個交易日");
+    const unknown = line(undefined as unknown as number);
+    expect(unknown).not.toContain("通常持有");
+    expect(unknown).toContain("每 100 次約 47 次賺");
+  });
+
   it("lists the other group, the years and the range, hiding an incomplete year's numbers", () => {
     const out = html(VERDICTS.wait);
     expect(out).toContain("如果現在不管大盤硬買");

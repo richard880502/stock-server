@@ -34,7 +34,7 @@ function Comparison({ rulebooks }: { rulebooks: RulebookView[] }) {
   return (
     <section className="card pbp-card" aria-label="成績比較">
       <h2 className="card-title">成績比較</h2>
-      <p className="note">勝率高的規則，每筆賺的不一定多；請一起看賺賠比、每筆平均、中位數與最差一筆。</p>
+      <p className="note">勝率高的規則，每筆賺的不一定多；請一起看賺賠比、每筆平均、中位數、持有天數與最差一筆。持有天數不同，每筆平均不能直接比大小。</p>
       <div className="pbp-compare">
         {rulebooks.flatMap((rulebook) =>
           rulebook.setups.map((setup) => {
