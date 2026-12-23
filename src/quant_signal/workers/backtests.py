@@ -5,6 +5,7 @@ import asyncio
 import logging
 from datetime import datetime, time
 
+from quant_signal.application.playbook_stats import compute_playbook_stats
 from quant_signal.application.strategy_lab import MarketCache, run_next_strategy, warm_market
 from quant_signal.backtest import BacktestEngine
 from quant_signal.domain.models import Bar
@@ -149,6 +150,28 @@ async def warm_strategy_market() -> None:
         logger.warning("strategy lab: could not load the prices ahead of time", exc_info=True)
 
 
+async def _run_queued_strategies() -> None:
+    while await process_strategy_once():
+        pass
+
+
+async def refresh_playbook_stats() -> None:
+    """Work out the playbook's missing historical statistics; queued strategy-lab runs go
+    first, also between its sample dates. A failure is only logged."""
+    try:
+        if not get_settings().playbook_enabled:
+            return
+        async with session_factory() as session:
+            await compute_playbook_stats(
+                PostgresQuantRepository(session),
+                cache=_market_cache,
+                release=session.rollback,
+                queued_first=_run_queued_strategies,
+            )
+    except Exception:
+        logger.exception("playbook statistics failed, trying again later")
+
+
 async def process_all_once() -> bool:
     """One pass over both queues: a single-symbol backtest and a strategy-lab run."""
     single = await process_once()
@@ -182,6 +205,7 @@ async def _strategy_forever(poll_seconds: float) -> None:
             continue
         if warmed_at is None or loop.time() - warmed_at >= WARM_EVERY_SECONDS:
             await warm_strategy_market()
+            await refresh_playbook_stats()
             warmed_at = loop.time()
         await asyncio.sleep(poll_seconds)
 
