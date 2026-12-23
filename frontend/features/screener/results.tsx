@@ -10,7 +10,7 @@ import { formatPrice, formatSigned } from "@/lib/format";
 import { stockHref } from "@/lib/stock-routes";
 import { RowDetail } from "./row-detail";
 import { codeOf, type ColumnDef, resolveColumn } from "./screener-model";
-import { ColumnValue, FlagBadges, HighlightChips, PriceCell, ScoreBar } from "./screener-parts";
+import { ColumnValue, FlagBadges, HighlightChips, PriceCell } from "./screener-parts";
 
 /** Matches the 640px breakpoint in screener.css: phones get cards instead of a table. */
 const PHONE_QUERY = "(max-width: 640px)";
@@ -26,6 +26,8 @@ export type ResultsProps = {
   entries: ScreenerEntry[];
   meta: ScreenerMeta;
   columns: ColumnDef[];
+  /** Metric keys the current filters and flags test; the detail panel lists them first. */
+  conditions: string[];
   sort: string;
   order: ScreenerOrder;
   expanded: ReadonlySet<string>;
@@ -34,6 +36,17 @@ export type ResultsProps = {
   onToggle: (symbol: string) => void;
   onSort: (key: string, higherIsBetter: boolean | null) => void;
 };
+
+/**
+ * The sort key's column goes first, so the first number read is the one that orders the list.
+ * The day's change already has its own column, so sorting by it adds no lead.
+ */
+function splitColumns(meta: ScreenerMeta, columns: ColumnDef[], sort: string) {
+  return {
+    lead: sort === "change_pct" ? null : resolveColumn(meta, sort),
+    rest: columns.filter((c) => c.key !== sort && c.key !== "composite" && c.key !== "change_pct"),
+  };
+}
 
 function StockLabel({ entry }: { entry: ScreenerEntry }) {
   const code = codeOf(entry.symbol);
@@ -63,7 +76,9 @@ function SortHeader({
   sort,
   order,
   onSort,
+  className,
 }: {
+  className?: string;
   column: Pick<ColumnDef, "key" | "higherIsBetter" | "description" | "sortable">;
   label: string;
   /** Accessible / tooltip name when `label` is a shortened form. */
@@ -74,9 +89,9 @@ function SortHeader({
 }) {
   const active = sort === column.key;
   const title = [fullLabel && fullLabel !== label ? fullLabel : null, column.description || null].filter(Boolean).join("：") || undefined;
-  if (!column.sortable) return <th scope="col" title={title}>{label}</th>;
+  if (!column.sortable) return <th scope="col" className={className} title={title}>{label}</th>;
   return (
-    <th scope="col" aria-sort={active ? (order === "desc" ? "descending" : "ascending") : "none"} className="sc-th-sortable">
+    <th scope="col" aria-sort={active ? (order === "desc" ? "descending" : "ascending") : "none"} className={className ? `sc-th-sortable ${className}` : "sc-th-sortable"}>
       <button
         type="button"
         className="sc-sort-button"
@@ -110,10 +125,11 @@ function ExpandButton({ entry, open, onToggle }: { entry: ScreenerEntry; open: b
 }
 
 export function ResultsTable(props: ResultsProps) {
-  const { entries, meta, columns, sort, order, expanded, refreshing, onToggle, onSort } = props;
+  const { entries, meta, columns, conditions, sort, order, expanded, refreshing, onToggle, onSort } = props;
   const changeColumn = meta.metrics.some((m) => m.key === "change_pct") ? resolveColumn(meta, "change_pct") : null;
-  const composite = resolveColumn(meta, "composite");
-  const span = 7 + columns.length;
+  const { lead, rest } = splitColumns(meta, columns, sort);
+  const ordered = lead ? [lead, ...rest] : rest;
+  const span = 6 + ordered.length;
   return (
     <div className={`sc-table-wrap${refreshing ? " is-refreshing" : ""}`} aria-busy={refreshing}>
       <table className="sc-table">
@@ -129,9 +145,8 @@ export function ResultsTable(props: ResultsProps) {
             ) : (
               <th scope="col">漲跌%</th>
             )}
-            <SortHeader column={composite} label="綜合" sort={sort} order={order} onSort={onSort} />
-            {columns.map((column) => (
-              <SortHeader key={column.key} column={column} label={column.short} fullLabel={column.label} sort={sort} order={order} onSort={onSort} />
+            {ordered.map((column) => (
+              <SortHeader key={column.key} className={column === lead ? "sc-col-lead" : undefined} column={column} label={column.short} fullLabel={column.label} sort={sort} order={order} onSort={onSort} />
             ))}
             <th scope="col" className="sc-col-star"><span className="sr-only">自選股</span></th>
           </tr>
@@ -153,9 +168,8 @@ export function ResultsTable(props: ResultsProps) {
                       <Direction value={entry.change_pct} className="num">{formatSigned(entry.change_pct, 2)}%</Direction>
                     )}
                   </td>
-                  <td><ScoreBar value={entry.composite} /></td>
-                  {columns.map((column) => (
-                    <td key={column.key}><ColumnValue entry={entry} column={column} /></td>
+                  {ordered.map((column) => (
+                    <td key={column.key} className={column === lead ? "sc-col-lead" : undefined}><ColumnValue entry={entry} column={column} /></td>
                   ))}
                   <td className="sc-col-star"><WatchlistStar symbol={entry.symbol} variant="icon" /></td>
                 </tr>
@@ -167,7 +181,7 @@ export function ResultsTable(props: ResultsProps) {
                 {open && (
                   <tr className="sc-detail-row" id={`sc-detail-${entry.symbol}`}>
                     <td colSpan={span}>
-                      <RowDetail entry={entry} meta={meta} />
+                      <RowDetail entry={entry} meta={meta} sort={sort} conditions={conditions} />
                     </td>
                   </tr>
                 )}
@@ -180,10 +194,11 @@ export function ResultsTable(props: ResultsProps) {
   );
 }
 
-/** Phone layout: one card per stock, the composite and the preset's first three columns. */
+/** Phone layout: one card per stock, the sort value and the preset's first three other columns. */
 export function ResultCards(props: ResultsProps) {
-  const { entries, meta, columns, expanded, refreshing, onToggle } = props;
-  const lead = columns.slice(0, 3);
+  const { entries, meta, columns, conditions, sort, expanded, refreshing, onToggle } = props;
+  const { lead, rest } = splitColumns(meta, columns, sort);
+  const shown = [...(lead ? [lead] : []), ...rest.slice(0, 3)];
   return (
     <ol className={`sc-cards${refreshing ? " is-refreshing" : ""}`} aria-busy={refreshing} aria-label="選股結果">
       {entries.map((entry) => {
@@ -196,12 +211,8 @@ export function ResultCards(props: ResultsProps) {
               <span className="sc-card-price"><PriceCell entry={entry} /></span>
             </div>
             <dl className="sc-card-metrics">
-              <div>
-                <dt>綜合</dt>
-                <dd><ScoreBar value={entry.composite} /></dd>
-              </div>
-              {lead.map((column) => (
-                <div key={column.key}>
+              {shown.map((column) => (
+                <div key={column.key} className={column === lead ? "sc-col-lead" : undefined}>
                   <dt title={column.label}>{column.short}</dt>
                   <dd><ColumnValue entry={entry} column={column} /></dd>
                 </div>
@@ -223,7 +234,7 @@ export function ResultCards(props: ResultsProps) {
             </div>
             {open && (
               <div id={`sc-detail-${entry.symbol}`}>
-                <RowDetail entry={entry} meta={meta} />
+                <RowDetail entry={entry} meta={meta} sort={sort} conditions={conditions} />
               </div>
             )}
           </li>

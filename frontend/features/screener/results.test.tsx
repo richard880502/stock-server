@@ -9,7 +9,19 @@ vi.mock("@/components/watchlist-star", () => ({
 import { ENTRIES, META } from "./fixtures";
 import { ResultCards, ResultsTable, type ResultsProps } from "./results";
 import { RowDetail } from "./row-detail";
-import { INITIAL_STATE, resolveColumn, resolveEffective, selectPreset, visibleColumns } from "./screener-model";
+import {
+  applySort,
+  INITIAL_STATE,
+  isAdjusted,
+  resolveColumn,
+  resolveEffective,
+  restorePreset,
+  type ScreenerState,
+  selectPreset,
+  setFlag,
+  setRange,
+  visibleColumns,
+} from "./screener-model";
 
 const props = (preset: string, overrides: Partial<ResultsProps> = {}): ResultsProps => {
   const effective = resolveEffective(selectPreset(INITIAL_STATE, preset), META);
@@ -17,6 +29,7 @@ const props = (preset: string, overrides: Partial<ResultsProps> = {}): ResultsPr
     entries: ENTRIES,
     meta: META,
     columns: visibleColumns(effective).map((key) => resolveColumn(META, key)),
+    conditions: [...Object.keys(effective.filters), ...effective.flags],
     sort: effective.sort,
     order: effective.order,
     expanded: new Set<string>(),
@@ -48,7 +61,7 @@ describe("ResultsTable", () => {
   it("marks only the sorted header with aria-sort", () => {
     const out = html(createElement(ResultsTable, props("money_flow")));
     expect(out.match(/aria-sort="descending"/g)).toHaveLength(1);
-    expect(out).toMatch(/aria-sort="descending"[^>]*class="sc-th-sortable"|class="sc-th-sortable"[^>]*aria-sort="descending"/);
+    expect(out).toMatch(/aria-sort="descending"[^>]*class="sc-th-sortable[^"]*"|class="sc-th-sortable[^"]*"[^>]*aria-sort="descending"/);
     const flipped = html(createElement(ResultsTable, props("money_flow", { order: "asc" })));
     expect(flipped).toContain('aria-sort="ascending"');
   });
@@ -70,6 +83,16 @@ describe("ResultsTable", () => {
     expect(out).toContain('href="/stock/6488.TWO"');
     expect(out).toContain('href="/stock/3008.TW"');
   });
+  it("leads with the sort value and leaves the composite to the detail", () => {
+    const out = html(createElement(ResultsTable, props("money_flow")));
+    expect(out).not.toContain("<span>綜合</span>");
+    expect(out.indexOf("<span>資金流向</span>")).toBeLessThan(out.indexOf("法人 20 日合計買賣超"));
+    expect(out.match(/<td class="sc-col-lead"/g)).toHaveLength(ENTRIES.length);
+    // a metric sort leads even though the preset lists it later
+    const byStreak = html(createElement(ResultsTable, props("money_flow", { sort: "foreign_streak" })));
+    expect(byStreak.indexOf("<span>外資連買賣</span>")).toBeLessThan(byStreak.indexOf("<span>資金流向</span>"));
+    expect(html(createElement(ResultsTable, props("balanced")))).toContain("<span>綜合</span>");
+  });
   it("renders the detail row for expanded symbols", () => {
     const out = html(createElement(ResultsTable, props("balanced", { expanded: new Set(["2330.TW"]) })));
     expect(out).toContain('id="sc-detail-2330.TW"');
@@ -82,31 +105,50 @@ describe("ResultsTable", () => {
 });
 
 describe("ResultCards", () => {
-  it("shows the composite and the preset's first three columns per card", () => {
+  it("shows the sort value first and three more preset columns per card", () => {
     const out = html(createElement(ResultCards, props("money_flow")));
     expect(out.match(/class="sc-card"/g)).toHaveLength(ENTRIES.length);
     expect(out).toContain("法人 20 日合計買賣超");
     expect(out).toContain("資金流向");
     expect(out).toContain(">法人20日佔量</dt>"); // the server's short label
     expect(out).toContain('title="法人 20 日買超佔成交量"'); // with the full label as tooltip
-    expect(out).not.toContain("外資連買賣"); // 4th and later columns are left to the detail
+    expect(out).toContain("外資連買賣"); // the composite's old slot
+    expect(out).not.toContain("投信連買賣"); // later columns are left to the detail
+    expect(out).not.toContain(">綜合</dt>");
+    expect(out.match(/<dt/g)).toHaveLength(ENTRIES.length * 4);
   });
 });
 
 describe("RowDetail", () => {
-  const detail = (index: number) =>
-    html(createElement(RowDetail, { entry: ENTRIES[index], meta: META }));
+  const detail = (index: number, preset = "money_flow") => {
+    const { sort, conditions } = props(preset);
+    return html(createElement(RowDetail, { entry: ENTRIES[index], meta: META, sort, conditions }));
+  };
+  /** What is visible before anything is unfolded. */
+  const unfolded = (out: string) => out.replace(/<details[\s\S]*<\/details>/, "");
+  it("lists the selection numbers first and keeps everything else folded", () => {
+    const out = detail(0);
+    const visible = unfolded(out);
+    expect(visible).toContain("入選條件與排序");
+    for (const label of ["資金流向", "綜合", "法人 20 日買超佔成交量", "20 日均成交值"]) expect(visible).toContain(label);
+    expect(visible).not.toContain("60 日最大回撤");
+    expect(visible).not.toContain("投信連買 5 日");
+    expect(out).not.toContain("<details open");
+    for (const preset of META.presets) {
+      const shown = unfolded(detail(0, preset.key)).match(/<dd/g)?.length ?? 0;
+      expect(shown).toBeGreaterThan(0);
+      expect(shown).toBeLessThanOrEqual(12);
+    }
+  });
   it("shows scores with their recipes and metrics grouped by the meta groups", () => {
     const out = detail(0);
     expect(out).toContain("因子分數");
     expect(out).toContain("<summary>計算方式</summary>");
-    expect(out).not.toContain("<details open");
     expect(out).toContain("法人 20 日買超佔成交量");
     expect(out).toContain(" · 30%");
     expect(out).toContain("<small>（越低越好）</small>");
     expect(out).toContain(" · 15%");
-    expect(out).toContain("法人 20 日買超佔成交量"); // full labels stay in the detail panel
-    expect(out).not.toContain("法人20日佔量");
+    expect(out).not.toContain("法人20日佔量"); // full labels stay in the detail panel
     expect(out.match(/>綜合</g)).toHaveLength(1);
     for (const group of ["價格動能", "資金流向", "信用交易", "營收", "風險", "流動性"]) expect(out).toContain(group);
     expect(out).toContain("是"); // trend_aligned
@@ -117,5 +159,36 @@ describe("RowDetail", () => {
     expect(out).toContain("—");
     expect(out).not.toContain("NaN");
     expect(out).not.toContain("undefined");
+  });
+});
+
+describe("isAdjusted", () => {
+  const start = selectPreset(INITIAL_STATE, "money_flow");
+  const effective = resolveEffective(start, META);
+  it("is false for an untouched preset", () => {
+    for (const preset of META.presets) expect(isAdjusted(selectPreset(INITIAL_STATE, preset.key), META)).toBe(false);
+  });
+  it("turns on for market, industry, threshold, flag, sort, search or 處置 changes and off when restored", () => {
+    const changes: ScreenerState[] = [
+      { ...start, market: "TW" },
+      { ...start, industries: ["24"] },
+      { ...start, q: "2330" },
+      { ...start, includeRisk: true },
+      applySort(start, "foreign_streak", "desc"),
+      applySort(start, effective.sort, "asc"),
+      setRange(start, effective, "avg_turnover_20d", { min: 1e8 }),
+      setRange(start, effective, "inst_flow_ratio_20d", { min: null }),
+      setFlag(start, effective, "trend_aligned", true),
+    ];
+    for (const changed of changes) {
+      expect(isAdjusted(changed, META)).toBe(true);
+      expect(isAdjusted(restorePreset(changed), META)).toBe(false);
+    }
+  });
+  it("is false again when a value is put back by hand", () => {
+    const raised = setRange(start, effective, "avg_turnover_20d", { min: 1e8 });
+    const back = setRange(raised, resolveEffective(raised, META), "avg_turnover_20d", { min: 2e7 });
+    expect(isAdjusted(back, META)).toBe(false);
+    expect(isAdjusted(applySort(start, effective.sort, effective.order), META)).toBe(false);
   });
 });

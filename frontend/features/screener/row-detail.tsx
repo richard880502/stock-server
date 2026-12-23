@@ -3,7 +3,20 @@ import { WatchlistStar } from "@/components/watchlist-star";
 import type { ScreenerEntry, ScreenerMeta } from "@/lib/api/types";
 import { backtestHref, stockHref } from "@/lib/stock-routes";
 import { cellValue, formatScreenerValue, resolveColumn, toneOf } from "./screener-model";
-import { HighlightChips, ScoreBar } from "./screener-parts";
+import { ColumnValue, HighlightChips, ScoreBar } from "./screener-parts";
+
+/** How many numbers an expanded row shows before anything is unfolded. */
+const MAX_KEY_NUMBERS = 12;
+
+/**
+ * What put this stock on the list, most important first: the sort value, the composite, the
+ * metrics the filters test and, when sorted by a score, that score's inputs.
+ */
+function keyNumbers(meta: ScreenerMeta, sort: string, conditions: string[]): string[] {
+  const inputs = meta.factors.find((f) => f.key === sort)?.inputs ?? [];
+  const keys = [sort, "composite", ...conditions, ...inputs.map((input) => input.key.replace(/^-/, ""))];
+  return [...new Set(keys)].slice(0, MAX_KEY_NUMBERS);
+}
 
 /** How one score is built: its inputs and weights from the meta, folded behind 「計算方式」. */
 function Composition({ meta, factorKey }: { meta: ScreenerMeta; factorKey: string }) {
@@ -33,13 +46,20 @@ function Composition({ meta, factorKey }: { meta: ScreenerMeta; factorKey: strin
   );
 }
 
-/** The expanded part of a row: every score with its recipe, every metric by group, and the actions. */
+/**
+ * The expanded part of a row: the actions and the numbers behind the selection; highlights, every
+ * score with its recipe and every metric by group stay folded.
+ */
 export function RowDetail({
   entry,
   meta,
+  sort,
+  conditions,
 }: {
   entry: ScreenerEntry;
   meta: ScreenerMeta;
+  sort: string;
+  conditions: string[];
 }) {
   const scoreKeys = [
     ...meta.factors.map((f) => f.key),
@@ -58,20 +78,33 @@ export function RowDetail({
         <WatchlistStar symbol={entry.symbol} variant="labeled" />
       </div>
 
+      <section className="sc-detail-section">
+        <h3>入選條件與排序</h3>
+        <dl className="sc-metric-grid">
+          {keyNumbers(meta, sort, conditions).map((key) => {
+            const column = resolveColumn(meta, key);
+            return (
+              <div key={key} title={column.description || undefined}>
+                <dt>{column.label}</dt>
+                <dd>
+                  <ColumnValue entry={entry} column={column} />
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+      </section>
+
       {entry.highlights.length > 0 && (
-        <section className="sc-detail-section">
-          <h3>亮點</h3>
+        <details className="sc-detail-group">
+          <summary>亮點</summary>
           <HighlightChips highlights={entry.highlights} all />
-        </section>
+        </details>
       )}
 
-      <section className="sc-detail-section">
-        <h3>因子分數（0–100，全市場百分位）</h3>
+      <details className="sc-detail-group">
+        <summary>因子分數（0–100，全市場百分位）</summary>
         <ul className="sc-score-list">
-          <li>
-            <span className="sc-score-name">綜合</span>
-            <ScoreBar value={entry.composite} digits={1} />
-          </li>
           {scoreKeys.map((key) => (
             <li key={key}>
               <span className="sc-score-name">{resolveColumn(meta, key).label}</span>
@@ -81,14 +114,14 @@ export function RowDetail({
           ))}
         </ul>
         <p className="note">綜合分數把有資料的因子依權重合成；缺資料的因子不計入，也不會被當成 0 分。</p>
-      </section>
+      </details>
 
       {groups.map((group) => {
         const metrics = meta.metrics.filter((m) => m.group === group.key);
         if (metrics.length === 0) return null;
         return (
-          <section key={group.key} className="sc-detail-section">
-            <h3>{group.label}</h3>
+          <details key={group.key} className="sc-detail-group">
+            <summary>{group.label}</summary>
             <dl className="sc-metric-grid">
               {metrics.map((metric) => {
                 const value = cellValue(entry, metric.key);
@@ -104,7 +137,7 @@ export function RowDetail({
                 );
               })}
             </dl>
-          </section>
+          </details>
         );
       })}
     </div>
