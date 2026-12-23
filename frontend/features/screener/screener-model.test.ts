@@ -11,6 +11,7 @@ import {
   isPending,
   parseFilterParam,
   parseScreenerParams,
+  presetZones,
   resolveColumn,
   resolveEffective,
   resultDates,
@@ -81,8 +82,12 @@ describe("request query", () => {
   const build = (state = INITIAL_STATE, asOf: string | null = "2026-11-27") =>
     buildScreenerQuery(state, resolveEffective(state, META), { asOf });
 
+  it("sends the default preset when none is chosen", () => {
+    expect(build().get("preset")).toBe("revenue_surprise");
+    expect(build().get("sort")).toBe("surprise");
+  });
   it("sends the untouched preset with its filters explicit", () => {
-    const query = build();
+    const query = build(parse("preset=balanced"));
     expect(query.toString()).toBe(
       "market=ALL&as_of=2026-11-27&preset=balanced&sort=composite&order=desc&f=avg_turnover_20d%3A20000000%3A&exclude_risk=true",
     );
@@ -207,7 +212,7 @@ describe("columns and highlights", () => {
   it("shows the preset's columns, adding the sort key when it is not one of them", () => {
     const eff = resolveEffective(selectPreset(INITIAL_STATE, "money_flow"), META);
     expect(visibleColumns(eff)).toEqual(["flow", "total_net_20d", "inst_flow_ratio_20d", "foreign_streak", "trust_streak", "margin_change_20d_pct"]);
-    const sorted = resolveEffective({ ...INITIAL_STATE, sort: "ret_60d" }, META);
+    const sorted = resolveEffective({ ...INITIAL_STATE, preset: "balanced", sort: "ret_60d" }, META);
     expect(visibleColumns(sorted)).toEqual(["momentum", "flow", "fundamental", "stability", "ret_60d"]);
   });
   it("folds highlights past three into a count", () => {
@@ -259,5 +264,14 @@ describe("presets that are empty only because history is still filling", () => {
     const balanced = resolveEffective(selectPreset(INITIAL_STATE, "balanced"), META).preset;
     expect(accumulatingNotice(balanced, ["inst_buy_days_60d"], META)).toBeNull();
     expect(accumulatingNotice(null, ["inst_buy_days_60d"], META)).toBeNull();
+  });
+});
+
+describe("preset zones", () => {
+  it("splits by tier in catalogue order and puts untiered presets under other", () => {
+    const zones = presetZones(META.presets);
+    expect(zones.recommended.map((p) => p.key)).toEqual(["revenue_surprise"]);
+    expect(zones.other.map((p) => p.key)).toEqual(["balanced", "money_flow", "quiet_accumulation", "momentum"]);
+    expect(zones.data).toEqual([]);
   });
 });

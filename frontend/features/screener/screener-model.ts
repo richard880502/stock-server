@@ -14,7 +14,7 @@ import { directionOf, formatSigned, formatTwdCompact } from "@/lib/format";
  * the page fetched from GET /market/screener/meta; nothing here lists factors or metrics.
  */
 
-export const DEFAULT_PRESET = "balanced";
+export const DEFAULT_PRESET = "revenue_surprise";
 export const PAGE_SIZE = 50;
 export const SCREENER_MARKETS: { value: MarketScope; label: string }[] = [
   { value: "ALL", label: "全部" },
@@ -128,6 +128,15 @@ export function findPreset(meta: ScreenerMeta | null, key: string): ScreenerPres
     meta.presets.find((preset) => preset.key === DEFAULT_PRESET) ??
     meta.presets[0]
   );
+}
+
+export type PresetZones = Record<NonNullable<ScreenerPreset["tier"]>, ScreenerPreset[]>;
+
+/** The picker's three zones, each in catalogue order; a preset without a tier counts as "other". */
+export function presetZones(presets: ScreenerPreset[]): PresetZones {
+  const zones: PresetZones = { recommended: [], other: [], data: [] };
+  for (const preset of presets) zones[preset.tier ?? "other"].push(preset);
+  return zones;
 }
 
 /**

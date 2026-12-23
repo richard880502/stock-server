@@ -139,7 +139,8 @@ describe("candidatePresets", () => {
   });
   it("builds the screener link with the preset parameter", () => {
     expect(screenerHref("momentum")).toBe("/screener?preset=momentum");
-    expect(screenerHref("balanced")).toBe("/screener");
+    expect(screenerHref("balanced")).toBe("/screener?preset=balanced");
+    expect(screenerHref("revenue_surprise")).toBe("/screener");
   });
 });
 

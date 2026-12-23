@@ -58,11 +58,19 @@ _LIQUID_2E7 = {"key": "avg_turnover_20d", "min": 20_000_000}
 _LIQUID_1E7 = {"key": "avg_turnover_20d", "min": 10_000_000}
 _LIQUID_5E7 = {"key": "avg_turnover_20d", "min": 50_000_000}
 
+# ``tier`` is display only (where the UI puts the preset): "recommended" beat the average in the
+# long backtest, "data" lists figures without a tested edge, "other" is the rest. The array
+# order stays as it is: ``study_rules`` fingerprints it.
 PRESETS: list[dict[str, Any]] = [
     {
         "key": "balanced",
-        "label": "綜合評分",
-        "description": "依綜合分數排序，僅含近 20 日均成交值達 2,000 萬元以上的股票。",
+        "label": "多因子參考分（非推薦）",
+        "tier": "other",
+        "description": (
+            "依綜合分數排序，僅含近 20 日均成交值達 2,000 萬元以上的股票。"
+            "綜合分數把法人資金流向算 25%、融資增加算扣分，方向與研究結果相反；"
+            "長期回測輸給平均，僅供參考，不是推薦。"
+        ),
         "sort": "composite",
         "order": "desc",
         "filters": [_LIQUID_2E7],
@@ -71,8 +79,10 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "potential",
         "label": "潛力股",
+        "tier": "other",
         "description": (
             "法人近 60 個交易日持續淨買超、營收連續年增，依兩者的全市場排名排序。"
+            "長期回測輸給平均。"
             "這組條件是看過歷史回測後才訂的，過去的成績會偏樂觀，之後的表現見選股頁的「過去表現」；"
             "股價是否已經上漲不在條件內。"
         ),
@@ -96,9 +106,11 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "potential_early",
         "label": "潛力股・近月未漲",
+        "tier": "other",
         "description": (
             "潛力股的條件（法人近 60 個交易日持續淨買超、營收連續年增），"
             "再加上近 20 個交易日漲跌在 ±8% 以內：想在近一個月還沒漲之前先看到名單時用。"
+            "長期回測輸給平均。"
             "多數入選股票前 60 日仍已有漲幅；連 60 日都沒漲的，過去並沒有比較好。"
             "這組條件是看過歷史回測後才訂的，過去的成績會偏樂觀，之後的表現見選股頁的「過去表現」。"
         ),
@@ -123,6 +135,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "money_flow",
         "label": "資金流入",
+        "tier": "other",
         "description": "法人 20 日淨買超佔成交量為正，依資金流向分數排序。",
         "sort": "flow",
         "order": "desc",
@@ -139,6 +152,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "quiet_accumulation",
         "label": "資金緩步流入",
+        "tier": "other",
         "description": (
             "法人近 60 個交易日有 55% 以上的日子淨買超、60 日合計淨買超，"
             "且近 20 日股價漲跌幅在 ±8% 內，依緩步流入分數排序。"
@@ -164,6 +178,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "big_holder_increase",
         "label": "大戶增持",
+        "tier": "data",
         "description": (
             "400 張以上大戶持股比例較比較週上升，依增加幅度排序。集保股權分散表為週資料，"
             "歷史自 2026-11-20 起才開始累積，第二週資料出現前此清單為空。"
@@ -183,6 +198,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "momentum",
         "label": "強勢動能",
+        "tier": "other",
         "description": "均線多頭排列（收盤價 > 20 日 > 60 日 > 120 日均線），依動能分數排序。",
         "sort": "momentum",
         "order": "desc",
@@ -199,6 +215,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "revenue_growth",
         "label": "營收成長",
+        "tier": "other",
         "description": "最新月營收年增率達 20% 以上，依最新月營收年增率排序。",
         "sort": "revenue_yoy_pct",
         "order": "desc",
@@ -215,6 +232,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "revenue_surprise",
         "label": "營收驚奇",
+        "tier": "recommended",
         "description": (
             "最新月營收年增相對公司自己過去 12 個月有多反常、營收相對前 12 個月高點、"
             "5 日報酬與距 52 週高點四項排名平均，且近 20 日均成交值 5,000 萬元以上。"
@@ -236,6 +254,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "chip_momentum",
         "label": "強勢籌碼",
+        "tier": "recommended",
         "description": (
             "60 日報酬高、股價接近 52 週高點、近 3 個月營收年增、近 20 日融資增加量佔成交量高、"
             "自營商近 60 日買超佔成交量高，五項排名平均，且近 20 日均成交值 5,000 萬元以上。"
@@ -258,6 +277,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "value_yield",
         "label": "低估值高殖利率",
+        "tier": "other",
         "description": (
             "本益比位於自身近一年 30% 分位以下、殖利率 4% 以上、近四季 EPS 為正，"
             "且近 20 日均成交值 1,000 萬元以上，依估值分數排序。"
@@ -284,6 +304,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "earnings_growth",
         "label": "獲利成長",
+        "tier": "other",
         "description": (
             "最新單季 EPS 年增 20% 以上、近 3 月營收年增 10% 以上、"
             "毛利率不低於去年同季，且近 20 日均成交值 1,000 萬元以上，依成長與獲利分數排序。"
@@ -308,6 +329,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "sbl_high_inst_buy",
         "label": "借券偏高且法人買超",
+        "tier": "data",
         "description": (
             "借券賣出餘額佔股本 2% 以上、法人 20 日淨買超、20 日報酬為正，"
             "依借券佔股本排序。僅陳列資料，借券與法人方向不代表後勢。"
@@ -331,6 +353,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "futures_oi_up",
         "label": "個股期貨未平倉增加",
+        "tier": "data",
         "description": "有個股期貨且全部契約未平倉量較 5 個交易日前增加 10% 以上，依增加幅度排序。",
         "sort": "futures_oi_change_5d_pct",
         "order": "desc",
@@ -349,6 +372,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "chip_transfer",
         "label": "籌碼換手（法人買、融資退）",
+        "tier": "data",
         "description": "法人 20 日淨買超且融資餘額減少，依法人買超佔成交量排序。",
         "sort": "inst_flow_ratio_20d",
         "order": "desc",
@@ -364,6 +388,7 @@ PRESETS: list[dict[str, Any]] = [
     {
         "key": "stable",
         "label": "低波動穩健",
+        "tier": "other",
         "description": "近 60 日報酬不為負，依穩定度分數排序。",
         "sort": "stability",
         "order": "desc",
