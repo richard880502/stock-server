@@ -389,13 +389,13 @@ run). Its state is read on every sample date (about weekly): the first date it i
 sold (at the usual next-session close), the first date it is in again that date's list is bought,
 and the next change is on the starting week's usual date. Every purchase and sale pays its fee and
 tax. The test starts no earlier than the first sample date the average can be worked out; without
-index closes, or with closes that end more than 20 days before the newest sample date, the run
-fails with a message. The `horizons` table only reads the state on the day of purchase.
+index closes, or without one for the newest sample date, the run fails with a message; an older
+sample date without its own close keeps the state before it and `result.notes` names it. The `horizons` table only reads the state on the day of purchase.
 
 The rule's version is part of the fingerprint of a strategy with a `market_filter`, so a result of
 the older rule (above the average of the liquid-stock series on each of the last `confirm`
 sessions) is not returned for a new submission. Those runs stay readable, with
-`result.market_timing.rule_version` = 1; new ones have 2.
+`result.market_rule_version` null; new ones with a `market_filter` have 2.
 
 `market_filter.otherwise` (optional) is a defensive list held instead of cash while the filter
 fails: `{filters, sort, order, top_n, universe}`, checked like the main rule. It is renewed on
@@ -403,7 +403,8 @@ the usual dates while the filter stays off; its metrics count towards the histor
 needs. `result.latest_defensive_picks` is its list on the newest sample date.
 
 If the user already has a `done` run with the same rules (the fingerprint ignores name and
-rationale) computed on the current stored history, that run is returned instead of a new one.
+rationale) computed on the current stored history, that run is returned instead of a new one. A queued or
+running run with the same rules is returned too.
 
 ### `GET /api/v1/strategy-lab/runs?limit=&offset=`
 
@@ -421,7 +422,7 @@ average, and the verdict reads those averages.
 `{direction, start, end, market_return_pct, strategy_return_pct, excess_pct, strategy_min_pct,
 strategy_max_pct}`. The market series is the liquid universe, weighted by market value when at
 least 80% of it has one on every sample date and equally otherwise (`result.market_weighting`).
-`result.market_timing` (`latest_invested`, `rule_version`, and the averages `exits`, `reentries`,
+`result.market_timing` (`latest_invested`, and the averages `exits`, `reentries`,
 `cash_share`) is set when there is a market filter. Runs stored before these fields existed come back with
 `offsets` empty (and `phases` empty, or `periods` / `cash_periods` in `market_timing`).
 

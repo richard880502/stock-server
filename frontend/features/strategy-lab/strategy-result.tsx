@@ -25,7 +25,9 @@ import {
   LEVEL_TEXT,
   levelTone,
   STATUS_TEXT,
-  isOldTimingRule,
+  inSampleNote,
+  isOldMarketRule,
+  OLD_RULE_NOTE,
 } from "./describe";
 import { elapsedText, WAIT_ESTIMATE } from "./lab-logic";
 
@@ -386,6 +388,8 @@ export function StrategyNumbers({ result, name }: { result: StrategyResult; name
 
 /** One run from top to bottom: the goal, the rules, the waiting or failing state, the result. */
 export function StrategyRunView({ run }: { run: StrategyRun }) {
+  const oldRule = isOldMarketRule(run);
+  const inSample = inSampleNote(run.spec);
   return (
     <article className="lab-run">
       {run.goal && <p className="lab-goal">你的需求：{run.goal}</p>}
@@ -393,7 +397,8 @@ export function StrategyRunView({ run }: { run: StrategyRun }) {
         <StrategyRejected run={run} />
       ) : (
         <>
-          {run.spec && <StrategyRules spec={run.spec} oldTiming={isOldTimingRule(run.result?.market_timing)} />}
+          {run.spec && <StrategyRules spec={run.spec} oldTiming={oldRule} />}
+          {oldRule && <p className="note">{OLD_RULE_NOTE}</p>}
           {isPending(run.status) && (
             <p className="lab-status" role="status">
               {STATUS_TEXT[run.status]}：系統正在用固定的回測程式計算，通常{WAIT_ESTIMATE}，
@@ -406,6 +411,7 @@ export function StrategyRunView({ run }: { run: StrategyRun }) {
             </p>
           )}
           {run.status === "done" && run.verdict && <StrategyVerdictCard verdict={run.verdict} />}
+          {run.status === "done" && inSample && <p className="note">{inSample}</p>}
           {run.status === "done" && run.result && (
             <StrategyNumbers result={run.result} name={run.spec?.name} />
           )}

@@ -5,6 +5,7 @@ import type {
   MarketFilter,
   MarketTiming,
   OffsetResult,
+  StrategyRun,
   StrategyFilter,
   StrategySpec,
   StrategyStatus,
@@ -71,9 +72,23 @@ export function describeIndustries(industries: string[] | undefined): string | n
   return industries?.length ? `產業：${industries.join("、")}` : null;
 }
 
-/** True for a result computed before the lab used the same rule as the market card. */
-export function isOldTimingRule(timing: MarketTiming | null | undefined): boolean {
-  return !!timing && (timing.rule_version ?? 1) < 2;
+/** True for a finished run whose market filter was read before the lab used the market card's rule. */
+export function isOldMarketRule(run: Pick<StrategyRun, "spec" | "result">): boolean {
+  return !!run.spec?.market_filter && !!run.result && (run.result.market_rule_version ?? 1) < 2;
+}
+
+export const OLD_RULE_NOTE = "這是舊版擇時規則算出的結果，重新送出同樣的條件會用新規則重算。";
+
+/** Presets' scores whose rules were chosen after looking at the history the lab tests on. */
+const IN_SAMPLE_SORTS = new Set(["surprise", "chips", "potential"]);
+
+/** Said under the verdict when the test period is the one the ranking was designed on. */
+export function inSampleNote(spec: StrategySpec | null): string | null {
+  if (!spec) return null;
+  const sorts = [spec.sort, spec.market_filter?.otherwise?.sort];
+  return sorts.some((sort) => sort && IN_SAMPLE_SORTS.has(sort))
+    ? "這組排序條件是看過同一段歷史後才訂的，這個成績會偏樂觀，不能當成獨立驗證。"
+    : null;
 }
 
 /** The market-timing rule in words; `oldRule` words it as an older stored run applied it. */
@@ -151,13 +166,11 @@ export function describeOffsets(offsets: OffsetResult[] | undefined): string | n
 /** What the market filter did: exits and re-entries, or (older runs) periods in cash. */
 export function describeTiming(timing: MarketTiming, defended = false): string {
   const { exits, reentries, cash_share: share, periods, cash_periods: cash } = timing;
-  const older = isOldTimingRule(timing) ? "這是舊版擇時規則算出的結果，重新送出同樣的條件會用新規則重算。" : "";
   if (exits === null || exits === undefined) {
-    return `大盤擇時：${periods} 個持有期間中，有 ${cash} 期持有現金。${older}`;
+    return `大盤擇時：${periods} 個持有期間中，有 ${cash} 期持有現金。`;
   }
   return (
     `大盤擇時：平均出場 ${numberText(exits)} 次、重新進場 ${numberText(reentries ?? 0)} 次，` +
-    (defended ? "不符合期間改持防守名單。" : `持有現金的時間占 ${formatShare(share)}。`) +
-    older
+    (defended ? "不符合期間改持防守名單。" : `持有現金的時間占 ${formatShare(share)}。`)
   );
 }

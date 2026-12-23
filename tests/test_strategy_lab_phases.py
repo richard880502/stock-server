@@ -368,7 +368,8 @@ async def test_every_sample_date_holds_what_the_market_card_says(market) -> None
     closes = await store_index(repo, DAYS, noise)
     rule = spec_of(market_filter={**TIMING, "window": 60}).market_filter
     days = await repo.panel_days(report.id)
-    states = await StrategyBacktest(repo)._timing_states(rule, days)
+    states, carried = await StrategyBacktest(repo)._timing_states(rule, days)
+    assert carried == []
     card = {
         day: market_timing("TW", [item for item in closes if item[0] <= day]).state for day in days
     }
@@ -383,7 +384,7 @@ async def test_one_close_below_does_not_sell_and_one_above_does_not_buy(market) 
 
     async def latest(tail: list[float]) -> bool:
         await store_index(repo, DAYS, base + tail)
-        states = await StrategyBacktest(repo)._timing_states(rule, [DAYS[-1]])
+        states, _ = await StrategyBacktest(repo)._timing_states(rule, [DAYS[-1]])
         return states[DAYS[-1]]
 
     assert await latest([0.001, 0.001, 0.001, -0.2])  # one close below: still holding
@@ -392,7 +393,7 @@ async def test_one_close_below_does_not_sell_and_one_above_does_not_buy(market) 
 
 
 @pytest.mark.parametrize(
-    ("kept", "message"), [(0, "沒有加權指數"), (SESSIONS - 30, "還沒更新"), (10, "還沒更新")]
+    ("kept", "message"), [(0, "沒有加權指數"), (SESSIONS - 1, "還沒更新"), (10, "還沒更新")]
 )
 async def test_a_market_filter_needs_the_index_closes(market, kept, message) -> None:
     repo, _report = market
@@ -400,6 +401,18 @@ async def test_a_market_filter_needs_the_index_closes(market, kept, message) -> 
     with pytest.raises(PanelUnavailable, match=message):
         await StrategyBacktest(repo).run(spec_of(market_filter=TIMING))
     assert (await StrategyBacktest(repo).run(spec_of())).result.market_timing is None
+
+
+async def test_a_sample_date_without_an_index_close_is_named(market) -> None:
+    repo, report = market
+    days = await repo.panel_days(report.id)
+    spec = spec_of(market_filter=TIMING)
+    assert not any("沿用" in note for note in (await StrategyBacktest(repo).run(spec)).result.notes)
+    missing = days[-3]
+    for key in [key for key, row in repo.index_closes.items() if row.trading_date == missing]:
+        del repo.index_closes[key]
+    notes = (await StrategyBacktest(repo).run(spec)).result.notes
+    assert any("沿用" in note and missing.isoformat() in note for note in notes)
 
 
 async def test_an_index_history_too_short_for_the_average_is_refused(market) -> None:
@@ -410,24 +423,39 @@ async def test_an_index_history_too_short_for_the_average_is_refused(market) -> 
 
 
 async def test_a_result_of_the_old_timing_rule_is_recomputed(market) -> None:
-    repo, _report = market
+    repo, report = market
     lab = StrategyLab(repo)
     raw = {**GOOD_SPEC, "market_filter": TIMING}
     first = await lab.submit(ME, raw)
     assert await run_next_strategy(repo)
     done = await lab.get(ME, first.id)
-    assert done.result.market_timing.rule_version == 2
+    assert done.result.market_rule_version == 2
     assert (await lab.submit(ME, raw)).id == first.id  # the same rules: the stored answer
 
     # As stored by the old rule: the fingerprint of the conditions alone, no version recorded.
     record = repo.strategy_runs[first.id]
     old_result = dict(record.result)
-    old_result["market_timing"] = {
-        key: value for key, value in old_result["market_timing"].items() if key != "rule_version"
-    }
+    del old_result["market_rule_version"]
     repo.strategy_runs[first.id] = record.model_copy(
         update={"fingerprint": "of-the-old-rule", "result": old_result}
     )
-    assert (await lab.get(ME, first.id)).result.market_timing.rule_version == 1
+    assert (await lab.get(ME, first.id)).result.market_rule_version is None
     again = await lab.submit(ME, raw)
     assert again.id != first.id and again.status == "queued"
+
+    # An old worker answered the new submission during a deployment: also not reused.
+    record = repo.strategy_runs[again.id]
+    repo.strategy_runs[again.id] = record.model_copy(
+        update={"status": "done", "panel_batch": report.id, "result": old_result}
+    )
+    third = await lab.submit(ME, raw)
+    assert third.id != again.id and third.status == "queued"
+
+
+async def test_the_rule_version_is_recorded_without_a_curve(market, monkeypatch) -> None:
+    repo, _report = market
+    monkeypatch.setattr("quant_signal.application.strategy_lab.MIN_CURVE_PERIODS", 1000)
+    result = (await StrategyBacktest(repo).run(spec_of(market_filter=TIMING))).result
+    assert result.curve is None and result.market_timing is None
+    assert result.market_rule_version == 2
+    assert (await StrategyBacktest(repo).run(spec_of())).result.market_rule_version is None

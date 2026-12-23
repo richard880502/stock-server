@@ -88,8 +88,6 @@ export type MarketPhase = {
 
 export type MarketTiming = {
   latest_invested: boolean;
-  /** Version of the timing rule the run was computed with; missing or 1: the old rule. */
-  rule_version?: number;
   /** Averages over the starting weeks. */
   exits?: number | null;
   reentries?: number | null;
@@ -131,6 +129,8 @@ export type StrategyResult = {
   phases?: MarketPhase[];
   market_weighting?: "cap" | "equal" | null;
   market_timing?: MarketTiming | null;
+  /** Version of the market rule used; null or missing with a market filter: the old rule. */
+  market_rule_version?: number | null;
   /** Every starting week on its own; `curve` and `phases` are their average. */
   offsets?: OffsetResult[];
   /** The defensive list on the newest sample date (empty without a defensive rule). */

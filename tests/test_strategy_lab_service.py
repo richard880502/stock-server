@@ -168,26 +168,28 @@ async def test_an_oversized_or_absurd_manual_strategy_is_refused_briefly(market)
 async def test_the_same_rules_are_returned_from_the_finished_run_not_run_again(market) -> None:
     repo, report = market
     first = await lab(repo).submit(ME, GOOD_SPEC)
-    # while it is still queued the same rules make another run (nothing to return yet)
+    # while it waits or runs, the same rules are the same job: a second click adds nothing
     again = await lab(repo).submit(ME, {**GOOD_SPEC, "name": "換個名字"})
-    assert again.id != first.id
+    assert again.id == first.id
+    repo.strategy_runs[first.id].status = "running"
+    assert (await lab(repo).submit(ME, GOOD_SPEC)).id == first.id
+    repo.strategy_runs[first.id].status = "queued"
+    assert (await lab(repo).submit(YOU, GOOD_SPEC)).id != first.id  # not another user's
     assert await run_next_strategy(repo, clock=lambda: NOW) is True
     assert await run_next_strategy(repo, clock=lambda: NOW) is True
     done = await lab(repo).get(ME, first.id)
     assert done.status == "done" and done.result is not None and done.verdict is not None
     same = await lab(repo).submit(ME, {**GOOD_SPEC, "name": "又換一個", "rationale": "x"})
-    assert same.id in {first.id, again.id} and same.status == "done"
+    assert same.id == first.id and same.status == "done"
     assert len(repo.strategy_runs) == 2
     # another user does not share it; different rules are a new run
-    other = await lab(repo).submit(YOU, GOOD_SPEC)
-    assert other.id not in {first.id, again.id}
+    assert (await lab(repo).submit(YOU, GOOD_SPEC)).id != first.id
     changed = await lab(repo).submit(ME, {**GOOD_SPEC, "top_n": 25})
-    assert changed.status == "queued" and changed.id not in {first.id, again.id}
+    assert changed.status == "queued" and changed.id != first.id
     # a result computed on an older batch is not reused
     repo.strategy_runs[first.id].panel_batch = uuid4()
-    repo.strategy_runs[again.id].panel_batch = uuid4()
     fresh = await lab(repo).submit(ME, GOOD_SPEC)
-    assert fresh.id not in {first.id, again.id}
+    assert fresh.id != first.id
     assert report.id  # the batch the reusable result must match
 
 
@@ -195,6 +197,7 @@ async def test_tried_before_counts_the_users_distinct_strategies(market) -> None
     repo, _ = market
     one = await lab(repo).submit(ME, GOOD_SPEC)
     two = await lab(repo).submit(ME, {**GOOD_SPEC, "top_n": 10})
+    repo.strategy_runs[one.id].status = "failed"  # sent again after a failure
     same_as_one = await lab(repo).submit(ME, {**GOOD_SPEC, "name": "同條件"})
     assert (one.tried_before, two.tried_before) == (0, 1)
     assert same_as_one.tried_before == 2  # two distinct strategies were already there

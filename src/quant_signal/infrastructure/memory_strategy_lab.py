@@ -125,6 +125,18 @@ class MemoryStrategyLabMixin:
             return None
         return max(found, key=lambda r: (r.created_at, str(r.id))).model_copy(deep=True)
 
+    async def find_active_strategy_run(
+        self, user_id: UUID, fingerprint: str
+    ) -> StrategyRunRecord | None:
+        found = [
+            run
+            for run in self._sl_mine(user_id)
+            if run.status in ("queued", "running") and run.fingerprint == fingerprint
+        ]
+        if not found:
+            return None
+        return max(found, key=lambda r: (r.created_at, str(r.id))).model_copy(deep=True)
+
     async def claim_strategy_run(self, now: datetime) -> StrategyRunRecord | None:
         queued = [run for run in self.strategy_runs.values() if run.status == "queued"]
         if not queued:

@@ -78,6 +78,12 @@ class StrategyLabRepository(Protocol):
         """The user's newest ``done`` run with this fingerprint computed on ``batch``."""
         ...
 
+    async def find_active_strategy_run(
+        self, user_id: UUID, fingerprint: str
+    ) -> StrategyRunRecord | None:
+        """The user's newest queued or running run with this fingerprint."""
+        ...
+
     async def claim_strategy_run(self, now: datetime) -> StrategyRunRecord | None:
         """Oldest queued run -> running (``started_at = now``), skipping rows another worker
         holds; None when nothing is queued."""

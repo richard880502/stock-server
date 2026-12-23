@@ -118,7 +118,6 @@ class MarketTiming(BaseModel):
     """What the market filter did to the held list."""
 
     latest_invested: bool  # whether the rule holds stocks on the newest sample date
-    rule_version: int = 1  # ``MARKET_RULE_VERSION``; runs stored before it was recorded: 1
     # Averages over the starting weeks, the filter being read on every sample date.
     exits: float | None = None  # times the list was sold because the market turned
     reentries: float | None = None  # times it was bought back
@@ -165,7 +164,11 @@ class StrategyResult(BaseModel):
     # Empty and None for runs stored before these existed.
     phases: list[MarketPhase] = Field(default_factory=list)
     market_weighting: Literal["cap", "equal"] | None = None  # how the market series is weighted
-    market_timing: MarketTiming | None = None  # None when the strategy has no market filter
+    # None when the strategy has no market filter, or when there is no curve.
+    market_timing: MarketTiming | None = None
+    # ``MARKET_RULE_VERSION`` the filter was read with. None without a filter, and on runs
+    # stored before it was recorded (the old rule).
+    market_rule_version: int | None = None
     # Every starting week on its own; ``curve`` and ``phases`` are their average. Empty for
     # runs stored before this.
     offsets: list[OffsetResult] = Field(default_factory=list)

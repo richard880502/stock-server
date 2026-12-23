@@ -68,7 +68,7 @@ from quant_signal.quant.market_phases import (
     market_series,
     zigzag,
 )
-from quant_signal.quant.market_position import MAX_GAP, unbroken_tail
+from quant_signal.quant.market_position import unbroken_tail
 from quant_signal.quant.market_timing import holding_by_session
 from quant_signal.quant.panel_history import min_history_dates, window_start
 from quant_signal.quant.screener import FACTOR_LABELS, METRICS, SCORE_KEYS, VERSION
@@ -664,10 +664,11 @@ class StrategyBacktest:
                 ]
 
         timing_states: dict[date, bool] = {}
+        carried: list[date] = []
         if spec.market_filter is not None:
             # Like a metric that starts late: the test begins on the first sample date the
             # moving average can be worked out.
-            timing_states = await self._timing_states(spec.market_filter, days)
+            timing_states, carried = await self._timing_states(spec.market_filter, days)
             ready = next((i for i, day in enumerate(days) if day in timing_states), len(days))
             if ready > first:
                 first = ready
@@ -733,18 +734,25 @@ class StrategyBacktest:
             limits,
             benchmarks,
             frozenset(day for day in days[first:] if not timing_states.get(day, True)),
+            [day for day in carried if day >= days[first]],
         )
         return BacktestOutcome(result=outcome[0], verdict=outcome[1], batch=batch)
 
-    async def _timing_states(self, rule: Any, days: Sequence[date]) -> dict[date, bool]:
+    async def _timing_states(
+        self, rule: Any, days: Sequence[date]
+    ) -> tuple[dict[date, bool], list[date]]:
         """Whether the market rule holds stocks after the close of each sample date it can be
-        worked out on. It reads the TAIEX closes exactly as the market card does: the newest
-        unbroken run from its beginning, because the rule remembers which side it is on."""
+        worked out on, and which of those dates have no index close of their own (they keep the
+        state of the last close before them). It reads the TAIEX closes exactly as the market
+        card does: the newest unbroken run from its beginning, because the rule remembers which
+        side it is on."""
         rows = await self.repository.list_index_closes(TIMING_INDEX, end=days[-1])
         history = unbroken_tail([(row.trading_date, row.close) for row in rows])
         if not history:
             raise PanelUnavailable("目前沒有加權指數收盤資料，無法回測大盤擇時，請稍後再試")
-        if days[-1] - history[-1][0] > MAX_GAP:
+        # A sample date is a trading day, so its close must be there. Any older state could be
+        # wrong, and a finished run is handed back as it is until the next factor study.
+        if history[-1][0] < days[-1]:
             raise PanelUnavailable("加權指數收盤資料還沒更新到最新取樣日，請稍後再試")
         dates = [day for day, _ in history]
         holding = holding_by_session(
@@ -759,7 +767,8 @@ class StrategyBacktest:
         }
         if not states:
             raise PanelUnavailable("加權指數歷史不夠長，算不出大盤均線，請縮短均線天數")
-        return states
+        known = set(dates)
+        return states, [day for day in states if day not in known]
 
     async def _allowed(
         self, universe: str, industries: tuple[str, ...] = ()
@@ -809,6 +818,7 @@ class StrategyBacktest:
         limits: Sequence[StrategyLimit] = (),
         benchmarks: dict[int, np.ndarray] | None = None,
         cash_days: frozenset[date] = frozenset(),
+        carried: Sequence[date] = (),
     ) -> tuple[StrategyResult, Verdict]:
         """``days`` is the whole stored history and ``measures`` aligns with it; the strategy
         is tested from ``days[first]`` on (the dates before it hold no list)."""
@@ -904,10 +914,12 @@ class StrategyBacktest:
                 *STRATEGY_NOTES,
                 period_note(tested[0], tested[-1]),
                 *_extra_notes(spec, weighting, bool(phases)),
+                *_carried_note(carried),
             ],
             phases=phases,
             market_weighting=weighting if phases else None,
             market_timing=timing,
+            market_rule_version=None if spec.market_filter is None else MARKET_RULE_VERSION,
         )
         held = next((h for h in horizons if h.horizon == spec.hold_sessions), None)
         verdict = judge(
@@ -1031,7 +1043,6 @@ def _phases(sessions: list[date], levels: np.ndarray, runs: Offsets) -> list[Mar
 def _timing(runs: Offsets, latest_invested: bool) -> MarketTiming:
     return MarketTiming(
         latest_invested=latest_invested,
-        rule_version=MARKET_RULE_VERSION,
         exits=_mean([item.exits for item in runs.items]),
         reentries=_mean([item.reentries for item in runs.items]),
         cash_share=_mean([item.cash_share for item in runs.items]),
@@ -1069,6 +1080,22 @@ def _extra_notes(spec: StrategySpec, weighting: str, phased: bool) -> list[str]:
             "只看買進當天的狀態。"
         )
     return notes
+
+
+def _carried_note(carried: Sequence[date]) -> list[str]:
+    if not carried:
+        return []
+    shown = "、".join(day.isoformat() for day in carried[:3])
+    more = f"等 {len(carried)} 個取樣日" if len(carried) > 3 else ""
+    return [f"{shown}{more}缺加權指數收盤，大盤擇時沿用前一個有資料日的狀態。"]
+
+
+def _old_market_rule(spec: StrategySpec, run: StrategyRunRecord) -> bool:
+    """True when a stored result read the market filter by an older rule. While a deployment is
+    under way the old worker can still store one under the new fingerprint."""
+    if spec.market_filter is None:
+        return False
+    return ((run.result or {}).get("market_rule_version") or 1) < MARKET_RULE_VERSION
 
 
 def _label(key: str) -> str:
@@ -1249,8 +1276,12 @@ class StrategyLab:
         fingerprint = spec.fingerprint()
         assert state.batch is not None
         same = await self.repository.find_done_strategy_run(user_id, fingerprint, state.batch)
-        if same is not None:
+        if same is not None and not _old_market_rule(spec, same):
             return self._to_run(same)
+        # Sent again while it waits or runs (a second click): the same job, not another one.
+        waiting = await self.repository.find_active_strategy_run(user_id, fingerprint)
+        if waiting is not None:
+            return self._to_run(waiting)
         await self._check_limits(user_id)
         run = StrategyRunRecord(
             id=uuid.uuid4(),

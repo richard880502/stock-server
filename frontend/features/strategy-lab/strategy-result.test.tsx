@@ -412,11 +412,36 @@ describe("StrategyNumbers", () => {
   });
 });
 
+describe("what a result must admit", () => {
+  const view = (spec: StrategySpec, result: Partial<StrategyResult> = {}) =>
+    renderToStaticMarkup(
+      createElement(StrategyRunView, { run: run({ spec, result: { ...RESULT, ...result }, verdict: VERDICT }) }),
+    );
+  const filtered: StrategySpec = { ...SPEC, market_filter: { kind: "index_above_ma", window: 60, confirm: 3 } };
+
+  it("marks a result of the old market rule, also one without a curve", () => {
+    for (const result of [{}, { curve: null, market_timing: null }]) {
+      const html = view(filtered, result);
+      expect(html).toContain("大盤擇時（舊版規則）");
+      expect(html).toContain("重新送出同樣的條件會用新規則重算");
+    }
+    expect(view(filtered, { market_rule_version: 2 })).not.toContain("舊版");
+    expect(view(SPEC)).not.toContain("舊版");
+  });
+
+  it("says when the ranking was designed on the same history", () => {
+    for (const sort of ["surprise", "chips", "potential"]) {
+      expect(view({ ...SPEC, sort })).toContain("不能當成獨立驗證");
+    }
+    expect(view(SPEC)).not.toContain("不能當成獨立驗證");
+  });
+});
+
 describe("market phases, universe and timing", () => {
   const timed: StrategyResult = {
     ...RESULT,
     market_weighting: "equal",
-    market_timing: { exits: 2.5, reentries: 2, cash_share: 0.25, latest_invested: false, rule_version: 2 },
+    market_timing: { exits: 2.5, reentries: 2, cash_share: 0.25, latest_invested: false },
     offsets: [-1, 1].map((offset) => ({
       offset: offset > 0 ? 1 : 0,
       first_trade: "2025-01-02",

@@ -6,7 +6,6 @@ import {
   describeFilter,
   describeMarketFilter,
   describeRanking,
-  describeTiming,
   formatAmount,
   formatShare,
   formatSignedPct,
@@ -170,10 +169,7 @@ describe("market timing wording", () => {
     );
   });
 
-  it("marks a result of the old rule", () => {
-    const stored = { latest_invested: true, exits: 2, reentries: 1, cash_share: 0.5 };
+  it("words the old rule", () => {
     expect(describeMarketFilter(rule, true)).toContain("舊版規則");
-    expect(describeTiming(stored)).toContain("舊版擇時規則");
-    expect(describeTiming({ ...stored, rule_version: 2 })).not.toContain("舊版");
   });
 });
