@@ -22,8 +22,12 @@ from typing import Any
 import numpy as np
 
 from quant_signal.application.holders_data import trading_session_open
-from quant_signal.application.playbook import packaged_rulebooks, rank_setup, review_days
-from quant_signal.application.screener import snapshot_value
+from quant_signal.application.playbook import (
+    liquid_symbols,
+    packaged_rulebooks,
+    rank_setup,
+    review_days,
+)
 from quant_signal.application.strategy_lab import (
     Market,
     MarketCache,
@@ -37,7 +41,7 @@ from quant_signal.quant.market_position import unbroken_tail
 from quant_signal.quant.playbook_odds import evidence_grade, summarize, with_baseline
 from quant_signal.quant.playbook_replay import History
 from quant_signal.quant.playbook_replay import replay as replay_rulebook
-from quant_signal.quant.strategy_panel import PanelRow, decode_day
+from quant_signal.quant.strategy_panel import decode_day
 
 logger = logging.getLogger(__name__)
 
@@ -102,16 +106,6 @@ async def _exposure(
     return out
 
 
-def _liquid(rows: Sequence[PanelRow], min_turnover: float) -> tuple[str, ...]:
-    """What the baseline buys: every stock the rulebook's lists could have held."""
-    out = []
-    for row in rows:
-        turnover = snapshot_value(row, "avg_turnover_20d")
-        if turnover is not None and turnover >= min_turnover and "disposition" not in row.flags:
-            out.append(row.symbol)
-    return tuple(out)
-
-
 def _add_day(todo: Sequence[_Inputs], day: date, payload: bytes, known: set[str]) -> None:
     """Keep the ranks and liquid symbols of one stored snapshot; the rows are dropped.
     ``known`` are the rulebooks (ids with version) whose market rule can be told that day."""
@@ -137,7 +131,7 @@ def _add_day(todo: Sequence[_Inputs], day: date, payload: bytes, known: set[str]
                 for rule in rulebook.avoid
             )
         )
-        inputs.universe[day] = _liquid(rows, rulebook.min_turnover)
+        inputs.universe[day] = tuple(liquid_symbols(rulebook, rows))
 
 
 def _odds_sets(

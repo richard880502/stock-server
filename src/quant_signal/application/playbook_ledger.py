@@ -35,11 +35,11 @@ from quant_signal.application.playbook import (
     _Context,
     _Reader,
     entry_review_days,
+    liquid_symbols,
     review_days,
 )
 from quant_signal.application.playbook_ports import UNFINISHED_STATES
 from quant_signal.application.ports import QuantRepository
-from quant_signal.application.screener import snapshot_value
 from quant_signal.domain.playbook import (
     Book,
     MaBreakExit,
@@ -327,11 +327,7 @@ class PlaybookLedger:
             payload = {}
             if review:
                 context = await context_of(day)
-                payload["universe"] = sorted(
-                    symbol
-                    for symbol, row in context.rows.items()
-                    if (snapshot_value(row, "avg_turnover_20d") or 0) >= rulebook.min_turnover
-                )
+                payload["universe"] = liquid_symbols(rulebook, list(context.rows.values()))
             await repo.save_playbook_day(
                 PlaybookDay(
                     rulebook_id=marker,

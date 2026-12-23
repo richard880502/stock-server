@@ -14,6 +14,7 @@ from test_playbook_service import (
     A,
     B,
     C,
+    D,
     World,
     at,
     book,
@@ -275,3 +276,14 @@ async def test_the_newest_session_waits_for_its_index_close():
     w.sessions = [d for d in w.sessions if d <= START]
     await run(w, START)
     assert {t.symbol for t in trades(w)} == {A, B}
+
+
+async def test_the_baseline_leaves_out_the_same_stocks_as_the_history():
+    w = await world()
+    await w.set_snapshot(
+        START,
+        {C: {"flags": ["disposition"]}, D: {"metrics": {"avg_turnover_20d": 1e6}}},
+    )
+    await run(w, START)
+    marked = await w.repo.get_playbook_day(marker_id(w.book.id), 1, START)
+    assert marked.payload["universe"] == sorted(set(STOCKS) - {C, D})

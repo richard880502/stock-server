@@ -176,6 +176,18 @@ def rank_setup(
     return {row.symbol: position for position, row in enumerate(ordered, 1)}
 
 
+def liquid_symbols(rulebook: Rulebook, rows: Sequence[MarketFactorSnapshot]) -> list[str]:
+    """What the baseline buys on a review day, in history and in the live record alike: every
+    stock with the rulebook's minimum turnover, without 處置股 (no preset lists those)."""
+    return sorted(
+        row.symbol
+        for row in rows
+        if (turnover := snapshot_value(row, "avg_turnover_20d")) is not None
+        and turnover >= rulebook.min_turnover
+        and "disposition" not in row.flags
+    )
+
+
 def _inputs_present(setup: RulebookSetup, row: MarketFactorSnapshot) -> bool:
     preset = PRESET_BY_KEY[setup.preset]
     keys = [preset["sort"], *preset.get("requires", [])]
