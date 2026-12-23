@@ -56,10 +56,11 @@
   background: var(--surface);
 }
 
-.lab-verdict-good { border-left-color: var(--tone-up, currentColor); }
-.lab-verdict-warn { border-left-color: var(--tone-flat, currentColor); }
-.lab-verdict-bad { border-left-color: var(--tone-down, currentColor); }
-.lab-verdict-muted { border-left-color: var(--text-3); }
+/* Verdicts use status colours, never red / green: those mean a price went up or down. */
+.lab-verdict-good { border-left-color: var(--accent); }
+.lab-verdict-warn { border-left-color: var(--warn); }
+.lab-verdict-bad { border-left-color: var(--text-3); }
+.lab-verdict-muted { border-left-color: var(--text-3); border-left-style: dashed; }
 
 .lab-badge {
   display: inline-flex;
@@ -73,9 +74,12 @@
   color: var(--text-2);
 }
 
-.lab-badge-good { color: var(--tone-up, currentColor); border-color: currentColor; }
-.lab-badge-warn { color: var(--tone-flat, currentColor); border-color: currentColor; }
-.lab-badge-bad { color: var(--tone-down, currentColor); border-color: currentColor; }
+.lab-badge-good,
+.lab-verdict-good .lab-badge { color: var(--accent); border-color: currentColor; }
+.lab-badge-warn,
+.lab-verdict-warn .lab-badge { color: var(--warn); border-color: currentColor; }
+.lab-badge-bad,
+.lab-verdict-bad .lab-badge { color: var(--text-3); border-color: currentColor; }
 .lab-badge-muted { color: var(--text-3); border-color: var(--border); }
 
 /* ---- Checks & caveats --------------------------------------------------- */
@@ -198,7 +202,7 @@
 }
 
 .lab-status-bad {
-  color: var(--tone-down, currentColor);
+  color: var(--warn);
 }
 
 /* ---- History ------------------------------------------------------------ */
