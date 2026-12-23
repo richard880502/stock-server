@@ -93,6 +93,7 @@ PRESET_DESIGNED_ON = {
     "potential": date(2026, 12, 5),
     "potential_early": date(2026, 12, 7),
     "revenue_surprise": date(2026, 12, 23),
+    "chip_momentum": date(2026, 12, 23),
 }
 # The picks' own figures a preset record reports as "already risen when chosen": the horizon
 # they are stored under and the snapshot metric (a return over that many sessions, percent).

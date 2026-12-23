@@ -602,6 +602,7 @@ async def test_meta_lists_factors_metrics_presets_and_industries(repository) -> 
         "stability",
         "potential",
         "surprise",
+        "chips",
     }
     assert factors["flow"]["inputs"][0] == {"key": "inst_flow_ratio_20d", "weight": 0.255}
     assert factors["flow"]["kind"] == "score" and factors["flow"]["group"] == "score"
@@ -619,6 +620,7 @@ async def test_meta_lists_factors_metrics_presets_and_industries(repository) -> 
         "momentum",
         "revenue_growth",
         "revenue_surprise",
+        "chip_momentum",
         "value_yield",
         "earnings_growth",
         "sbl_high_inst_buy",
@@ -748,6 +750,7 @@ async def test_rest_routes_return_the_contract_shapes(repository, client) -> Non
         "stability",
         "potential",
         "surprise",
+        "chips",
     }
 
     ranged = client.get(

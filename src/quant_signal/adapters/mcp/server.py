@@ -201,6 +201,7 @@ async def screen_market(
         "momentum",
         "revenue_growth",
         "revenue_surprise",
+        "chip_momentum",
         "chip_transfer",
         "stable",
     ]
@@ -223,8 +224,8 @@ async def screen_market(
     ``{"key": "trend_aligned", "equals": true}`` for boolean metrics (``equals: false`` and
     non-numeric or non-finite bounds are rejected with an ``error`` field); ``sort`` is a score
     (composite, momentum, trend, flow, accumulation, fundamental, value, stability, potential,
-    surprise) or a numeric metric key. 處置股 are excluded. Money-flow values are in lots (張).
-    An empty result with snapshot_pending=true means no snapshot has been computed yet.
+    surprise, chips) or a numeric metric key. 處置股 are excluded. Money-flow values are in lots
+    (張). An empty result with snapshot_pending=true means no snapshot has been computed yet.
     """
     try:
         numeric, flags = parse_filter_specs(filters)
