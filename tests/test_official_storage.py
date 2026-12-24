@@ -128,6 +128,8 @@ async def test_active_risk_flags_window_and_symbol_filter() -> None:
     assert {f.symbol for f in await repo.active_risk_flags(at)} == {"2330.TW", "6488.TWO"}
     assert [f.symbol for f in await repo.active_risk_flags(at, ["6488.TWO"])] == ["6488.TWO"]
     assert await repo.active_risk_flags(at, []) == []
+    ahead = await repo.active_risk_flags(at, upcoming=True)
+    assert {f.symbol for f in ahead} == {"2330.TW", "6488.TWO", "2317.TW"}
     # The end date is inclusive in Taipei time: 23:00 on the 13th is in, 00:30 on the 14th is out.
     in_window = await repo.active_risk_flags(datetime(2026, 11, 13, 15, 0, tzinfo=UTC))
     assert "2330.TW" in {f.symbol for f in in_window}
@@ -291,3 +293,10 @@ async def test_postgres_statements_compile_with_point_in_time_filters() -> None:
     reads = session.sql[:4]
     assert all("available_at <=" in sql and "row_number()" in sql for sql in reads)
     assert any("ON CONFLICT DO NOTHING" in sql for sql in session.sql)
+
+    session.sql.clear()
+    await repo.active_risk_flags(D2, ["2330.TW"])
+    await repo.active_risk_flags(D2, ["2330.TW"], upcoming=True)
+    started, all_known = session.sql
+    assert "start_date <=" in started and "start_date <=" not in all_known
+    assert "available_at <=" in all_known and "end_date >=" in all_known

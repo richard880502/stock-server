@@ -1287,7 +1287,10 @@ class PlaybookService:
                 )
                 if "disposition" in row.flags:
                     until = disposition_until(
-                        await self.repository.active_risk_flags(as_of_cutoff(as_of), [symbol])
+                        await self.repository.active_risk_flags(
+                            as_of_cutoff(as_of), [symbol], upcoming=True
+                        ),
+                        as_of,
                     )
                     add_disposition_facts(sheet, until)
                     self._date_disposition(result, until)

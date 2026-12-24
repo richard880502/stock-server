@@ -357,13 +357,20 @@ def _month_end(period: str) -> date:
     return date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)
 
 
-def disposition_until(flags: Iterable[RiskFlag]) -> date | None:
-    """The last announced day of a 處置; None when no announcement gives one. The end date of
-    a 注意股 is filled in by the program, so it is never used."""
-    return max(
-        (flag.end_date for flag in flags if flag.kind == "disposition" and flag.end_date),
-        default=None,
+def disposition_until(flags: Iterable[RiskFlag], as_of: date) -> date | None:
+    """The last announced day of the 處置 running on ``as_of``, with every announced period that
+    follows it without a trading day between; None when no announcement gives one. The end date
+    of a 注意股 is filled in by the program, so it is never used."""
+    periods = sorted(
+        (flag.start_date, flag.end_date)
+        for flag in flags
+        if flag.kind == "disposition" and flag.end_date
     )
+    until = max((end for start, end in periods if start <= as_of <= end), default=None)
+    for start, end in periods:
+        if until is not None and start <= next_trading_day(until):
+            until = max(until, end)
+    return until
 
 
 def disposition_until_text(until: date) -> str:
@@ -459,8 +466,12 @@ def add_entry_facts(
     list, or an expired one) is left out."""
     common = {"source": RULE_SOURCE, "in_stats": True}
     if sessions_left is not None:
-        sheet.number(
-            "entry.sessions_left", "這次名單還有效", sessions_left, "個交易日", 0, **common
+        text = number_text(sessions_left, "個交易日", 0)
+        if sessions_left == 0:  # still valid today
+            text += "（今天是最後一個有效日）"
+        sheet.add(
+            "entry.sessions_left", "今天之後這次名單還有效", sessions_left, text,
+            unit="個交易日", **common,
         )
     for fact_id, label, day in (
         ("entry.valid_until", "這次名單有效到", valid_until),

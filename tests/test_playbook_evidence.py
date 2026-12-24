@@ -241,6 +241,13 @@ async def test_the_thresholds_and_dates_of_the_list_can_be_quoted():
     assert "entry.sessions_left" not in facts and "entry.valid_until" not in facts
 
 
+async def test_the_last_valid_day_of_a_list_does_not_read_as_expired():
+    verdict = await (await World(last=date(2026, 12, 17)).fill()).verdict(A)
+    left = by_id(verdict)["entry.sessions_left"]
+    assert (verdict.status, left.value, left.unit) == ("enter", 0, "個交易日")
+    assert left.text == "0 個交易日（今天是最後一個有效日）" and left.label.startswith("今天之後")
+
+
 def test_the_next_list_of_a_monthly_rulebook_is_after_the_revenue_deadline():
     monthly = book("revenue_hold_v1.json")
     reviews = [date(2026, 12, 4), date(2026, 12, 11)]
@@ -315,6 +322,25 @@ async def test_a_disposition_says_until_when():
     assert verdict.status == "avoid"
     text = verdict.avoid[0].text
     assert text.startswith("處置股不進場。目前公告到 12/29") and "下一次名單日" in text
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "known", "text"),
+    [
+        # Announced this evening: overlapping, or from the session after the current period.
+        (date(2026, 12, 21), date(2027, 1, 6), at(FRIDAY, 17), "目前公告到 1/6"),
+        (date(2026, 12, 28), date(2027, 1, 8), at(FRIDAY, 17), "目前公告到 1/8"),
+        (date(2026, 12, 21), date(2027, 1, 6), at(date(2026, 12, 19), 9), "目前公告到 12/24"),
+        (date(2027, 1, 4), date(2027, 1, 15), at(FRIDAY, 17), "目前公告到 12/24"),  # after a gap
+    ],
+)
+async def test_an_announced_extension_counts_before_it_starts(start, end, known, text):
+    world = await World().fill(rows=DISPOSED)
+    extension = flag(start_date=start, end=end, available_at=known)
+    await world.repo.upsert_risk_flags([flag(), extension])
+    verdict = await world.verdict(A)
+    assert by_id(verdict)["risk.disposition_until"].text == text
+    assert text in verdict.avoid[0].text
 
 
 async def test_a_disposition_without_a_date_is_missing_not_guessed():

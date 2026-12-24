@@ -86,7 +86,7 @@ class MemoryOfficialDataMixin:
         return sorted(result, key=lambda e: (-e.announced_at.timestamp(), e.symbol))
 
     async def active_risk_flags(
-        self, as_of: datetime, symbols: list[str] | None = None
+        self, as_of: datetime, symbols: list[str] | None = None, *, upcoming: bool = False
     ) -> list[RiskFlag]:
         self._official()
         wanted = {s.upper() for s in symbols} if symbols is not None else None
@@ -95,7 +95,8 @@ class MemoryOfficialDataMixin:
         for flag in latest_visible(self.risk_flags, _flag_key, as_of).values():
             if wanted is not None and flag.symbol not in wanted:
                 continue
-            if flag.start_date <= day and (flag.end_date is None or flag.end_date >= day):
+            started = upcoming or flag.start_date <= day
+            if started and (flag.end_date is None or flag.end_date >= day):
                 result.append(flag)
         return sorted(result, key=lambda f: (f.symbol, f.kind, f.start_date))
 

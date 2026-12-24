@@ -137,15 +137,17 @@ class OfficialDataRepositoryMixin:
         ]
 
     async def active_risk_flags(
-        self, as_of: datetime, symbols: list[str] | None = None
+        self, as_of: datetime, symbols: list[str] | None = None, *, upcoming: bool = False
     ) -> list[RiskFlag]:
         if symbols is not None and not symbols:
             return []
         cls = MarketRiskFlagRow
         day: date = as_of.astimezone(TAIPEI).date()
         inner = select(cls, self._rank(cls, FLAG_KEY, cls.revision.desc()).label("rn")).where(
-            cls.available_at <= as_of, cls.start_date <= day
+            cls.available_at <= as_of
         )
+        if not upcoming:
+            inner = inner.where(cls.start_date <= day)
         if symbols is not None:
             inner = inner.where(cls.symbol.in_([s.upper() for s in symbols]))
         ranked = inner.subquery()
