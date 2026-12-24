@@ -84,8 +84,9 @@ CALL_TIMEOUT_SECONDS = 75
 # An overloaded provider needs a moment before the judge, the last step, is asked again.
 JUDGE_RETRY_WAIT_SECONDS = 4
 WRITE_RETRY_WAITS = (0.5, 1.5)  # a stored step is tried once more after each
-# Below the 10 s a container gets to stop before it is killed.
-STOP_WAIT_SECONDS = 8
+# A container is killed 10 s after it is told to stop. The server first gives open connections
+# ``--timeout-graceful-shutdown`` seconds (compose files); both waits have to fit in.
+STOP_WAIT_SECONDS = 5
 # How long a failure is shown instead of an earlier finished debate.
 FAILURE_SHOWN_FOR = timedelta(minutes=10)
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -123,6 +124,8 @@ _READING = """
   名單門檻（rule.*）與名單日期（entry.*）。
   stands（成立）：至少引用一筆已驗證、而且支持自己這一方的資料。名次在 rule.top_n.* 以內只支持多方，
   在門檻以外只支持空方；風險標記為「是」或有除權息日才算支持。
+  句子引用了這檔股票自己的資料時，只看那些資料決定，旁邊的 market.*、odds.*、odds_ignored.*
+  只是背景，不會提高評等。
 """
 
 _WRITING_RULES = """
@@ -993,6 +996,10 @@ def _side_result(
             )
         claims.append(claim)
     usable = {c.id: c for c in claims if c.status == "accepted" and c.verdict != "rejected"}
+    # The market and the list's record are on the rule card already, so a claim resting on them
+    # alone is the strongest only of a side that has nothing usable on the stock itself.
+    generic = {names[item.draft.id] for item in found.claims if item.on_the_card}
+    usable = {i: c for i, c in usable.items() if i not in generic} or usable
     own = names.get(found.strongest) if found.strongest else None
     return DebateSide(
         claims=claims,
@@ -1003,9 +1010,8 @@ def _side_result(
 
 
 def _strongest(usable: dict[str, DebateClaim], picks: list[str | None]) -> str | None:
-    """The side's strongest reason: the judge's pick, then the side's own, unless another
-    claim was rated higher (a "weak" claim is never shown as strongest beside one that
-    "stands")."""
+    """The strongest of the ``usable`` claims: the judge's pick, then the side's own, unless
+    another of them was rated higher."""
     if not usable:
         return None
     rank = {"stands": 2, "weak": 1}
@@ -1062,12 +1068,13 @@ def _result(
 
 
 def _debate_rule(verdict: PlaybookVerdict) -> DebateRule:
-    values = {fact.id: fact.value for fact in verdict.facts}
+    facts = {fact.id: fact for fact in verdict.facts}
+    close, market = facts.get("price.close"), facts.get("market.state")
     return DebateRule(
         status=verdict.status,
         headline=verdict.headline,
-        close=values.get("price.close"),
-        market_state=values.get("market.state"),
+        close=close.value if close else None,
+        market_state=market.text if market else None,  # ``debate_changes`` compares the text
     )
 
 

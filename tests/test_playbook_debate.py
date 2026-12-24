@@ -14,7 +14,7 @@ import httpx
 import pytest
 from test_playbook_service import FRIDAY, A, C, World, at
 
-from quant_signal.application import playbook_debate, playbook_debate_changes
+from quant_signal.application import playbook_debate
 from quant_signal.application.llm_analysis import (
     AnthropicClient,
     CompactPayload,
@@ -394,7 +394,7 @@ async def test_a_debate_of_an_earlier_conclusion_is_marked_then_makes_room():
     now[0] += timedelta(days=3)  # no time limit: what was paid for stays readable
     shown = await service.latest(world.repo, A)
     assert (shown.id, shown.status, shown.outdated) == (first.id, "done", True)
-    assert shown.changes == [playbook_debate_changes.RULE_NOT_STORED]
+    assert shown.changes == ["規則結論：等待 → 可進場"]
     assert shown.result == fresh.result  # nothing is written into the summary any more
     again = await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
     await playbook_debate.wait_for_runs()

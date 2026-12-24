@@ -10,7 +10,7 @@ from datetime import timedelta
 
 import pytest
 from test_playbook_debate import Model, Quota, debate, judge, make_world, service_for, side
-from test_playbook_service import FRIDAY, A, B, World, at
+from test_playbook_service import FRIDAY, STOCKS, A, B, World, at, stock_day
 
 from quant_signal.application import playbook_debate
 from quant_signal.application.llm_analysis import LLMProviderError
@@ -312,7 +312,79 @@ async def test_the_checked_sides_are_shown_while_the_judge_works(monkeypatch):
     go.set()
     await playbook_debate.wait_for_runs()
     done = await service.latest(world.repo, A)
-    assert done.preview is None and done.result.bull.claims[0].verdict == "stands"
+    # A claim on the bare close is capped at weak; the rank inside the list stands.
+    assert [c.verdict for c in done.result.bull.claims] == ["weak", "stands"]
+    assert done.preview is None
+
+
+async def test_the_preview_shows_the_claims_the_result_will_show():
+    """Same ids, texts and ceilings, whatever was dropped before the program numbered them."""
+    world = await make_world()
+    bull = side(
+        "X",
+        "大盤 {{market.state}} 有利",
+        "歷史勝率 {{odds.win_rate_pct}}",  # a second claim on the card alone: left out
+        "漲了三成",  # dropped
+        "名次 {{stock.rank.surprise}}",
+        strongest="X4",
+    )
+    judging, go = asyncio.Event(), asyncio.Event()
+
+    class Slow(Model):
+        async def complete_json(self, system_prompt, payload):
+            if system_prompt == playbook_debate.JUDGE_PROMPT:
+                judging.set()
+                await go.wait()
+            return await super().complete_json(system_prompt, payload)
+
+    model, quota = Slow(bull=[bull], ruling=[judge(strongest_bull=None)]), Quota()
+    service = service_for(world, model)
+    await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    await judging.wait()
+    preview = (await service.latest(world.repo, A)).preview
+    go.set()
+    await playbook_debate.wait_for_runs()
+    result = (await service.latest(world.repo, A)).result
+    # What the judge was sent and ruled on carries the same ids too.
+    sent = next(payload for role, payload in model.calls if role == "judge")
+    for name, ids in (("bull", ["B1", "B2"]), ("bear", ["S1", "S2"])):
+        early, final = getattr(preview, name), getattr(result, name)
+        assert [c.id for c in early.claims] == [c["id"] for c in sent[name]["claims"]] == ids
+        ruled = {"verdict": None, "reason": [], "ceiling_note": None}
+        assert [c.model_copy(update=ruled) for c in final.claims] == early.claims
+        assert early.concede == final.concede
+    assert [c.max_verdict for c in preview.bull.claims] == ["stands", "stands"]
+    assert preview.bull.strongest == result.bull.strongest == "B2"
+    assert {f.id for f in preview.facts} <= {f.id for f in result.facts}
+
+
+@pytest.mark.parametrize("abandoned", [False, True])
+async def test_a_row_claimed_again_gets_a_new_start_time(abandoned):
+    """The page tells a new run from the row it already showed by ``id`` or ``started_at``."""
+    world = await make_world()
+    now = [at(FRIDAY, 20)]
+    model = Model(ruling=[LLMProviderError("down")])
+    if abandoned:
+        model.gate = asyncio.Event()
+    quota = Quota()
+    service = service_for(world, model, clock=lambda: now[0])
+    first = await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    if abandoned:
+        await asyncio.sleep(0)
+    else:
+        await playbook_debate.wait_for_runs()
+    now[0] += timedelta(seconds=301 if abandoned else 1)
+    before = await service.latest(world.repo, A)
+    assert (before.id, before.status, before.started_at) == (first.id, "failed", first.started_at)
+    new = service_for(world, Model(), clock=lambda: now[0])
+    again = await new.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    assert (again.id, again.status, again.started_at) == (first.id, "running", now[0])
+    assert again.started_at > before.started_at
+    if abandoned:
+        model.gate.set()
+    await playbook_debate.wait_for_runs()
+    done = await new.latest(world.repo, A)
+    assert (done.id, done.status, done.started_at) == (first.id, "done", now[0])
 
 
 async def test_an_abandoned_run_shows_no_preview():
@@ -402,8 +474,10 @@ async def test_evidence_that_returns_to_the_debated_one_is_current_again():
 
 
 def _with_rule(world, debate_id, rule):
+    """``rule`` None: a row as it was stored before the rule conclusion was."""
     row = world.repo.playbook_debates[debate_id]
-    payload = {**row.payload, **({"rule": rule} if rule else {})}
+    payload = {name: value for name, value in row.payload.items() if name != "rule"}
+    payload |= {"rule": rule} if rule else {}
     world.repo.playbook_debates[debate_id] = row.model_copy(update={"payload": payload})
 
 
@@ -422,6 +496,42 @@ async def test_changed_evidence_is_listed_with_and_without_the_stored_rule(store
         assert shown.changes == ["規則結論：等待 → 可進場", "收盤：90 元 → 100 元"]
     else:
         assert shown.changes == [RULE_NOT_STORED]
+
+
+async def test_a_later_day_lists_what_changed_since_a_real_run():
+    """From the run's own stored result to the sentences: nothing is put in by hand."""
+    world = await World(market_up=False).fill()
+    await world.service.build_day(at(FRIDAY, 23))
+    bull = side(
+        "B", "名次 {{stock.rank.surprise}}", "最新名次 {{stock.rank_now.surprise}}"
+    )
+    old, _, _ = await debate(world, Model(bull=[bull]))
+    facts = {fact.id: fact for fact in (await world.verdict(A)).facts}
+    rule = old.result.rule
+    assert (rule.status, rule.close) == ("wait", facts["price.close"].value)
+    assert rule.market_state == facts["market.state"].text == "空手"
+
+    # The next Wednesday: the same list, a market back above its line, a rank that slipped.
+    wednesday = FRIDAY + timedelta(days=5)
+    later = await World(last=wednesday).fill()
+    await later.set_snapshot(wednesday, {A: {"score": 60.0}})
+    await later.repo.upsert_market_stock_days(
+        [stock_day(symbol, wednesday, close=112.5) for symbol in STOCKS]
+    )
+    await later.service.build_day(at(wednesday, 23))
+    later.repo.playbook_debates.update(world.repo.playbook_debates)
+    service = service_for(later, Model())
+    service.playbook = lambda repo: PlaybookService(
+        repo, rulebooks=[later.book], clock=lambda: at(wednesday, 23)
+    )
+    shown = await service.latest(later.repo, A)
+    assert (shown.id, shown.outdated, shown.result) == (old.id, True, old.result)
+    assert shown.changes == [
+        "規則結論：等待 → 可進場",
+        "大盤規則：空手 → 可進場",
+        "營收驚奇最新名次：第 1 名 → 第 5 名，掉出續抱範圍（前 3 名）",
+        "收盤：100 元 → 112.5 元",
+    ]
 
 
 async def test_the_program_names_each_kind_of_change():

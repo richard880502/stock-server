@@ -383,7 +383,9 @@ def test_rule_inputs_and_replayed_statistics_are_not_untested():
     for fact_id, text in (("odds.win_rate_pct", "43%"), ("market.state", "空手")):
         facts[fact_id] = fact(fact_id, text, text).model_copy(update={"in_stats": True})
     assert claim_check.ceiling(["odds.win_rate_pct"], facts) == "stands"
-    assert claim_check.ceiling(["market.state", "news.1"], facts) == "stands"
+    assert claim_check.ceiling(["market.state"], facts) == "stands"
+    # Beside something about the stock (here a headline) the market state is background.
+    assert claim_check.ceiling(["market.state", "news.1"], facts) == "weak"
     # A fact outside the rule stays untested, and a useless one stays useless.
     assert claim_check.ceiling(["price.close"], facts) == "weak"
     useless = facts["flow.trust_streak"].model_copy(update={"in_stats": True})

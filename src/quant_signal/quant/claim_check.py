@@ -280,7 +280,7 @@ _SENTENCE = re.compile(r"[^。！？；!?;\n]*[。！？；!?;\n]|[^。！？；
 _VERDICT_ORDER: dict[str, int] = {"rejected": 0, "weak": 1, "stands": 2}
 CEILING_REASONS: dict[str, str] = {
     "rejected": "只引用回測顯示沒有用的數據，程式判定不採用。",
-    "weak": "沒有引用支持這一方、又經過回測驗證的數據，程式判定最高只能算薄弱。",
+    "weak": "沒有引用支持這一方、又經過回測驗證的個股數據，程式判定最高只能算薄弱。",
 }
 
 
@@ -510,8 +510,16 @@ def _basis(fact_id: str, facts: Facts, side: Side | None) -> str:
     return fact.grade
 
 
+def _about_the_stock(fact_ids: Iterable[str]) -> list[str]:
+    """Those that say something of this stock: not the market, the list's record, or what is
+    only quoted beside other facts."""
+    return [f for f in fact_ids if not f.startswith((*_ON_THE_CARD, *_NEUTRAL_FACTS))]
+
+
 def ceiling(fact_ids: Collection[str], facts: Facts, side: Side | None = None) -> RulingVerdict:
-    """The best verdict a claim of ``side`` resting on these facts may get."""
+    """The best verdict a claim of ``side`` resting on these facts may get. In a claim about
+    the stock the market and the list's record are background and do not lift it."""
+    fact_ids = _about_the_stock(fact_ids) or fact_ids
     grades = {_basis(fact_id, facts, side) for fact_id in fact_ids} - {"neutral"}
     if grades == {"tested_useless"}:
         return "rejected"
@@ -536,8 +544,7 @@ def _only_on_the_card(draft: ClaimDraft) -> bool:
     ids = placeholder_ids(draft.text) or [
         *draft.facts, *(f for check in draft.checks for f in (check.left, check.right) if f)
     ]
-    ids = [fact_id for fact_id in ids if not fact_id.startswith(_NEUTRAL_FACTS)]
-    return bool(ids) and all(fact_id.startswith(_ON_THE_CARD) for fact_id in ids)
+    return not _about_the_stock(ids) and any(f.startswith(_ON_THE_CARD) for f in ids)
 
 
 def cap(verdict: RulingVerdict, limit: RulingVerdict) -> RulingVerdict:
@@ -549,6 +556,7 @@ class CheckedClaim:
     draft: ClaimDraft
     claim: DebateClaim  # carries the model's id
     ceiling: RulingVerdict
+    on_the_card: bool = False  # rests on the market or the list's record alone
 
 
 @dataclass
@@ -595,7 +603,7 @@ def check_claim(
         status="accepted" if accepted else "returned",
         max_verdict=limit if accepted else None,
     )
-    return CheckedClaim(draft, claim, limit), []
+    return CheckedClaim(draft, claim, limit, _only_on_the_card(draft)), []
 
 
 def check_side(output: DebaterOutput, facts: Facts, of: Side | None = None) -> CheckedSide:

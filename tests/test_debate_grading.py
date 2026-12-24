@@ -9,6 +9,7 @@ from importlib import resources
 import pytest
 from test_playbook_service import FRIDAY, ODDS
 
+from quant_signal.application import playbook_debate
 from quant_signal.application.playbook_evidence import (
     FactSheet,
     MarketState,
@@ -159,6 +160,37 @@ LISTED = {"surprise": 9, "chips": 10}
         # The market rule and the record count for both sides.
         ("bear", LISTED, "大盤規則目前為{{market.state}}。", "stands"),
         ("bull", LISTED, "歷史勝率為{{odds.win_rate_pct}}。", "stands"),
+        # 6526 B4, 2379 S4 and 2603 B1: the market or the record beside facts of the stock is
+        # background and lifts nothing.
+        (
+            "bull", LISTED,
+            "收盤{{price.close}}高於月線{{price.ma20}}，在大盤與均線距離為"
+            "{{market.distance_pct}}的環境下，個股走勢相對強勢，但後續走勢仍不確定。",
+            "weak",
+        ),
+        (
+            "bear", LISTED,
+            "歷史勝率為{{odds.win_rate_pct}}，中位數為{{odds.median_pct}}，"
+            "名單名次領先{{stock.rank.surprise}}仍有風險。",
+            "weak",
+        ),
+        (
+            "bull", {"chips": 20},
+            "強勢籌碼名單日名次為{{stock.rank.chips}}，符合名單條件；同類訊號的歷史勝率"
+            "{{odds.win_rate_pct}}高於打平勝率{{odds.breakeven_win_pct}}。",
+            "stands",
+        ),
+        # 1795 S2: a raised flag stands on its own.
+        (
+            "bear", {"flags": ("disposition",)},
+            "處置股欄位為「{{risk.disposition}}」，符合規則的避開條件，而大盤規則同時為"
+            "{{market.state}}。",
+            "stands",
+        ),
+        # The close or a date beside the market does not make it a claim on the stock.
+        ("bear", LISTED, "收盤{{price.close}}，大盤規則為{{market.state}}。", "stands"),
+        ("bear", LISTED, "大盤規則為{{market.state}}，名單還剩{{entry.sessions_left}}。", "stands"),
+        ("bull", LISTED, "投信連買{{flow.trust_streak}}，大盤規則為{{market.state}}。", "rejected"),
         # Useless data stays useless beside a price or a threshold.
         (
             "bull", LISTED,
@@ -245,3 +277,43 @@ def test_an_accepted_claim_is_kept_before_a_returned_one():
 def test_the_side_may_name_a_claim_that_was_left_out():
     side = checked_side(MARKET, RECORD, STRETCH, strongest="S2")
     assert side.strongest is None and side.reasons == []
+
+
+def test_a_claim_with_facts_only_in_its_list_gets_the_lowest_of_them():
+    draft = ClaimDraft(id="B1", text="走勢仍不確定。", facts=["market.state", "revenue.yoy"])
+    checked, _ = claim_check.check_claim(draft, facts_of(), "bull")
+    assert checked.ceiling == "weak" and not checked.on_the_card
+
+
+RANK_OUT = "強勢籌碼名單日名次只有{{stock.rank.chips}}，籌碼面沒有同步領先。"
+
+
+@pytest.mark.parametrize(
+    ("claims", "verdicts", "judge_pick", "own", "shown"),
+    [
+        # A wait day: the market claim stands, the one on this stock is only weak.
+        ((MARKET, STRETCH), ("stands", "weak"), "S1", "S1", "S2"),
+        # Among the claims on the stock: stands first, then the judge's pick, then its own.
+        ((MARKET, STRETCH, RANK_OUT), ("stands", "weak", "stands"), "S2", "S1", "S3"),
+        ((MARKET, STRETCH, STRETCH), ("stands", "weak", "weak"), "S3", "S2", "S3"),
+        ((MARKET, STRETCH, STRETCH), ("stands", "weak", "weak"), "S1", "S3", "S3"),
+        # The market claim only when nothing else is left.
+        ((MARKET, STRETCH), ("stands", "rejected"), "S2", "S2", "S1"),
+        ((MARKET,), ("stands",), "S1", "S1", "S1"),
+        ((MARKET, {"text": STRETCH, "checks": [{"left": "revenue.yoy", "op": "negative"}]}),
+         ("stands", None), "S1", "S2", "S1"),
+        ((MARKET, STRETCH), ("rejected", "rejected"), "S1", "S1", None),
+    ],
+)
+def test_the_strongest_claim_is_about_the_stock(claims, verdicts, judge_pick, own, shown):
+    side = checked_side(*claims, strongest=own, chips=132)
+    names = {item.draft.id: item.draft.id for item in side.claims}
+    judged = claim_check.CheckedJudge(
+        view="agree",
+        rulings={
+            f"S{n}": claim_check.CheckedRuling(verdict, [])
+            for n, verdict in enumerate(verdicts, 1)
+            if verdict
+        },
+    )
+    assert playbook_debate._side_result(side, names, judged, judge_pick).strongest == shown
