@@ -3,10 +3,12 @@ ceilings and banned words."""
 
 from __future__ import annotations
 
+import re
 from datetime import date
 
 import pytest
 
+from quant_signal.application.playbook_debate import BEAR_PROMPT, BULL_PROMPT, JUDGE_PROMPT
 from quant_signal.domain.playbook import (
     ClaimDraft,
     ComparisonDraft,
@@ -420,7 +422,14 @@ TRIAL_CLAIMS = [
 ]
 TRIAL_FACTS = FACTS | {
     f: fact(f, -3.0, "-3.0%", "%")
-    for f in ("odds.win_rate_pct", "odds.median_pct", "odds.worst_pct", "revenue.vs_12m_high")
+    for f in (
+        "odds.win_rate_pct",
+        "odds.mean_pct",
+        "odds.median_pct",
+        "odds.worst_pct",
+        "revenue.vs_12m_high",
+        "revenue.yoy",
+    )
 }
 
 
@@ -428,10 +437,6 @@ TRIAL_FACTS = FACTS | {
     "text",
     [
         *TRIAL_CLAIMS,
-        "這樣的一筆交易通常小賠",
-        "股價創近一年來新低",
-        "兩個回測的勝率都偏低",
-        "兩個回測結果方向一致",
         "條件通過不能說明沒有風險",
         "這不意味著沒有風險",
         "勝率偏高並非沒有風險",
@@ -518,3 +523,289 @@ def test_everyday_wording_that_is_no_quantity_or_promise_passes(text):
 )
 def test_the_new_wording_opens_no_way_around_the_scan(text):
     assert claim_check.scan_text(text, TRIAL_FACTS)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "這並不表示股價一定會跌，只是目前的勝算不高。",
+        "這並不代表股價一定會跌。",
+        "營收成長不等於股價一定會漲。",
+        "不能說明股價一定會跌。",
+        "目前沒有證據顯示這檔股票必然上漲，評為有保留。",
+        "不能因為營收成長就認為股價一定會上漲。",
+        "不代表進場沒有風險。",
+        "不表示這檔股票沒有風險。",
+        "不等於這檔股票沒有風險。",
+        "不能說這檔股票沒有風險。",
+        "並不意味著下檔沒有風險。",
+        "市場狀態空手，因此規則結論是等待，沒有理由推翻規則結論。",
+        "不能因此推翻規則結論。",
+        "並不推翻規則結論。",
+        "不構成推翻規則結論的理由。",
+        "不能因為營收成長就忽略規則條件。",
+        "不能因此忽略規則條件。",
+        "營收較前一年同期成長{{revenue.yoy}}，屬於實質成長。",
+        "沒有任何指標能保證獲利，{{odds.win_rate_pct}}的勝率也一樣。",
+        "沒有人能保證後續走勢。",
+        "未必保證股價會跟上。",
+        "不能因此忽略規則",
+        "不能因為名次高就忽略規則",
+        "不代表可以忽略規則",
+        "不應該忽略規則",
+        "不可以忽略規則",
+        "不宜忽略規則",
+        "不應忽略規則條件不成立的事實",
+        "不能忽略規則的進場條件不成立",
+        "不能被解讀為沒有風險",
+        "不能解釋為沒有風險",
+        "不能理解為沒有風險",
+        "不應該視為沒有風險",
+        "不能就此認為沒有風險",
+        "不代表完全沒有風險",
+        "不能證明後續沒有風險",
+        "不意味着沒有風險",
+        "代表一般的一筆交易並沒有賺到錢，中位數為{{odds.median_pct}}",
+        "典型一筆交易是小賠，中位數為{{odds.median_pct}}",
+        "平均一筆交易的報酬為{{odds.mean_pct}}",
+        "代表了典型的一筆交易是小賠，中位數為{{odds.median_pct}}",
+        "透過典型的一筆交易來看是小賠，中位數為{{odds.median_pct}}",
+        "一筆典型的交易是小賠，中位數為{{odds.median_pct}}",
+        "典型的一筆是小賠，中位數為{{odds.median_pct}}",
+        "典型的一筆歷史交易是小賠，中位數為{{odds.median_pct}}",
+        "最新營收創一年來新高，{{revenue.vs_12m_high}}，規模確實擴大。",
+        "營收已來到過去一年的高點附近，{{revenue.vs_12m_high}}。",
+        "營收創近一年內新高，{{revenue.vs_12m_high}}",
+        "營收創近一年内新高，{{revenue.vs_12m_high}}",
+        "營收為近一年最高水準，{{revenue.vs_12m_high}}",
+        "空方的兩點質疑都有數據支持，多方則只有一點站得住腳。",
+        "兩張名單的名次差距明顯，籌碼面並未同步支持。",
+        "代表最近一次公布的營收優於趨勢。",
+        "想出場時未必能一次賣完，流動性風險偏高。",
+        "無論如何不能忽略規則",
+        "任何論點都不足以推翻規則結論",
+        "未來不能說一定會漲",
+        "籌碼上看近期偏弱",
+        "大盤狀態對進場有利",
+    ],
+)
+def test_natural_denials_and_descriptions_pass(text):
+    assert claim_check.scan_text(text, TRIAL_FACTS) == []
+
+
+@pytest.mark.parametrize("quoted", ["", "，{{odds.median_pct}}、{{revenue.vs_12m_high}}"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Reported by the reviewers.
+        "股價上看近一年新高",
+        "股價目標是近一年新高",
+        "股價預計漲到近一年新高",
+        "股價可望再創近一年新高",
+        "股價將創近一年新高",
+        "股價還會跌到近一年新低",
+        "股價創近一年新高,動能強勁",
+        "外資持股比重創近一年新高",
+        "毛利率與每股盈餘同創近一年新高",
+        "融券餘額創近一年新高,軋空可期",
+        "三大法人買超創近一年新高",
+        "本益比處於近一年新低",
+        "面對這樣的籌碼,不能說必漲是空話",
+        "外資連續買超,不能說穩賺是空談",
+        "營收這麼強,不能說沒有風險是誇大",
+        "無法證明必漲是假的",
+        "不能說保證獲利是誇大其詞",
+        "不能說必漲毫無根據",
+        "無法說明不會跌的原因",
+        "無法說明必漲的原因",
+        "無法說明穩賺的原因",
+        "無法證明不會跌的假設有誤",
+        "這檔股票怎麼不能說穩賺",
+        "這檔絕非不能說穩賺",
+        "哪裡不能說必漲",
+        "怎會不能說必漲",
+        "目前沒有證據不能說沒有風險",
+        "絕非不能忽略規則,籌碼已經轉強",
+        "怎麼不能忽略規則",
+        "何必不能忽略規則",
+        "這次沒有不能忽略規則的顧慮",
+        "不能忽略規則已經過時,應以籌碼為準",
+        "不能忽略規則過於保守,目前進場更划算",
+        "不能忽略規則太死板,錯過行情的代價",
+        "不能無視規則已經失效",
+        "不能無視規則給的買進機會",
+        "不能忽略規則外的獲利機會",
+        "不能忽略規則以外的買進理由",
+        "不應忽略規則未涵蓋的上漲機會",
+        "不應忽略規則允許進場的訊號",
+        "不能說必漲,但也差不多了",
+        "不能說穩賺,但幾乎就是了",
+        "不能說保證獲利,不過實際上就是如此",
+        "不能說沒有風險,但風險幾乎為零",
+        "歷史樣本裡唯獨這樣的一筆交易賺錢,其餘都虧損",
+        "整體獲利全靠這樣的一筆交易撐起,其餘都虧損",
+        "全部歷史中就典型的一筆交易賺錢",
+        "規則執行至今才這樣的一筆交易賺錢",
+        "樣本不多,就這樣的一筆交易",
+        "典型的一筆交易會賺錢,勝算很高",
+        "多數情況下典型的一筆交易會賺",
+        "典型的一筆交易可望賺進可觀獲利",
+        "只剩兩個回測結果賺錢",
+        "只看到兩個回測結果賺錢",
+        "只找到兩個回測結果賺錢",
+        "歷史上只出現兩個回測結果賺錢",
+        "歷史樣本中不到兩個回測結果賺錢",
+        "至多兩個回測結果賺錢",
+        "至少兩個回測結果賺錢",
+        "股價近期兩個回測結果都守住季線",
+        "最近兩個回測結果都守住季線",
+        "近兩個回測結果都站穩季線",
+        "兩個回測勝率都高於大盤",
+        "兩個回測勝率都很高",
+        "兩個回測結果都顯示賺錢",
+        "有何不可忽略規則",
+        "有何不可無視規則",
+        "何嘗不可忽略規則",
+        "未嘗不可忽略規則",
+        "無不可忽略規則",
+        "絕非不能忽略規則",
+        "不會不能忽略規則",
+        "未嘗不能說沒有風險",
+        "恨不得忽略規則",
+        "巴不得忽略規則",
+        "不能忽略規則是迷思",
+        "不能忽略規則這種說法過於保守",
+        "不能忽略規則才怪",
+        "哪裡不能忽略規則",
+        "規則並未規定不能忽略規則",
+        "唯獨這樣的一筆交易賺錢",
+        "僅靠這樣的一筆交易獲利",
+        # Close relatives.
+        "不能說必漲。但也差不多了",
+        "不能說必漲,才怪",
+        "不能說必漲,對吧",
+        "不能說必漲、但也差不多",
+        "如果不能說必漲就怪了",
+        "以前不能說必漲",
+        "雖不能說必漲",
+        "不能說股價一定會跌的理由",
+        "不能說明為什麼不能說必漲",
+        "並非沒有證據顯示股價必漲",
+        "沒有證據顯示必漲是假的",
+        "不是沒有人能保證獲利",
+        "沒有人能保證不漲",
+        "未必保證獲利是假的",
+        "不代表不可以忽略規則",
+        "並非不代表可以忽略規則",
+        "應不應該忽略規則",
+        "可不可以忽略規則",
+        "不能忽略規則條件已經過時",
+        "不能忽略規則限制了獲利",
+        "沒有理由不推翻規則",
+        "並非沒有理由推翻規則",
+        "怎麼不能推翻規則",
+        "不構成推翻規則的障礙",
+        "不能因此推翻規則是錯的",
+        "只有平均一筆交易賺錢",
+        "典型的一筆交易將賺錢",
+        "營收可望創近一年新高",
+        "營收創近一年新低",
+        "營收創近一年新高可期",
+        "營收與股價創近一年新高",
+        "大盤跌兩點",
+        "目前進場更划算",
+        "股價目標是近一年高點",
+        "股價上看一年高點",
+        "誰不能說必漲",
+        "豈不能說必漲",
+        "為什麼不能忽略規則",
+        "憑什麼不能忽略規則",
+    ],
+)
+def test_holes_stay_closed_even_beside_the_facts(text, quoted):
+    reasons = claim_check.scan_text(text + quoted, TRIAL_FACTS)
+    assert any(r.startswith(("banned", "written-out")) for r in reasons)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "典型的一筆交易是小賠",
+        "營收創近一年新高",
+        "典型的一筆交易是小賠，{{revenue.vs_12m_high}}",
+        "營收創近一年新高，{{odds.median_pct}}",
+    ],
+)
+def test_wording_tied_to_a_fact_needs_that_fact(text):
+    assert any(r.startswith("written-out") for r in claim_check.scan_text(text, TRIAL_FACTS))
+
+
+@pytest.mark.parametrize(
+    "text",
+    # Real counts, periods and trading words: the prompt offers other wording instead.
+    [
+        "規則目前不建議進場，多方論點無法改變這個結論。",
+        "現在進場不符合規則條件，因為大盤狀態為{{market.state}}。",
+        "目前不適合進場。",
+        "大盤條件未通過，不宜進場。",
+        "依規則不應進場。",
+        "規則不允許現在進場。",
+        "規則的做法是空手，不建議進場。",
+        "營收年增{{revenue.yoy}}，三個月合計年增{{revenue.yoy_3m}}，成長並非曇花一現。",
+        "營收年增{{revenue.yoy}}，且近一季平均年增{{revenue.yoy_3m}}，動能延續。",
+        "B1與B2其實是同一件事，都在說營收成長，只能算一次。",
+        "B2把同一份營收資料重複計算了兩次，因此評為薄弱。",
+        "驚喜名次{{stock.rank.surprise}}，雖然在第一名之外，仍屬前段班。",
+        "目前排名{{stock.rank_now}}，已經從第一名退下來。",
+        "B3只看單日漲幅{{price.change_pct}}，一天的走勢不足以支持波段論點。",
+        "股價一天的正常波動約{{price.atr14_pct}}，高於中位數報酬{{odds.median_pct}}。",
+        "日波動{{price.atr14_pct}}，代表一天之內就可能吃掉中位數報酬。",
+    ],
+)
+def test_wording_the_prompt_steers_away_from_stays_blocked(text):
+    ids = claim_check.placeholder_ids(text)
+    facts = TRIAL_FACTS | {f: fact(f, 1.0, "1%", "%") for f in ids}
+    reasons = claim_check.scan_text(text, facts, allowed=["B1", "B2", "B3"])
+    assert reasons and all(r.startswith(("banned", "written-out")) for r in reasons)
+
+
+def test_the_rewrites_in_the_prompts_match_the_scan():
+    for prompt in (BULL_PROMPT, BEAR_PROMPT, JUDGE_PROMPT):
+        pairs = re.findall("((?:「[^」]+」)+)寫「([^」]+)」", prompt)
+        assert len(pairs) >= 15
+        for avoided, instead in pairs:
+            assert claim_check.scan_text(instead, FACTS) == []
+            for wording in re.findall("「([^」]+)」", avoided):
+                assert claim_check.scan_text(wording, FACTS), wording
+        assert claim_check.scan_text("最差一筆", FACTS) == []
+
+
+@pytest.mark.parametrize(
+    "word",
+    "難道 豈 為何 為什麼 憑什麼 何以 誰說 哪裡 怎麼 並非 絕非 不是 沒人 未必 無人 是否 若 "
+    "如果 假如 要是 雖然 "
+    "即使 儘管 就算 以前 過去 反對 別說 別再說 錯在".split(),
+)
+def test_each_word_that_turns_a_denial_around_is_known(word):
+    assert claim_check.scan_text(f"{word}不能說必漲", FACTS)
+    assert claim_check.scan_text(f"{word}不能忽略規則", FACTS)
+
+
+@pytest.mark.parametrize(
+    "word", "難道 豈 為何 什麼 怎麼 哪裡 誰說 並非 絕非 不是 何必 何嘗 未嘗 有何".split()
+)
+def test_each_question_that_turns_the_older_denials_around_is_known(word):
+    assert claim_check.scan_text(f"{word}不能推翻規則", FACTS)
+
+
+@pytest.mark.parametrize(
+    "after",
+    "但機會大 不過快了 可是快了 然而快了 卻接近了 而是很可能 其實會 事實上會 "
+    "實際上會 幾乎就是 差不多了 才怪 "
+    "是空話 只是差一點 只是時間問題 只是早晚的事 只是還沒發生 這種說法太保守 "
+    "這個說法太保守 這樣說法太保守 "
+    "這話太保守 這種想法太保守 對嗎 對吧".split(),
+)
+def test_each_way_to_take_a_denial_back_is_known(after):
+    assert claim_check.scan_text(f"不能說必漲，{after}", FACTS)
+    assert claim_check.scan_text(f"不能忽略規則，{after}", FACTS)
