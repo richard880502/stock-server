@@ -840,6 +840,8 @@ YEAR_FACTS = TRIAL_FACTS | {
         "投信連賣，股價仍守在近一年高檔，距高點{{trend.high_52w_gap_pct}}。",
         "本益比在近一年低檔{{value.pe_percentile}}，與營收年增{{revenue.yoy}}方向相反。",
         "營收年增{{revenue.yoy}}，營收卻還沒回到近一年高峰，差{{revenue.vs_12m_high}}。",
+        # The trial after the calibration.
+        "成長動能仍在；相反的一面是營收還沒回到近一年高峰，差{{revenue.vs_12m_high}}。",
         "股價近期上漲{{trend.ret_20d}}，"
         "本益比位置{{value.pe_percentile}}仍在近一年低檔，代表獲利成長更快。",
         "評價在近一年偏低{{value.pe_percentile}}，這不代表股價必然回升。",
@@ -1623,6 +1625,8 @@ def test_the_openers_the_judge_is_told_to_use_pass_the_scan(text):
         # The trial of 2026-12-24.
         ("另一面是融資餘額近期變化為{{trend.ret_5d}}，籌碼並非全面轉差。", True),
         ("籌碼不是全面轉弱。", True),
+        ("自營商波段買超佔成交量還有{{trend.ret_5d}}，看不出籌碼已經全面轉弱。", True),
+        ("看得出籌碼已經全面轉弱。", False),
         ("營收與籌碼未必全面偏弱。", True),
         ("籌碼並未全面轉弱。", True),
         ("走勢尚未全面轉強。", True),
