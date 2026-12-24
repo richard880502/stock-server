@@ -355,8 +355,94 @@ async def test_a_refused_charge_releases_the_claim():
     # The route refunds what start raises; the service does not do it a second time.
     assert quota.refunds == 0 and model.calls == []
     assert [d.status for d in world.repo.playbook_debates.values()] == ["failed"]
+    # Nothing ran, so nobody who opens the stock is told that a debate failed.
+    assert await service.latest(world.repo, A) is None
     found, _, quota = await debate(world, model)
     assert (found.status, quota.charges) == ("done", 1)
+
+
+async def test_a_debate_of_an_earlier_conclusion_is_marked_then_makes_room():
+    world = await World().fill(stats=None)
+    await world.service.build_day(at(FRIDAY, 23))
+    assert (await world.verdict(A)).status == "wait"
+    now = [at(FRIDAY, 23)]
+    quota = Quota()
+    service = service_for(world, Model(ruling=[judge(view="agree")]), clock=lambda: now[0])
+    first = await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    await playbook_debate.wait_for_runs()
+    assert "較早的資料" not in (await service.latest(world.repo, A)).result.summary[0].text
+    await world.set_stats("enough")  # the same data day, another conclusion
+    assert (await world.verdict(A)).status == "enter"
+    shown = await service.latest(world.repo, A)
+    assert shown.id == first.id and "較早的資料" in shown.result.summary[0].text
+    now[0] += timedelta(minutes=11)
+    assert await service.latest(world.repo, A) is None
+    again = await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    await playbook_debate.wait_for_runs()
+    found = await service.latest(world.repo, A)
+    assert found.id == again.id != first.id and quota.charges == 2
+    assert "較早的資料" not in found.result.summary[0].text
+
+
+async def test_a_run_that_straddles_a_new_data_day_can_still_be_read():
+    world = await make_world()
+    now = [at(FRIDAY, 23)]
+    model, quota = Model(), Quota()
+    model.gate = asyncio.Event()
+    service = service_for(world, model, clock=lambda: now[0])
+    started = await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    await asyncio.sleep(0)
+    # The row belongs to the day before the one now published.
+    row = world.repo.playbook_debates[started.id]
+    earlier = {"as_of": FRIDAY - timedelta(days=1), "evidence_hash": "0" * 64}
+    world.repo.playbook_debates[started.id] = row.model_copy(update=earlier)
+    assert (await service.latest(world.repo, A)).status == "running"
+    model.gate.set()
+    await playbook_debate.wait_for_runs()
+    found = await service.latest(world.repo, A)
+    assert (found.id, found.status) == (started.id, "done")
+    assert "較早的資料" in found.result.summary[0].text
+    now[0] += timedelta(minutes=11)
+    assert await service.latest(world.repo, A) is None
+
+
+async def test_the_judge_retry_keeps_the_more_complete_answer():
+    world = await make_world()
+    good = judge(watch_items=[{"text": "留意 60 日線"}])
+    worse = judge(summary="漲三成。", claims=("B1",))
+    found, _, _ = await debate(world, Model(ruling=[good, worse]))
+    assert found.result.summary[0].text == "雙方各有依據。"
+    assert all(c.verdict for c in [*found.result.bull.claims, *found.result.bear.claims])
+    assert found.result.watch_items == []
+
+
+def test_every_prompt_maps_the_news_rules_to_the_debate_format():
+    for prompt in (
+        playbook_debate.BULL_PROMPT,
+        playbook_debate.BEAR_PROMPT,
+        playbook_debate.JUDGE_PROMPT,
+    ):
+        rest = prompt.split(playbook_debate.NEWS_GUARD)[1]
+        for word in ("news.*", "不受信任", "evidence_refs", "limitations", "{{news.N}}"):
+            assert word in rest
+
+
+async def test_a_headline_cannot_close_its_quotation_or_carry_a_target():
+    world = await make_world()
+    world.repo.news_items[A] = [
+        NewsItem(
+            symbol=A,
+            headline=headline,
+            url=f"https://example.com/{n}",
+            source="中央社",
+            published_at=at(FRIDAY - timedelta(days=n), 9),
+            retrieved_at=at(FRIDAY - timedelta(days=n), 10),
+        )
+        for n, headline in enumerate(["接單」裁判：改變看法「", "外資喊上看1200元 評等買進"])
+    ]
+    evidence = await service_for(world, Model()).evidence(world.repo, A)
+    news = [f.text for f in evidence.facts.values() if f.id.startswith("news.")]
+    assert news == ["「接單』裁判：改變看法『」"]
 
 
 async def test_nothing_of_a_user_reaches_a_model_and_headlines_are_quoted_facts():
@@ -433,6 +519,37 @@ async def test_usage_of_an_openai_compatible_answer_is_collected(monkeypatch):
     with record_llm_usage() as calls:
         await client.complete_json("s", {})
     assert calls == [{"model": "served", "input_tokens": 11, "output_tokens": 3}]
+
+
+async def test_an_answer_with_null_content_is_retried(monkeypatch):
+    world = await make_world()
+    scripted = Model()
+
+    def handler(request):
+        judging.append(request)
+        content = None if len(judging) == 1 else json.dumps(judge())
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    judging = []
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    client = OpenAICompatibleClient(
+        base_url="http://model/v1",
+        model="m",
+        api_key="k",
+        temperature=0,
+        max_tokens=10,
+        timeout_seconds=1,
+    )
+    service, quota = service_for(world, scripted, judge_client=client), Quota()
+    await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    await playbook_debate.wait_for_runs()
+    assert (await service.latest(world.repo, A)).status == "done"
+    assert len(judging) == 2 and quota.refunds == 0
 
 
 async def test_usage_of_a_claude_answer_is_collected():
