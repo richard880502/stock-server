@@ -291,8 +291,11 @@ class QuantRepository(Protocol):
     ) -> list[MarketEvent]: ...
 
     async def active_risk_flags(
-        self, as_of: datetime, symbols: list[str] | None = None
-    ) -> list[RiskFlag]: ...
+        self, as_of: datetime, symbols: list[str] | None = None, *, upcoming: bool = False
+    ) -> list[RiskFlag]:
+        """Flags in force on the day of ``as_of``; with ``upcoming`` also those announced by
+        then that start later."""
+        ...
 
     async def monthly_revenue(
         self, symbol: str, as_of: datetime, months: int = 13

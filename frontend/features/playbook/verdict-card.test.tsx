@@ -35,6 +35,14 @@ describe("VerdictCard", () => {
     expect(out).toContain(verdict.disclaimer);
   });
 
+  it("does not count zero days left on the last day the list is valid", () => {
+    const on = (sessions_left: number) =>
+      html({ ...VERDICTS.enter, entry: { ...VERDICTS.enter.entry, sessions_left } });
+    expect(on(2)).toContain("還剩 2 個交易日");
+    expect(on(0)).toContain("有效到 12/25（最後一個有效日）");
+    expect(on(0)).not.toContain("還剩 0");
+  });
+
   it.each(Object.values(VERDICTS).filter((verdict) => verdict.odds === null))(
     "shows no win rate without odds: $symbol $odds_state",
     (verdict) => {
@@ -67,7 +75,7 @@ describe("VerdictCard", () => {
 
   it("lists the other group, the years and the range, hiding an incomplete year's numbers", () => {
     const out = html(VERDICTS.wait);
-    expect(out).toContain("如果現在不管大盤硬買");
+    expect(out).toContain("<h4>大盤空手時仍照名單買</h4>");
     expect(out).toContain("43%–51%");
     expect(out).toContain("最差一筆 −41%");
     expect(out).toContain("4 筆，沒有賺與賠兩邊的交易可比");

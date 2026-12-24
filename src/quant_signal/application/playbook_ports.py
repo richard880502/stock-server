@@ -181,16 +181,28 @@ class PlaybookRepository(Protocol):
     ) -> tuple[PlaybookDebateRecord, bool]:
         """Claim a debate key atomically. ``(stored, True)`` means the caller must run it:
         the key was new, its last run ``failed``, or it has been ``running`` since before
-        ``stale_before``; the row (keeping its first id) takes the given record's fields.
+        ``stale_before``; the row (keeping its first id) takes the given record's fields,
+        except ``tokens``: what the earlier attempts spent stays for the caller to add up.
         ``(existing, False)`` means someone else is running it or it is already done."""
         ...
 
     async def get_playbook_debate(self, debate_id: UUID) -> PlaybookDebateRecord | None: ...
 
     async def latest_playbook_debate(
-        self, symbol: str, *, as_of: date | None = None
+        self,
+        symbol: str,
+        *,
+        as_of: date | None = None,
+        status: DebateStatus | None = None,
+        key: tuple[str, str, str] | None = None,
     ) -> PlaybookDebateRecord | None:
-        """The symbol's debate with the newest (as_of, started_at), of that date if given."""
+        """The symbol's debate with the newest (as_of, started_at), of that date, status and
+        (evidence_hash, prompt_version, model) if given. A claim given back before anything
+        ran (``failed`` without an error) is not a debate and is passed over."""
+        ...
+
+    async def count_playbook_debate_starts(self, since: datetime) -> int:
+        """Runs started since then on every stock, failed attempts included."""
         ...
 
     async def update_playbook_debate(
@@ -223,6 +235,10 @@ class DebateUnavailable(Exception):
     """A debate cannot be run for this stock now; the message is shown to the user (409)."""
 
 
+class DebateLimitReached(Exception):
+    """The site's debates of the day are used up; the message is shown to the user (429)."""
+
+
 class DebateService(Protocol):
     """What the REST routes call. ``application.playbook_debate.create_debate_service()``
     returns one; it is called once per request, so it must be cheap and keep whatever its
@@ -234,7 +250,8 @@ class DebateService(Protocol):
     """
 
     async def latest(self, repository: Any, symbol: str) -> PlaybookDebate | None:
-        """The stored debate of the symbol's current data; no model call, no quota."""
+        """The running debate, else the newest finished one (``outdated`` when it is about
+        earlier evidence), else a failure; no model call, no quota."""
         ...
 
     async def start(

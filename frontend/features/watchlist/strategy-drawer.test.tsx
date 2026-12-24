@@ -24,7 +24,7 @@ vi.mock("@/features/playbook/use-debate", async () => {
   };
 });
 
-import { DebatePanel } from "@/features/playbook/debate-panel";
+import { StockPlaybook } from "@/features/playbook/stock-playbook";
 import { StrategyDrawer } from "./strategy-drawer";
 import { emptyEntry } from "./strategy-entry";
 
@@ -49,7 +49,7 @@ const mount = () =>
       onBacktest: () => {},
     }),
   );
-const hasPanel = (root: ReactNode) => nodes(root).some((node) => node.type === DebatePanel);
+const hasPanel = (root: ReactNode) => nodes(root).some((node) => node.type === StockPlaybook);
 const press = (root: ReactNode, label: string) =>
   nodes(root).find((node) => node.type === "button" && text(node) === label)!.props.onClick!();
 

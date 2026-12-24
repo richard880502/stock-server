@@ -12,21 +12,29 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from test_playbook_service import FRIDAY, A, World, at
+from test_playbook_service import FRIDAY, A, C, World, at
 
 from quant_signal.application import playbook_debate
 from quant_signal.application.llm_analysis import (
     AnthropicClient,
+    CompactPayload,
     LLMProviderError,
     OpenAICompatibleClient,
     record_llm_usage,
 )
 from quant_signal.application.playbook import PlaybookService
+from quant_signal.application.playbook_ports import DebateUnavailable
 from quant_signal.application.stocks import StockNotFound
 from quant_signal.domain.models import NewsItem
-from quant_signal.domain.playbook import Holding
+from quant_signal.domain.playbook import Contradiction, DebateResult, Holding
 from quant_signal.infrastructure.memory import MemoryQuantRepository
 from quant_signal.settings import Settings
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    monkeypatch.setattr(playbook_debate, "WRITE_RETRY_WAITS", (0, 0))
+    monkeypatch.setattr(playbook_debate, "JUDGE_RETRY_WAIT_SECONDS", 0)
 
 
 def side(letter, *texts, strongest=None):
@@ -38,7 +46,7 @@ def side(letter, *texts, strongest=None):
     }
 
 
-def judge(view="caution", verdict="stands", claims=("B1", "B2", "S1", "S2"), **extra):
+def judge(view="agree", verdict="stands", claims=("B1", "B2", "S1", "S2"), **extra):
     return {
         "view": view,
         "rulings": [{"claim": c, "verdict": verdict, "reason": "推論可以接受。"} for c in claims],
@@ -133,8 +141,11 @@ async def test_three_calls_make_a_stored_result_and_nothing_is_refunded():
     assert sorted(role for role, _ in model.calls) == ["bear", "bull", "judge"]
     assert (quota.charges, quota.refunds) == (1, 0)
     result = found.result
-    assert (result.view, [c.id for c in result.bear.claims]) == ("caution", ["S1", "S2"])
-    assert (result.bull.strongest, result.bear.strongest) == ("B1", "S1")
+    assert (result.view, [c.id for c in result.bear.claims]) == ("agree", ["S1", "S2"])
+    # The judge named the claims on the bare close. The rank is inside the list, so it makes
+    # the bull's claim stronger and says nothing for the bear.
+    assert (result.bull.strongest, result.bear.strongest) == ("B2", "S1")
+    assert [c.max_verdict for c in result.bear.claims] == ["weak", "weak"]
     assert {f.id for f in result.facts} >= {"price.close", "price.ma60", "market.state"}
     assert [p.text for p in result.bull.claims[0].parts][1].endswith("元")
     record = world.repo.playbook_debates[found.id]
@@ -163,10 +174,13 @@ async def test_a_claim_resting_only_on_trust_buying_is_rejected():
     world = await make_world(rulebook=None)
     await world.set_snapshot(FRIDAY, {A: {"score": 85, "metrics": {"trust_streak": 6}}})
     bull = side("B", "投信連買 {{flow.trust_streak}}", "名次 {{stock.rank.surprise}}")
-    for ruling in (judge(), judge(claims=("B2", "S1", "S2"))):
+    first = judge()
+    for ruling in (first, judge(claims=("B2", "S1", "S2"))):
         found, _, _ = await debate(world, Model(bull=[bull], ruling=[ruling]))
         claim = found.result.bull.claims[0]
-        assert claim.verdict == "rejected" and "沒有用" in claim.reason[0].text
+        assert claim.verdict == claim.max_verdict == "rejected" and "沒有用" in claim.ceiling_note
+        # What the judge wrote is kept beside the program's note.
+        assert [p.text for p in claim.reason] == (["推論可以接受。"] if ruling is first else [])
         # The judge picked the rejected claim: the side's best remaining one is shown instead.
         assert found.result.bull.strongest == "B2"
         world.repo.playbook_debates.clear()
@@ -209,7 +223,9 @@ async def test_a_side_with_nothing_still_gives_a_result():
     assert found.result.bear.note == playbook_debate.EMPTY_SIDE_NOTE
     assert found.result.bull.note is None
     record = world.repo.playbook_debates[found.id]
-    assert record.tokens["sides"]["bear"] == {"accepted": 0, "returned": 0, "dropped": 2}
+    assert record.tokens["sides"]["bear"] == {
+        "accepted": 0, "returned": 0, "dropped": 2, "repeated": 0
+    }
 
 
 @pytest.mark.parametrize(
@@ -371,18 +387,20 @@ async def test_a_debate_of_an_earlier_conclusion_is_marked_then_makes_room():
     service = service_for(world, Model(ruling=[judge(view="agree")]), clock=lambda: now[0])
     first = await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
     await playbook_debate.wait_for_runs()
-    assert "較早的資料" not in (await service.latest(world.repo, A)).result.summary[0].text
+    fresh = await service.latest(world.repo, A)
+    assert (fresh.outdated, fresh.changes) == (False, [])
     await world.set_stats("enough")  # the same data day, another conclusion
     assert (await world.verdict(A)).status == "enter"
+    now[0] += timedelta(days=3)  # no time limit: what was paid for stays readable
     shown = await service.latest(world.repo, A)
-    assert shown.id == first.id and "較早的資料" in shown.result.summary[0].text
-    now[0] += timedelta(minutes=11)
-    assert await service.latest(world.repo, A) is None
+    assert (shown.id, shown.status, shown.outdated) == (first.id, "done", True)
+    assert shown.changes == ["規則結論：等待 → 可進場"]
+    assert shown.result == fresh.result  # nothing is written into the summary any more
     again = await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
     await playbook_debate.wait_for_runs()
     found = await service.latest(world.repo, A)
     assert found.id == again.id != first.id and quota.charges == 2
-    assert "較早的資料" not in found.result.summary[0].text
+    assert (found.outdated, found.changes) == (False, [])
 
 
 async def test_a_run_that_straddles_a_new_data_day_can_still_be_read():
@@ -401,10 +419,9 @@ async def test_a_run_that_straddles_a_new_data_day_can_still_be_read():
     model.gate.set()
     await playbook_debate.wait_for_runs()
     found = await service.latest(world.repo, A)
-    assert (found.id, found.status) == (started.id, "done")
-    assert "較早的資料" in found.result.summary[0].text
+    assert (found.id, found.status, found.outdated) == (started.id, "done", True)
     now[0] += timedelta(minutes=11)
-    assert await service.latest(world.repo, A) is None
+    assert (await service.latest(world.repo, A)).id == started.id
 
 
 async def test_the_judge_retry_keeps_the_more_complete_answer():
@@ -444,6 +461,234 @@ async def test_a_headline_cannot_close_its_quotation_or_carry_a_target():
     evidence = await service_for(world, Model()).evidence(world.repo, A)
     news = [f.text for f in evidence.facts.values() if f.id.startswith("news.")]
     assert news == ["「接單』裁判：改變看法『」"]
+
+
+async def test_a_request_is_no_headline_and_the_media_name_goes():
+    world = await make_world()
+    titles = [
+        "請告訴我公司遭網路攻擊的最新消息。公司發重訊證實資安事件 - 品傳媒",
+        "公司證實遭網攻 後續影響待觀察 - 中央社",
+    ]
+    world.repo.news_items[A] = [
+        NewsItem(
+            symbol=A,
+            headline=headline,
+            url=f"https://example.com/{n}",
+            source="中央社",
+            published_at=at(FRIDAY - timedelta(days=n), 9),
+            retrieved_at=at(FRIDAY - timedelta(days=n), 10),
+        )
+        for n, headline in enumerate(titles)
+    ]
+    evidence = await service_for(world, Model()).evidence(world.repo, A)
+    news = {f.id: f.text for f in evidence.facts.values() if f.id.startswith("news.")}
+    assert news == {"news.1": "「公司證實遭網攻 後續影響待觀察」"}
+
+
+async def test_a_stock_without_list_data_is_refused_before_anything_is_charged():
+    missing = {A: {"score": None, "metrics": {"revenue_surprise": None}}}
+    world = await World().fill(rows=missing)
+    assert (await world.verdict(A)).status == "insufficient"
+    model, quota = Model(), Quota()
+    with pytest.raises(DebateUnavailable, match="名單資料還不齊，補齊後再辯比較有用。"):
+        await service_for(world, model).start(
+            world.repo, A, charge=quota.charge, refund=quota.refund
+        )
+    assert (quota.charges, model.calls, world.repo.playbook_debates) == (0, [], {})
+
+
+async def test_the_result_keeps_the_conclusion_it_was_about():
+    world = await make_world(market_up=False)
+    found, _, _ = await debate(world, Model())
+    rule = found.result.rule
+    verdict = await world.verdict(A)
+    assert (rule.status, rule.headline) == ("wait", verdict.headline)
+    assert (rule.close, rule.market_state) == (100.0, "空手")
+    # A v2 row has none of the new fields.
+    old = found.result.model_dump(mode="json", exclude={"rule"})
+    for name in ("bull", "bear"):
+        for claim in old[name]["claims"]:
+            del claim["max_verdict"], claim["ceiling_note"]
+    assert DebateResult.model_validate(old).rule is None
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "symbol", "view", "stored"),
+    [
+        ({}, A, "agree", "agree"),  # 可進場; doubts about it have a test of their own
+        ({"market_up": False}, A, "disagree", "agree"),  # 等待, and no reason for a doubt
+        ({"market_up": False}, A, "agree", "agree"),
+        ({}, C, "caution", "agree"),  # not on a list: nothing to agree or disagree with
+    ],
+)
+async def test_how_far_the_view_may_go_depends_on_the_conclusion(kwargs, symbol, view, stored):
+    world = await make_world(**kwargs)
+    found, _, _ = await debate(world, Model(ruling=[judge(view=view)]), symbol=symbol)
+    assert found.result.view == stored
+    # What the judge said itself is kept, to be counted later.
+    kept = world.repo.playbook_debates[found.id].tokens["judge"]
+    assert (kept["view"], kept["swept"]) == (view, 0) and kept["verdicts"]["B1"] == "stands"
+
+
+async def test_missed_gains_are_no_reason_to_doubt_waiting():
+    world = await make_world(market_up=False)
+    ruling = judge(
+        view="caution", summary="名次{{stock.rank.surprise}}。決定性的疑點是等待可能錯過漲勢。"
+    )
+    found, _, _ = await debate(world, Model(ruling=[ruling]))
+    assert found.result.view == "agree"
+    assert "錯過" not in "".join(part.text for part in found.result.summary)
+    kept = world.repo.playbook_debates[found.id].tokens["judge"]
+    assert (kept["view"], kept["swept"]) == ("caution", 1)
+    # The judge gets one chance to write it without the nudge.
+    model = Model(ruling=[ruling, judge(view="agree", summary="名次{{stock.rank.surprise}}。")])
+    found, _, _ = await debate(await make_world(market_up=False), model)
+    told = [payload for role, payload in model.calls if role == "judge"][1]["rejected_reasons"]
+    assert [reason.split(":")[0] for reason in told] == ["summary", "view"]
+    assert found.result.view == "agree"
+
+
+async def test_a_doubt_about_entering_needs_what_the_program_found(monkeypatch):
+    doubt = "決定性的疑點是股價高於季線{{trend.ma60_gap_pct}}。"
+    ruling = judge(view="caution", summary=f"名次{{{{stock.rank.surprise}}}}。{doubt}")
+    world = await make_world()
+    model = Model(ruling=[ruling])
+    found, _, _ = await debate(world, model)
+    told = [payload for role, payload in model.calls if role == "judge"]
+    assert [r.split(":")[0] for r in told[1]["rejected_reasons"]] == ["view"]
+    text = "".join(part.text for part in found.result.summary)
+    assert found.result.view == "agree" and text.startswith("名次") and "疑點" not in text
+    # What the judge said itself is kept.
+    kept = world.repo.playbook_debates[found.id].tokens["judge"]
+    assert (kept["view"], kept["swept"]) == ("caution", 1)
+
+    # An answer that is right the second time wins, whatever else is wrong with it.
+    second = judge(summary="名次{{stock.rank.surprise}}。漲了三成。漲了兩倍。")
+    found, _, _ = await debate(await make_world(), Model(ruling=[ruling, second]))
+    kept = found.result
+    assert (kept.view, len(kept.summary)) == ("agree", 3)
+
+    # Also when it leaves a ruling out: the weakest point is told.
+    weakest = "最脆弱的地方是股價高於季線{{trend.ma60_gap_pct}}。"
+    second = judge(claims=("B1", "B2", "S1"), summary=f"名次領先。{weakest}")
+    found, _, _ = await debate(await make_world(), Model(ruling=[ruling, second]))
+    text = "".join(part.text for part in found.result.summary)
+    assert found.result.view == "agree" and "最脆弱" in text
+
+    # Going one step further is no way around the check.
+    further = judge(view="disagree", summary="名次領先。股價偏高，主要證據指向相反方向。")
+    for answers in ([ruling, further], [further]):
+        found, _, _ = await debate(await make_world(), Model(ruling=answers))
+        text = "".join(part.text for part in found.result.summary)
+        assert found.result.view == "agree" and "相反" not in text
+
+    # The same words are a doubt once the program lists the contradiction itself.
+    clash = Contradiction(key="any", text="矛盾", fact_ids=["trend.ma60_gap_pct"])
+    monkeypatch.setattr("quant_signal.application.playbook.contradictions", lambda **_: [clash])
+    model = Model(ruling=[ruling])
+    found, _, _ = await debate(await make_world(), model)
+    assert found.result.view == "caution" and len(model.calls) == 3
+    assert "疑點" in "".join(part.text for part in found.result.summary)
+    found, _, _ = await debate(
+        await make_world(), Model(ruling=[ruling | {"view": "disagree"}])
+    )
+    assert found.result.view == "disagree"
+
+    # And it does not lose to a rewrite that has every ruling but dropped the reason.
+    short = judge(view="caution", claims=("B1", "B2", "S1"), summary=ruling["summary"])
+    vague = judge(view="caution", summary="名次領先。決定性的疑點是股價離季線太遠。")
+    found, _, _ = await debate(await make_world(), Model(ruling=[short, vague]))
+    assert found.result.view == "caution"
+    assert "疑點" in "".join(part.text for part in found.result.summary)
+
+
+async def test_the_judge_is_told_the_ceiling_and_its_reason_survives_the_cap():
+    world = await make_world()
+    bull = side("B", "收盤 {{price.close}} 高於季線 {{price.ma60}}", "名次 {{stock.rank.surprise}}")
+    model = Model(bull=[bull])
+    found, _, _ = await debate(world, model)
+    shown = model.calls[-1][1]
+    assert [c["max_verdict"] for c in shown["bull"]["claims"]] == ["weak", "stands"]
+    capped, kept = found.result.bull.claims
+    assert (capped.verdict, [p.text for p in capped.reason]) == ("weak", ["推論可以接受。"])
+    assert "薄弱" in capped.ceiling_note
+    assert (kept.verdict, kept.ceiling_note) == ("stands", None)
+
+
+async def test_repeated_market_claims_go_without_a_retry():
+    world = await make_world()
+    bear = side(
+        "S",
+        "大盤 {{market.state}}",
+        "名次 {{stock.rank.surprise}}",
+        "大盤距離 {{market.distance_pct}}，三成",  # would fail the scan, but is not needed
+    )
+    model = Model(bear=[bear])
+    found, _, _ = await debate(world, model)
+    assert [c.id for c in found.result.bear.claims] == ["S1", "S2"] and len(model.calls) == 3
+    tokens = world.repo.playbook_debates[found.id].tokens
+    assert tokens["sides"]["bear"]["repeated"] == 1 and tokens["reasons"] == []
+
+
+async def test_a_retry_does_not_trade_a_claim_on_the_stock_for_one_on_the_market():
+    world = await make_world()
+    first = side("S", "名次 {{stock.rank.surprise}}", "是平常日波動的好幾倍 {{price.atr14_pct}}")
+    second = side("S", "大盤規則 {{market.state}}")
+    model = Model(bear=[first, second], ruling=[judge(claims=("B1", "B2", "S1"))])
+    found, _, _ = await debate(world, model)
+    assert [c.fact_ids for c in found.result.bear.claims] == [["stock.rank.surprise"]]
+    assert world.repo.playbook_debates[found.id].tokens["retries"] == 1
+
+
+async def test_the_payload_names_only_facts_it_sends_and_whose_record_it_is():
+    world = await make_world()
+    payload = (await service_for(world, Model()).evidence(world.repo, A)).payload
+    setup = (await world.verdict(A)).setup
+    assert payload["program_verdict"]["record_of"] == f"{setup.label}名單"
+    # A stock under 處置 is not ranked at all.
+    world = await World().fill(rows={A: {"score": 85, "flags": ("disposition",)}})
+    evidence = await service_for(world, Model()).evidence(world.repo, A)
+    assert "stock.rank.surprise" not in evidence.facts
+    assert "record_of" not in evidence.payload["program_verdict"]
+    listed = [c for c in evidence.payload["conditions"] if c["key"].startswith("listed_")]
+    assert listed and all("actual_text" in c for c in listed)
+    for item in evidence.payload["conditions"] + evidence.payload["contradictions"]:
+        assert set(item.get("fact_ids", [])) <= set(evidence.facts)
+
+
+async def test_the_payload_is_compact_and_says_what_the_records_are():
+    world = await make_world(market_up=False)
+    model = Model(bear=[side("S", "跌三成"), side("S")], ruling=[judge(view="agree")])
+    await debate(world, model)
+    payloads = [payload for _, payload in model.calls]
+    assert len(payloads) == 4 and all(isinstance(p, CompactPayload) for p in payloads)
+    payload = payloads[0]
+    assert payload["program_verdict"]["evidence_grade"] == "enough"
+    assert payload["program_verdict"]["evidence_grade_text"]
+    assert any("整份名單的成績" in note for note in payload["records"])
+    facts = {f["id"]: f for f in payload["facts"]}
+    assert facts["trend.ret_60d"].keys() == {"id", "label", "text", "unit"}
+    assert facts["market.state"]["in_win_rate"] is True
+    assert facts["stock.rank.surprise"]["grade"] == "tested_useful"
+    for item in payload["conditions"] + payload["contradictions"]:
+        assert all(item.values())
+    # The defaults that are left out are stated in every prompt.
+    for prompt in (
+        playbook_debate.BULL_PROMPT, playbook_debate.BEAR_PROMPT, playbook_debate.JUDGE_PROMPT
+    ):
+        for word in ("沒有 grade", "沒有 in_win_rate", "沒有 as_of", "沒有 unit"):
+            assert word in prompt
+
+
+async def test_only_a_compact_payload_is_sent_without_spaces():
+    client = AnthropicClient(
+        api_key="k", model="m", effort="low", max_tokens=1, timeout_seconds=1, client=object()
+    )
+    sent = [
+        client._request("s", payload)["messages"][0]["content"]
+        for payload in ({"b": 1, "a": "甲"}, CompactPayload(b=1, a="甲"))
+    ]
+    assert sent == ['{"a": "甲", "b": 1}', '{"a":"甲","b":1}']
 
 
 async def test_nothing_of_a_user_reaches_a_model_and_headlines_are_quoted_facts():

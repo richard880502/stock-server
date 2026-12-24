@@ -406,6 +406,10 @@ export type DebateClaim = {
   status: "accepted" | "returned";
   verdict: RulingVerdict | null;
   reason: TextPart[];
+  /** The most the program lets this claim be ruled, from the evidence it quotes. */
+  max_verdict?: RulingVerdict | null;
+  /** Why the program lowered the judge's ruling; `reason` stays the judge's own. */
+  ceiling_note?: string | null;
 };
 
 export type DebateConcession = {
@@ -425,12 +429,29 @@ export type WatchItem = {
   fact_ids: string[];
 };
 
+/** The rule conclusion the debate was about, stored when it finished. */
+export type DebateRule = {
+  status: PlaybookStatus;
+  headline: string;
+  close: number | null;
+  market_state: string | null;
+};
+
 export type DebateResult = {
+  /** Absent on debates stored before the field existed. */
+  rule?: DebateRule | null;
   view: DebateView;
   summary: TextPart[];
   bull: DebateSide;
   bear: DebateSide;
   watch_items: WatchItem[];
+  facts: Fact[];
+};
+
+/** Both sides once the program checked them; the judge has not ruled (`verdict` is null). */
+export type DebatePreview = {
+  bull: DebateSide;
+  bear: DebateSide;
   facts: Fact[];
 };
 
@@ -445,8 +466,15 @@ export type PlaybookDebate = {
   started_at: string;
   finished_at: string | null;
   seconds: number | null;
+  /** Why it failed; on an outdated debate, why the run after it failed a moment ago. */
   error: string | null;
   result: DebateResult | null;
+  /** The debate is about earlier evidence, or an earlier debate format. */
+  outdated?: boolean;
+  /** What changed since, in the program's words; only when `outdated`. */
+  changes?: string[];
+  /** Only while running, at the "judging" stage. */
+  preview?: DebatePreview | null;
   disclaimer: string;
 };
 
@@ -499,7 +527,7 @@ export const deletePlaybookHolding = async (symbol: string, init?: Init): Promis
   await fetchJson<unknown>(holdingUrl(symbol), { ...init, method: "DELETE" });
 };
 
-/** The stored debate of the latest data day, or null when there is none. No quota, no model. */
+/** The newest finished debate (see `outdated`) or the running one; null when there is none. No quota, no model. */
 export async function getPlaybookDebate(symbol: string, init?: Init): Promise<PlaybookDebate | null> {
   try {
     return await fetchJson<PlaybookDebate>(`${stock(symbol)}/debate`, init);

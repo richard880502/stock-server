@@ -6,13 +6,16 @@ from __future__ import annotations
 
 import copy
 import re
+import shlex
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
+from quant_signal.application import playbook_debate
 from quant_signal.domain import playbook as domain
 from quant_signal.domain.playbook import (
     Holding,
@@ -198,7 +201,7 @@ TYPESCRIPT_TYPES = (
     "HoldingItem HoldingsResponse PlaybookVerdict TodayMarket TodayEntry TodayList DroppedEntry "
     "RecordLine PlaybookToday RulebookSetupView RulebookView RulesResponse PlaybookTrade "
     "RecordSummary RecordResponse TextPart CheckResult DebateClaim DebateConcession DebateSide "
-    "WatchItem DebateResult PlaybookDebate"
+    "WatchItem DebateRule DebateResult DebatePreview PlaybookDebate"
 ).split()
 
 
@@ -226,6 +229,23 @@ def test_both_compose_files_pass_the_settings_to_the_app(name) -> None:
     app_env = text.split("environment: &app-env", 1)[1].split("command:", 1)[0]
     assert "PLAYBOOK_ENABLED: ${PLAYBOOK_ENABLED:-true}" in app_env
     assert "PLAYBOOK_DEBATE_ENABLED: ${PLAYBOOK_DEBATE_ENABLED:-false}" in app_env
+    assert "PLAYBOOK_DEBATE_DAILY_CAP: ${PLAYBOOK_DEBATE_DAILY_CAP:-150}" in app_env
+
+
+@pytest.mark.parametrize(
+    "path", ["docker-compose.yml", "docker-compose.coolify.yml", "deploy/coolify/split/api.yml"]
+)
+def test_the_api_ends_its_debates_before_it_is_killed(path) -> None:
+    """Without a limit uvicorn waits for open streams before it runs the shutdown hook that
+    refunds running debates, and the container is killed 10 s after it is told to stop."""
+    service = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))["services"]["api"]
+    shell, flag, script = shlex.split(service["command"])
+    assert (shell, flag) == ("sh", "-c")
+    # One line: a line break would end the command before its last option.
+    server = shlex.split(script.split("&&")[1].strip().splitlines()[0])
+    wait = int(server[server.index("--timeout-graceful-shutdown") + 1])
+    assert wait + playbook_debate.STOP_WAIT_SECONDS <= 9
+    assert "stop_grace_period" not in service  # the default, which the limit above relies on
 
 
 @pytest.mark.parametrize("name", ["api", "mcp", "worker", "quotes"])
@@ -235,6 +255,8 @@ def test_the_split_deployment_can_switch_the_playbook_too(name) -> None:
     assert "PLAYBOOK_ENABLED: ${PLAYBOOK_ENABLED:-true}" in text
     if name in ("api", "mcp"):
         assert "PLAYBOOK_DEBATE_ENABLED: ${PLAYBOOK_DEBATE_ENABLED:-false}" in text
+    if name == "api":
+        assert "PLAYBOOK_DEBATE_DAILY_CAP: ${PLAYBOOK_DEBATE_DAILY_CAP:-150}" in text
 
 
 @pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.coolify.yml"])
@@ -454,6 +476,29 @@ async def check_debates(repo, tag: str) -> None:
     assert not claimed and stored == done
     assert await repo.get_playbook_debate(uuid4()) is None
 
+    # What a failed attempt spent stays on the row when it is claimed again, and both count.
+    spent = {"totals": {"calls": 3}, "started_at": later.isoformat()}
+    retried = make_debate(tag, symbol=f"{tag[:18]}r.TW", started_at=later)
+    before = await repo.count_playbook_debate_starts(later)
+    await repo.start_playbook_debate(retried, stale_before=stale_before)
+    failure = {"status": "failed", "stage": "judging"}
+    assert await repo.update_playbook_debate(
+        retried.id, started_at=later, tokens=spent, error="boom", **failure
+    )
+    last = later + timedelta(minutes=1)
+    stored, claimed = await repo.start_playbook_debate(
+        make_debate(tag, symbol=retried.symbol, started_at=last), stale_before=stale_before
+    )
+    assert claimed and stored.tokens == spent and stored.error is None
+    assert await repo.count_playbook_debate_starts(later) == before + 2
+    assert await repo.count_playbook_debate_starts(last + timedelta(seconds=1)) == 0
+    # A claim given back before anything ran is neither counted nor found.
+    assert await repo.update_playbook_debate(
+        retried.id, started_at=last, tokens={"earlier": {"started": []}}, **failure
+    )
+    assert await repo.count_playbook_debate_starts(later) == before
+    assert await repo.latest_playbook_debate(retried.symbol) is None
+
     symbol = f"{tag[:20]}.TW"
     older = make_debate(tag, symbol=symbol, as_of=date(2026, 12, 22))
     newer = make_debate(tag, symbol=symbol)
@@ -462,6 +507,15 @@ async def check_debates(repo, tag: str) -> None:
     assert await repo.latest_playbook_debate(symbol) == newer
     assert await repo.latest_playbook_debate(symbol, as_of=older.as_of) == older
     assert await repo.latest_playbook_debate(symbol, as_of=date(2026, 1, 1)) is None
+    assert await repo.latest_playbook_debate(symbol, status="done") is None
+    assert await repo.update_playbook_debate(
+        older.id, started_at=NOW, status="done", stage="done", payload={"view": "agree"}
+    )
+    found = await repo.latest_playbook_debate(symbol, status="done")
+    assert found is not None and found.id == older.id
+    key = (tag, "v1", "sample-model")
+    assert await repo.latest_playbook_debate(symbol, status="done", key=key) == found
+    assert await repo.latest_playbook_debate(symbol, key=(tag, "v2", "sample-model")) is None
 
 
 async def check_usage(repo, user_id) -> None:

@@ -363,6 +363,15 @@ def _record_usage(model: object, input_tokens: object, output_tokens: object) ->
     )
 
 
+class CompactPayload(dict):
+    """A payload sent as JSON without spaces, for prompts that were tried that way."""
+
+
+def _payload_text(payload: dict) -> str:
+    separators = (",", ":") if isinstance(payload, CompactPayload) else None
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=separators)
+
+
 class LLMClient(Protocol):
     @property
     def model_name(self) -> str: ...
@@ -415,7 +424,7 @@ class OpenAICompatibleClient:
                 {"role": "system", "content": system_prompt},
                 {
                     "role": "user",
-                    "content": json.dumps(payload, ensure_ascii=False, sort_keys=True),
+                    "content": _payload_text(payload),
                 },
             ],
             "response_format": {"type": "json_object"},
@@ -460,7 +469,7 @@ class OpenAICompatibleClient:
                 {"role": "system", "content": system_prompt},
                 {
                     "role": "user",
-                    "content": json.dumps(payload, ensure_ascii=False, sort_keys=True),
+                    "content": _payload_text(payload),
                 },
             ],
         }
@@ -592,6 +601,7 @@ def validate_llm_output[ModelT: BaseModel](model: type[ModelT], payload: object)
 # Server-side fallback: when a safety classifier declines a request, the API re-runs
 # it on a fallback model inside the same call instead of returning a refusal.
 ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+ANTHROPIC_CONNECT_SECONDS = 10.0
 
 
 class AnthropicClient:
@@ -618,7 +628,8 @@ class AnthropicClient:
         self.max_tokens = max_tokens
         self._client = client or anthropic.AsyncAnthropic(
             api_key=api_key,
-            timeout=timeout_seconds,
+            # Only connecting is cut short: a long answer keeps the whole time.
+            timeout=anthropic.Timeout(timeout_seconds, connect=ANTHROPIC_CONNECT_SECONDS),
             max_retries=2,
         )
 
@@ -634,7 +645,7 @@ class AnthropicClient:
             "messages": [
                 {
                     "role": "user",
-                    "content": json.dumps(payload, ensure_ascii=False, sort_keys=True),
+                    "content": _payload_text(payload),
                 }
             ],
             "thinking": {"type": "adaptive"},

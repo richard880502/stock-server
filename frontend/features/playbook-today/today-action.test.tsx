@@ -45,7 +45,7 @@ describe("TodayActionView", () => {
     const order = [
       "依 12/23 收盤",
       TODAY.market!.state_text,
-      "還差 +6.8%",
+      "差 +6.8%",
       "我的股票",
       WATCH_TITLE_MARKET_OUT,
       "名單每週最後一個交易日收盤後更新。目前名單依 12/18 收盤",

@@ -680,7 +680,7 @@ class ConcessionDraft(_Rule):
 
 
 class DebaterOutput(_Rule):
-    claims: list[ClaimDraft] = Field(min_length=2, max_length=4)
+    claims: list[ClaimDraft] = Field(min_length=1, max_length=4)
     strongest: str
     concede: ConcessionDraft
 
@@ -702,7 +702,7 @@ class JudgeOutput(_Rule):
     strongest_bear: str | None = None
     strongest_bull: str | None = None
     summary: str = Field(min_length=1, max_length=800)
-    watch_items: list[WatchItemDraft] = Field(default_factory=list, max_length=4)
+    watch_items: list[WatchItemDraft] = Field(default_factory=list, max_length=3)
 
 
 # What the API answers, after the program's checks.
@@ -731,7 +731,10 @@ class DebateClaim(BaseModel):
     # "returned": a comparison it quoted does not hold; shown, never sent to the judge.
     status: Literal["accepted", "returned"]
     verdict: RulingVerdict | None = None
-    reason: list[TextPart] = Field(default_factory=list)
+    reason: list[TextPart] = Field(default_factory=list)  # the judge's own
+    # The best verdict the program allows for what the claim quotes (accepted claims only).
+    max_verdict: RulingVerdict | None = None
+    ceiling_note: str | None = None  # why the program lowered the judge's verdict
 
 
 class DebateConcession(BaseModel):
@@ -751,6 +754,15 @@ class WatchItem(BaseModel):
     fact_ids: list[str] = Field(default_factory=list)
 
 
+class DebateRule(BaseModel):
+    """The rule verdict the debate was about, as it stood then."""
+
+    status: PlaybookStatus
+    headline: str
+    close: float | None = None
+    market_state: str | None = None
+
+
 class DebateResult(BaseModel):
     """The stored outcome. It never changes the rule verdict."""
 
@@ -759,6 +771,15 @@ class DebateResult(BaseModel):
     bull: DebateSide
     bear: DebateSide
     watch_items: list[WatchItem] = Field(default_factory=list)
+    facts: list[Fact] = Field(default_factory=list)  # every fact the text refers to
+    rule: DebateRule | None = None  # absent on debates stored before prompt v3
+
+
+class DebatePreview(BaseModel):
+    """Both sides' checked claims while the judge is still at work: no claim has a verdict."""
+
+    bull: DebateSide
+    bear: DebateSide
     facts: list[Fact] = Field(default_factory=list)  # every fact the text refers to
 
 
@@ -777,6 +798,10 @@ class PlaybookDebate(BaseModel):
     seconds: float | None = None
     error: str | None = None
     result: DebateResult | None = None  # set when done
+    preview: DebatePreview | None = None  # only while running, once the sides are checked
+    # A finished debate about earlier evidence, or by another prompt version or model.
+    outdated: bool = False
+    changes: list[str] = Field(default_factory=list)  # only when outdated: what changed since
     disclaimer: str = DISCLAIMER
 
 
@@ -791,7 +816,9 @@ class PlaybookDebateRecord(BaseModel):
     model: str
     status: DebateStatus
     stage: DebateStage
-    payload: dict[str, Any] | None = None  # DebateResult as JSON
+    # As JSON: the DebateResult when done, the DebatePreview while judging.
+    payload: dict[str, Any] | None = None
+    # Of the last attempt; ``earlier`` sums up the attempts on the same key before it.
     tokens: dict[str, Any] | None = None
     seconds: float | None = None
     started_at: datetime
@@ -802,7 +829,23 @@ class PlaybookDebateRecord(BaseModel):
         values = {
             name: getattr(self, name)
             for name in PlaybookDebate.model_fields
-            if name not in ("result", "disclaimer")
+            if name in PlaybookDebateRecord.model_fields
         }
-        result = None if self.payload is None else DebateResult.model_validate(self.payload)
-        return PlaybookDebate(**values, result=result)
+        result = preview = None
+        if self.payload is not None and self.status == "done":
+            result = DebateResult.model_validate(self.payload)
+        elif self.payload is not None and self.status == "running":
+            preview = DebatePreview.model_validate(self.payload)
+        return PlaybookDebate(**values, result=result, preview=preview)
+
+
+def debate_start_times(
+    status: str, error: str | None, started_at: datetime, tokens: dict[str, Any] | None
+) -> set[datetime]:
+    """When the attempts on one debate row began: a row is claimed again after a failure, and
+    its ``tokens`` remember the earlier ones. A claim given back before any model was called
+    (``failed`` without an error) is no attempt."""
+    tokens = tokens or {}
+    known = [tokens.get("started_at"), *(tokens.get("earlier") or {}).get("started", [])]
+    found = {datetime.fromisoformat(item) for item in known if item}
+    return found if status == "failed" and error is None else found | {started_at}

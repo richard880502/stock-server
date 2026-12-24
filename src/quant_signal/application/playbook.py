@@ -26,15 +26,26 @@ from uuid import UUID
 import numpy as np
 
 from quant_signal.application.data_sync import TAIPEI
+from quant_signal.application.official_queries import as_of_cutoff
 from quant_signal.application.playbook_evidence import (
     FactSheet,
     MarketState,
+    add_context_facts,
+    add_designed_on_fact,
+    add_disposition_facts,
+    add_entry_facts,
     add_market_facts,
     add_odds_facts,
     add_price_facts,
+    add_rule_facts,
     add_stock_facts,
     contradictions,
+    crossed,
+    disposition_until,
+    disposition_until_text,
     estimated_margin_usage_pct,
+    index_moves,
+    line_moved_text,
     month_day,
     price_text,
     reference_levels,
@@ -102,6 +113,8 @@ from quant_signal.quant.screener import adjusted_levels, daily_returns
 # Sessions of market history read at once (holdings are judged day by day over it).
 CALENDAR_SESSIONS = 800
 LEVEL_SESSIONS = 90
+# How far ahead the next list is looked for (a monthly one is at most weeks away).
+NEXT_REVIEW_SESSIONS = 60
 # Until this hour of the next day (Taipei) a day with missing data is not published.
 DEADLINE_HOUR = 6
 MARGIN_COVERAGE = 0.8
@@ -193,6 +206,21 @@ def entry_review_days(rulebook: Rulebook, reviews: Sequence[date]) -> list[date]
         for index, day in enumerate(reviews)
         if rules.is_entry_review(rulebook.entry, day, reviews[index - 1] if index else None)
     ]
+
+
+def next_entry_review(rulebook: Rulebook, reviews: Sequence[date], as_of: date) -> date | None:
+    """The first scheduled review after ``as_of`` that opens new entries. ``reviews`` are the
+    known ones up to ``as_of``; closures without notice are not known in advance."""
+    previous = reviews[-1] if reviews else None
+    day = as_of
+    for _ in range(NEXT_REVIEW_SESSIONS):
+        day = next_trading_day(day)
+        if not _last_of_week(day):
+            continue
+        if rules.is_entry_review(rulebook.entry, day, previous):
+            return day
+        previous = day
+    return None
 
 
 def rank_setup(
@@ -482,12 +510,6 @@ def _assess(context: _Context, symbol: str) -> _Assessment:
 # --------------------------------------------------------------------------- conditions
 
 
-def _crossed(exposure: float, distance_pct: float) -> bool:
-    """Whether the index is already on the side of its line that will change the state, so
-    only days in a row are missing, not a price move."""
-    return distance_pct < 0 if exposure > 0 else distance_pct > 0
-
-
 def _market_condition(rulebook: Rulebook, market: MarketState) -> Condition:
     exposure = market.exposure
     status: ConditionStatus = "unknown" if exposure is None else "pass" if exposure > 0 else "fail"
@@ -503,14 +525,16 @@ def _market_condition(rulebook: Rulebook, market: MarketState) -> Condition:
                 f"{market.index_name} {market.close:,.0f} 點，"
                 f"{side} {timing.window} 日均線 {abs(gap):.1f}%"
             )
-            if _crossed(exposure, gap):
+            if crossed(exposure, gap):
                 turn = "轉為空手" if exposure > 0 else "轉為可進場"
                 needed = (
                     f"已在均線{'下' if exposure > 0 else '上'}方連續 {timing.streak_days} 日，"
                     f"再 {timing.days_needed} 日就{turn}"
                 )
             elif exposure <= 0:
-                needed = f"還差 {timing.threshold.move_needed_pct:+.1f}% 才到均線"
+                needed = f"還差 {timing.threshold.move_needed_pct:+.1f}% 才到今天的均線"
+                if moved := line_moved_text(market.line_change_5d):
+                    needed += f"；均線每天會變，{moved}"
     return Condition(
         key="market",
         label="大盤規則",
@@ -657,7 +681,7 @@ def _entry_conditions(context: _Context, symbol: str, result: _Assessment) -> li
                 actual_text=actual,
                 required_text=f"名單日前 {setup.top_n} 名",
                 in_stats=True,
-                fact_ids=[f"stock.rank.{setup.key}"],
+                fact_ids=[f"stock.rank.{setup.key}", f"rule.top_n.{setup.key}"],
             )
         )
     out.append(_market_condition(rulebook, context.market))
@@ -672,6 +696,7 @@ def _entry_conditions(context: _Context, symbol: str, result: _Assessment) -> li
                 actual_text=f"名單日起第 {elapsed} 個交易日",
                 required_text=f"名單日起 {valid} 個交易日內",
                 in_stats=True,
+                fact_ids=["entry.sessions_left", "entry.valid_until"] if elapsed <= valid else [],
             )
         )
     row = context.rows.get(symbol)
@@ -830,8 +855,14 @@ class PlaybookService:
             timing.window,
             timing.confirm,
         ):
-            timing = None
-        return MarketState(as_of, float(exposures[-1]), name, history[-1][1], timing), by_day
+            return MarketState(as_of, float(exposures[-1]), name, history[-1][1]), by_day
+        change, moved = index_moves([close for _, close in history], timing.window)
+        return (
+            MarketState(
+                as_of, float(exposures[-1]), name, history[-1][1], timing, change, moved
+            ),
+            by_day,
+        )
 
     async def _context(self, reader: _Reader, rulebook: Rulebook, as_of: date) -> _Context:
         sessions = await reader.calendar(as_of)
@@ -1085,12 +1116,16 @@ class PlaybookService:
             turn = "跌破" if exposure > 0 else "站上"
             line = timing.threshold
             now = f"現在 {market.close:,.0f} 點，均線 {line.value:,.0f} 點"
-            if _crossed(exposure, line.distance_pct):
+            if crossed(exposure, line.distance_pct):
                 result = "轉為空手" if exposure > 0 else "轉為可進場"
                 now += f"）。目前已連續 {timing.streak_days} 日，"
                 now += f"再 {timing.days_needed} 日就{result}。"
             else:
-                now += f"，差 {line.move_needed_pct:+.1f}%）。目前連續 {timing.streak_days} 日。"
+                side = "上" if exposure > 0 else "下"
+                now += f"，差 {line.move_needed_pct:+.1f}%）。"
+                if moved := line_moved_text(market.line_change_5d):
+                    now += f"均線{moved}。"
+                now += f"目前還在均線{side}方，連續日數還沒開始算。"
             change = (
                 f"什麼時候改變：{market.index_name}收盤連續 {timing.confirm} 日{turn} "
                 f"{timing.window} 日均線（{now}"
@@ -1229,10 +1264,20 @@ class PlaybookService:
                 )
         primary = result.matches[0] if result.matches else None
 
+        entry = self._entry_plan(context, symbol, result, etf)
+        next_review = None if etf else next_entry_review(rulebook, context.reviews, as_of)
+
         sheet = FactSheet(as_of, rulebook.evidence_grades)
         add_market_facts(sheet, context.market)
         if not etf:
             await self._rank_facts(reader, context, symbol, primary, sheet)
+            add_rule_facts(sheet, rulebook.setups)
+            add_entry_facts(
+                sheet,
+                sessions_left=entry.sessions_left,
+                valid_until=entry.valid_until,
+                next_review=next_review,
+            )
             if row is not None:
                 add_stock_facts(
                     sheet,
@@ -1240,12 +1285,29 @@ class PlaybookService:
                     flags=row.flags,
                     margin_usage_pct=context.margin_usage.get(symbol),
                 )
+                if "disposition" in row.flags:
+                    until = disposition_until(
+                        await self.repository.active_risk_flags(
+                            as_of_cutoff(as_of), [symbol], upcoming=True
+                        ),
+                        as_of,
+                    )
+                    add_disposition_facts(sheet, until)
+                    self._date_disposition(result, until)
+                add_context_facts(
+                    sheet, row, context.rows.values(), min_turnover=rulebook.min_turnover
+                )
         if levels is not None:
             add_price_facts(sheet, levels, quoted_on=halted_on)
+        min_trades = rulebook.gate.min_trades
         if result.odds is not None:
-            add_odds_facts(sheet, "odds", result.odds)
+            add_odds_facts(sheet, "odds", result.odds, min_trades=min_trades)
         if result.odds_ignored is not None:
-            add_odds_facts(sheet, "odds_ignored", result.odds_ignored)
+            add_odds_facts(
+                sheet, "odds_ignored", result.odds_ignored, min_trades=min_trades, by_year=True
+            )
+        if result.odds is not None or result.odds_ignored is not None:
+            add_designed_on_fact(sheet, rulebook.designed_on)
         shown = []
         if levels is not None:
             shown = reference_levels(
@@ -1269,6 +1331,7 @@ class PlaybookService:
 
         clashes = []
         if not etf and row is not None:
+            timing = context.market.timing
             clashes = contradictions(
                 as_of=as_of,
                 listed_keep_top={
@@ -1280,6 +1343,10 @@ class PlaybookService:
                 market_exposure=context.market.exposure,
                 metrics=row.metrics,
                 atr_pct=levels.atr14_pct if levels else None,
+                sessions_left=entry.sessions_left,
+                # All the confirming closes while the index has not crossed its line.
+                market_days_needed=timing.days_needed if timing else None,
+                next_review=next_review,
             )
         return PlaybookVerdict(
             symbol=symbol,
@@ -1295,7 +1362,7 @@ class PlaybookService:
             status=result.status,
             headline=result.headline,
             status_reason=result.reason,
-            entry=self._entry_plan(context, symbol, result, etf),
+            entry=entry,
             exits=self._exit_plan(context, symbol, result, rows, etf),
             avoid=result.avoid,
             levels=shown,
@@ -1308,6 +1375,19 @@ class PlaybookService:
             facts=sheet.facts,
             missing=sheet.missing,
         )
+
+    @staticmethod
+    def _date_disposition(result: _Assessment, until: date | None) -> None:
+        """Adds the announced end to the avoid reason; the status stays as it was judged."""
+        if until is None:
+            return
+        for reason in result.avoid:
+            if reason.key == "disposition":
+                reason.text += (
+                    f"{disposition_until_text(until)}；"
+                    "結束後要等下一次名單日重新判斷，不是隔天就能進場。"
+                )
+                reason.fact_ids = ["risk.disposition", "risk.disposition_until"]
 
     async def _rank_facts(
         self,

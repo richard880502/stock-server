@@ -323,6 +323,9 @@ class Settings(BaseSettings):
     # optional bull/bear debate on top of them, off until it has been tried on real stocks.
     playbook_enabled: bool = True
     playbook_debate_enabled: bool = False
+    # Debates started per Taipei day by everyone together: a failed one gives its user the use
+    # back but may still have cost money, so the per-user quota alone does not limit the bill.
+    playbook_debate_daily_cap: int = Field(default=150, ge=0)
 
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

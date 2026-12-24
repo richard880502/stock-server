@@ -20,7 +20,7 @@ from quant_signal.adapters.rest import main as rest_main
 from quant_signal.adapters.rest import playbook as rest_playbook
 from quant_signal.adapters.rest import security
 from quant_signal.application import llm_analysis, playbook
-from quant_signal.application.playbook_ports import DebateUnavailable
+from quant_signal.application.playbook_ports import DebateLimitReached, DebateUnavailable
 from quant_signal.application.user_auth import (
     SESSION_COOKIE,
     new_session_token,
@@ -317,6 +317,30 @@ def test_a_failed_start_is_refunded(client, debates, error, status) -> None:
     assert _used(client, user) == 0
 
 
+def test_a_failed_refund_can_be_tried_again_but_not_twice(client, debates, monkeypatch) -> None:
+    user = _sign_in(client, "a@x.com")
+    client.post(f"{BASE}/stocks/{A}/debate")
+    client.repo.usage[(user.id, "llm", quota_day(utcnow()))] = 2  # another use in between
+    real, errors = client.repo.refund_usage, [OSError("the database went away")]
+
+    async def flaky(*args):
+        if errors:
+            raise errors.pop()
+        return await real(*args)
+
+    monkeypatch.setattr(client.repo, "refund_usage", flaky)
+    refund = debates.refunds[0]
+
+    async def three_times():
+        with pytest.raises(OSError):
+            await refund()
+        await refund()
+        await refund()
+
+    asyncio.run(three_times())
+    assert _used(client, user) == 1
+
+
 def test_used_up_quota_and_a_missing_model_start_nothing(client, debates, monkeypatch) -> None:
     user = _sign_in(client, "a@x.com")
     client.repo.usage[(user.id, "llm", quota_day(utcnow()))] = 2
@@ -327,6 +351,67 @@ def test_used_up_quota_and_a_missing_model_start_nothing(client, debates, monkey
     monkeypatch.setattr(Settings, "llm_errors", lambda self: ["LLM_MODEL"])
     assert client.post(f"{BASE}/stocks/{A}/debate").status_code == 503
     assert debates.stored == {} and _used(client, user) == 2
+
+
+def test_the_sites_daily_cap_is_a_429_without_a_charge(client, debates) -> None:
+    user = _sign_in(client, "a@x.com")
+    debates.fail = DebateLimitReached("今天全站的辯論次數已達上限，明天再試。")
+    refused = client.post(f"{BASE}/stocks/{B}/debate")
+    assert refused.status_code == 429
+    assert refused.json()["detail"] == "今天全站的辯論次數已達上限，明天再試。"
+    assert int(refused.headers["retry-after"]) > 0
+    assert _used(client, user) == 0
+
+
+@pytest.fixture
+def real_debates(client, monkeypatch):
+    """The real debate service over the test's store, with a model that never answers."""
+    from quant_signal.application import playbook_debate
+
+    class Hanging:
+        model_name = "hanging"
+
+        async def complete_json(self, system_prompt, payload):
+            await asyncio.Event().wait()
+
+    @asynccontextmanager
+    async def scope():
+        yield client.repo
+
+    real = playbook_debate.create_debate_service
+    monkeypatch.setattr(
+        playbook_debate,
+        "create_debate_service",
+        lambda: real(settings=client.settings, client=Hanging(), repository_scope=scope),
+    )
+    client.settings.playbook_debate_enabled = True
+    monkeypatch.setattr(Settings, "llm_errors", lambda self: [])
+    return playbook_debate
+
+
+def test_the_cap_of_the_real_service_charges_nobody(client, real_debates) -> None:
+    client.settings.playbook_debate_daily_cap = 0
+    user = _sign_in(client, "a@x.com")
+    refused = client.post(f"{BASE}/stocks/{A}/debate")
+    assert (refused.status_code, refused.json()["detail"]) == (
+        429,
+        "今天全站的辯論次數已達上限，明天再試。",
+    )
+    assert _used(client, user) == 0
+    assert client.get(f"{BASE}/stocks/{A}/debate").status_code == 404
+
+
+def test_shutting_the_server_down_stores_the_failure_and_refunds(client, real_debates) -> None:
+    app = rest_main.app
+    user = _sign_in(client, "a@x.com")
+    with TestClient(app, cookies=client.cookies) as server:
+        assert server.post(f"{BASE}/stocks/{A}/debate").status_code == 202
+        assert _used(client, user) == 1
+    assert _used(client, user) == 0
+    (row,) = client.repo.playbook_debates.values()
+    assert (row.status, row.error) == ("failed", real_debates.ERROR_STOPPED)
+    shown = client.get(f"{BASE}/stocks/{A}/debate").json()
+    assert shown["status"] == "failed" and "不扣額度" in shown["error"]
 
 
 # --------------------------------------------------------------------------- MCP
