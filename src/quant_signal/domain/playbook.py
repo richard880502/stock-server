@@ -762,6 +762,14 @@ class DebateResult(BaseModel):
     facts: list[Fact] = Field(default_factory=list)  # every fact the text refers to
 
 
+class DebatePreview(BaseModel):
+    """Both sides' checked claims while the judge is still at work: no claim has a verdict."""
+
+    bull: DebateSide
+    bear: DebateSide
+    facts: list[Fact] = Field(default_factory=list)  # every fact the text refers to
+
+
 class PlaybookDebate(BaseModel):
     """GET and POST /stocks/{symbol}/debate"""
 
@@ -777,6 +785,10 @@ class PlaybookDebate(BaseModel):
     seconds: float | None = None
     error: str | None = None
     result: DebateResult | None = None  # set when done
+    preview: DebatePreview | None = None  # only while running, once the sides are checked
+    # A finished debate about earlier evidence, or by another prompt version or model.
+    outdated: bool = False
+    changes: list[str] = Field(default_factory=list)  # only when outdated: what changed since
     disclaimer: str = DISCLAIMER
 
 
@@ -791,7 +803,9 @@ class PlaybookDebateRecord(BaseModel):
     model: str
     status: DebateStatus
     stage: DebateStage
-    payload: dict[str, Any] | None = None  # DebateResult as JSON
+    # As JSON: the DebateResult when done, the DebatePreview while judging.
+    payload: dict[str, Any] | None = None
+    # Of the last attempt; ``earlier`` sums up the attempts on the same key before it.
     tokens: dict[str, Any] | None = None
     seconds: float | None = None
     started_at: datetime
@@ -802,7 +816,23 @@ class PlaybookDebateRecord(BaseModel):
         values = {
             name: getattr(self, name)
             for name in PlaybookDebate.model_fields
-            if name not in ("result", "disclaimer")
+            if name in PlaybookDebateRecord.model_fields
         }
-        result = None if self.payload is None else DebateResult.model_validate(self.payload)
-        return PlaybookDebate(**values, result=result)
+        result = preview = None
+        if self.payload is not None and self.status == "done":
+            result = DebateResult.model_validate(self.payload)
+        elif self.payload is not None and self.status == "running":
+            preview = DebatePreview.model_validate(self.payload)
+        return PlaybookDebate(**values, result=result, preview=preview)
+
+
+def debate_start_times(
+    status: str, error: str | None, started_at: datetime, tokens: dict[str, Any] | None
+) -> set[datetime]:
+    """When the attempts on one debate row began: a row is claimed again after a failure, and
+    its ``tokens`` remember the earlier ones. A claim given back before any model was called
+    (``failed`` without an error) is no attempt."""
+    tokens = tokens or {}
+    known = [tokens.get("started_at"), *(tokens.get("earlier") or {}).get("started", [])]
+    found = {datetime.fromisoformat(item) for item in known if item}
+    return found if status == "failed" and error is None else found | {started_at}

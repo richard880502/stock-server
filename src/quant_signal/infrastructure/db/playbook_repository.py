@@ -27,6 +27,7 @@ from quant_signal.domain.playbook import (
     PlaybookTrade,
     PlaybookTradeRecord,
     TradeState,
+    debate_start_times,
 )
 from quant_signal.infrastructure.db.models import UsageCounterRow
 from quant_signal.infrastructure.db.playbook_models import (
@@ -329,12 +330,13 @@ class PlaybookRepositoryMixin:
         cls = PlaybookDebateRow
         values = _pb_values(record)
         key = ("symbol", "as_of", "evidence_hash", "prompt_version", "model")
+        kept = ("id", "tokens", *key)
         statement = (
             insert(cls)
             .values(values)
             .on_conflict_do_update(
                 constraint="uq_playbook_debates_key",
-                set_={k: v for k, v in values.items() if k != "id" and k not in key},
+                set_={k: v for k, v in values.items() if k not in kept},
                 where=or_(
                     cls.status == "failed",
                     and_(cls.status == "running", cls.started_at < stale_before),
@@ -358,18 +360,44 @@ class PlaybookRepositoryMixin:
         return None if row is None else _pb_record(PlaybookDebateRecord, row)
 
     async def latest_playbook_debate(
-        self, symbol: str, *, as_of: date | None = None
+        self,
+        symbol: str,
+        *,
+        as_of: date | None = None,
+        status: DebateStatus | None = None,
+        key: tuple[str, str, str] | None = None,
     ) -> PlaybookDebateRecord | None:
         cls = PlaybookDebateRow
-        statement = select(cls).where(cls.symbol == symbol)
+        statement = select(cls).where(
+            cls.symbol == symbol, or_(cls.status != "failed", cls.error.is_not(None))
+        )
         if as_of is not None:
             statement = statement.where(cls.as_of == as_of)
+        if status is not None:
+            statement = statement.where(cls.status == status)
+        if key is not None:
+            evidence_hash, prompt_version, model = key
+            statement = statement.where(
+                cls.evidence_hash == evidence_hash,
+                cls.prompt_version == prompt_version,
+                cls.model == model,
+            )
         row = await self.session.scalar(
             statement.order_by(cls.as_of.desc(), cls.started_at.desc(), cls.id.desc())
             .limit(1)
             .execution_options(populate_existing=True)
         )
         return None if row is None else _pb_record(PlaybookDebateRecord, row)
+
+    async def count_playbook_debate_starts(self, since: datetime) -> int:
+        cls = PlaybookDebateRow
+        # An attempt since then means the row was claimed since then: ``started_at`` only grows.
+        rows = await self.session.execute(
+            select(cls.status, cls.error, cls.started_at, cls.tokens).where(
+                cls.started_at >= since
+            )
+        )
+        return sum(started >= since for row in rows for started in debate_start_times(*row))
 
     async def update_playbook_debate(
         self,
