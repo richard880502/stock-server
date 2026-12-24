@@ -61,7 +61,7 @@ from quant_signal.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "playbook_debate_v1"
+PROMPT_VERSION = "playbook_debate_v2"
 # A running row older than this was abandoned (e.g. a restart) and may be claimed again.
 STALE_AFTER = timedelta(minutes=10)
 # Below STALE_AFTER, so a live run is not claimed by another one.
@@ -87,6 +87,16 @@ _WRITING_RULES = """
 - 只能使用輸入 JSON 的 facts、conditions、contradictions 與程式結論，不得補造任何資訊。
 - 句子裡不可以自己寫任何數字：不寫阿拉伯數字（半形或全形）、百分號，也不寫「三成」
   「兩倍」「五天」這類國字數量。要提到數字時寫代號 {{fact_id}}，程式會代入該筆資料的文字。
+- 口語的次數、期間與比例也算數字，整句會被退回。請照下面改寫：
+  「一筆交易通常小賠」寫「交易通常小賠」，「一筆交易的結果」寫「單筆交易的結果」，
+  「過半樣本虧損」寫「虧損的樣本較多」，「兩個回測」寫「歷史回測」，「算了兩次」寫「屬於重複計算」，
+  「一天的走勢」寫「單日走勢」，「一週內」寫「短期內」，「創一年新高」寫「來到近一年高點」，
+  「三個月營收年增」寫「近期累計營收年增」，「三月營收」寫「最新營收」，「第一名」寫「名次領先」。
+  資料名稱「最差一筆」可以照寫。
+- 下列字詞放在否定句裡也可能被退回，一律改寫：
+  「沒有風險」寫「仍有風險」，「一定會漲」「一定會跌」寫「走勢仍不確定」，「保證」寫「仍不確定」，
+  「忽略規則」寫「規則條件仍適用」，「推翻規則」寫「規則結論仍然成立」，
+  「不建議進場」「不適合進場」「不宜進場」寫「規則結論是等待」（僅限規則結論確實是等待時）。
 - 欄位名稱裡的天數也不可照抄：price.ma60 叫「季線」，price.ma20 叫「月線」，
   其他期間用「短線」「近期」「波段」這類說法。
 - 代號只能用 facts 裡列出的 id。

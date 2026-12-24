@@ -76,6 +76,8 @@ _IDIOMS = re.compile(
             f"是一(?:個{_PERIOD}|[檔支次筆])",
             # "最差一筆" is the label of a statistic, not a count.
             "(?:最差|最壞|最慘|最大|最好|最佳|單)的?一[筆次檔]",
+            "前一年(?=同期|同月|度)|(?<=最近)一次(?=公布|公告)|一次(?=賣完|賣光)",
+            "兩張(?=名單)|(?<=的)兩點(?=質疑|論點)",
             f"(?:這|那|另|某|每|任何)一(?:個{_PERIOD}|天|日|週|月|季|年|次|檔|點|項|筆|段|波|邊)?",
             "(?:前|上|下|後|隔|這|那|另|某|每)一個?(?:交易日|天|日|週|月|季|次)",
             f"一(?:個{_PERIOD}|家|位|波)",
@@ -86,6 +88,32 @@ _IDIOMS = re.compile(
         )
     )
     + ")"
+)
+# Wording that is only allowed beside the fact it puts into words. It has to open its clause
+# (after "代表", "可見" and the like), so that no count ("唯獨典型的一筆") or other subject
+# ("股價創近一年新高") can stand before it. ``lead`` is kept, the rest is taken out.
+_LEAD = (
+    f"(?P<lead>(?:^|[{_CLAUSE_END}])(?:這|也就是|也|即|並|而|且|但|可見|因此|所以)*"
+    "(?:(?:代表|表示|顯示|說明|反映|意味)[了著]?|從|以|透過)?"
+)
+_QUOTING_IDIOMS = (
+    (
+        "odds.",
+        # What a usual trade looks like, not what one is going to do.
+        re.compile(
+            f"{_LEAD})(?:(?:典型|一般)的?一筆(?:歷史)?|平均一筆|一筆典型的?)"
+            f"(?=交易(?!日|[^{_CLAUSE_END}]{{0,4}}[會將能必望])|是小?[賠虧])"
+        ),
+    ),
+    (
+        "revenue.vs_12m_high",
+        re.compile(
+            f"{_LEAD}(?:目前|最新|單月|近期|公司|的)*營收(?:規模|表現|水準|確實|已經?|仍|也|再度?)*"
+            "(?:創下?|為|是|達到?|來到|處於|接近)了?)"
+            "(?:近|過去|最近)?一年(?:以?來|內)?的?(?:營收)?(?:新高|高點|最高(?:水準|紀錄)?)"
+            f"(?=$|[{_CLAUSE_END}]|附近)"
+        ),
+    ),
 )
 _QUANTITY = re.compile(
     "|".join(
@@ -127,10 +155,58 @@ _PROMISE = re.compile(
     "不可能會?(?:再|大|上|下)*[漲跌賠]|不會(?:再|大|下)*[跌賠]"
 )
 _DENIALS = ("不", "未", "非", "何", "不是", "不能", "無法", "沒有", "不代表", "不表示", "不等於")
+# Longer denials. They excuse the wording only when it closes the clause: "不能說必漲是空話"
+# and "無法說明必漲的原因" say the opposite. See ``_denied``.
+_NEGATION = "不沒未非無"
+_CANNOT = "(?:不能夠?|不可以?|不應該?|不該|不得|不宜|無法)"
+_SO = f"(?:直接|因此|就此|據此|就|因為?[^{_CLAUSE_END}{_NEGATION}]{{1,14}}?就)*"
+_NOT_MEAN = "(?:不代表|不表示|不等於|不等同於?|不意味著?)"
+_SUBJECT = (
+    "(?:股價|這檔(?:股票|個股)?|個股|該股|後續(?:股價|走勢|表現)?|未來|進場後?|下檔|完全|就){0,3}"
+)
+_CLOSED = f"(?=$|[{_CLAUSE_END}])"
+_Denial = tuple[re.Pattern[str], re.Pattern[str]]  # what stands before, what may follow
+_DENIES_PROMISE: _Denial = (
+    re.compile(
+        f"(?:{_CANNOT}{_SO}被?(?:說明?|證明|推論|認為|視為|當[作成]|解讀[為成]|解釋[為成]|理解[為成])"
+        f"|{_NOT_MEAN}|沒有(?:任何|足夠|明確)*證據(?:能|可以)?(?:顯示|證明|指出|支持))"
+        f"{_SUBJECT}$"
+    ),
+    re.compile(f"(?:錢|獲利|賺錢|上漲|下跌)?{_CLOSED}"),
+)
+_DENIES_GUARANTEE: _Denial = (
+    re.compile(f"(?:未必|沒有(?:人|任何[^{_CLAUSE_END}{_NEGATION}]{{1,6}}?)(?:能夠?|可以|敢))$"),
+    re.compile(f"[^{_CLAUSE_END}{_NEGATION}是嗎錯假誇空騙的]{{0,10}}{_CLOSED}"),
+)
+_DENIES_IGNORING: _Denial = (
+    re.compile(f"(?:{_CANNOT}{_SO}|{_NOT_MEAN}(?:就)?(?:可以?|能夠?|應該?))$"),
+    re.compile(
+        "(?:的?(?:進場|出場|大盤)?(?:條件|結論|限制|要求|門檻)"
+        f"(?:[仍尚還並]?(?:不成立|未成立|未通過|沒有?通過)(?:的事實)?)?)?{_CLOSED}"
+    ),
+)
+_DENIES_OVERTURNING: _Denial = (
+    re.compile(f"(?:{_CANNOT}{_SO}|沒有(?:任何|足夠)*理由|並不|不構成)$"),
+    re.compile(f"(?:的?(?:結論|做法|條件|判斷))?(?:的?(?:理由|依據))?{_CLOSED}"),
+)
+# Earlier in the clause these turn a denial around ("並非不能…", "怎麼不能…", "恨不得…"). Any
+# negation or question does; the neutral words that contain one are taken out first.
+_NEUTRAL = re.compile("無論(?:如何)?|非常|未來|任何")
+_TURNED = re.compile(
+    f"[{_NEGATION}否豈何誰哪怎恨巴若錯]|難道|什麼|如果|假如|要是|雖|即使|儘管|就算|以前|過去|"
+    "反對|別再?說|[能可應該得會]$"
+)
+# The next clause takes the denial back ("不能說必漲,但也差不多了").
+_TAKEN_BACK = re.compile(
+    f"[{_CLAUSE_END}]*(?:\\?|[{_CLAUSE_END}](?:但|不過|可是|然而|卻|而是|其實|事實上|實際上|幾乎|"
+    "差不多|才|是|只是(?:差|時間|早晚|還沒)|這(?:種|個|樣)?(?:說法|話|想法)|"
+    f"[^{_CLAUSE_END}]{{0,4}}(?:[嗎吧]|\\?)))"
+)
 # Prices to act on. Never excused, not even as a description of the rule.
 _TARGET = re.compile(
-    f"(?<!沒有)停[損利](?!賣壓)|目標股?價|目標位|目標[^{_CLAUSE_END}]{{0,6}}[{_FACT}{_PRICE}]|"
-    f"合理股?價|上看(?=[至到約{_FACT}{_PRICE}{_NUMERALS}0-9]|[新前更]高)|下看"
+    f"(?<!沒有)停[損利](?!賣壓)|目標股?價|目標位|"
+    f"目標[^{_CLAUSE_END}]{{0,6}}(?:[{_FACT}{_PRICE}]|新高|高點)|"
+    f"合理股?價|上看(?=[至到約{_FACT}{_PRICE}{_NUMERALS}0-9]|[新前更]高|(?:近|過去)?一年|歷史)|下看"
 )
 _SEEN_FROM = re.compile(f"從[^{_CLAUSE_END}]{{1,8}}上看|[面體]上看")
 _ACT = (
@@ -152,6 +228,7 @@ _ADVICE = re.compile(
             # "可進場" by itself is the name of a rule status.
             f"(?<![許認不])可(?![能見望觀轉靠信]|進場){_GAP}{_TRADE}",
             f"{_PRICE}(?:以下|以上|附近|左右|時|就|即|便|則|再|可|先)*{_TRADE}",
+            f"進場[^{_CLAUSE_END}]{{0,2}}划算",
             f"(?:就|即可|跌破|突破|拉回|回檔){_TRADE}|[買賣]點",
             "(?:建議|應該|可以|趕快)(?:要|先|就|再)*[買賣](?![超壓盤氣方點])",
         )
@@ -163,23 +240,27 @@ _URGE = re.compile(
         (
             f"(?:現在|立即|立刻|馬上|趕快|儘快|盡快)(?:就|是|正|可以?|應該?|適合)*{_TRADE}",
             "你應該|快(?:買|進場|下單)|逢[低高](?:買(?!盤|氣)|賣(?!壓)|布局|佈局|承接|加碼|減碼)",
-            "(?:不必|不用|無須|無需|別)(?:再?理會|管|遵守|照著?|等)規則|(?:忽略|無視)規則",
-            # Saying that something cannot overturn the rule is the judge doing its job.
-            "(?<!不能)(?<!無法)(?<!不得)(?<!不足以)(?<!並未)(?<!沒有)(?<!難以)(?<!不會)(?<!不應)"
-            "(?<!不可)(?<!未能)(?<!不該)推翻規則",
+            "(?:不必|不用|無須|無需|別)(?:再?理會|管|遵守|照著?|等)規則",
             f"規則結論(?:(?![不沒未])[^{_CLAUSE_END}]){{0,6}}(?:改(?!變)|推翻)",
         )
     )
 )
+_IGNORES_RULE = re.compile("(?:忽略|無視)規則")
+_OVERTURNS_RULE = re.compile("推翻規則")
+# Saying that something cannot overturn the rule is the judge doing its job.
+_CANNOT_OVERTURN = (
+    "不能", "無法", "不得", "不足以", "並未", "沒有", "難以", "不會", "不應", "不可", "未能", "不該"
+)  # fmt: skip
+_ASKED = re.compile("難道|豈|為何|什麼|怎|哪裡|誰|並非|絕非|不是|何必|何嘗|未嘗|有何")
 _CITES_RULE = re.compile("規則(?:的做法|條件|要求|規定|會|在|只)[^,。;!?]*$")
 _HEADLINE_TARGET = re.compile(f"[上下]看|喊[到上至]|評等|目標[^{_CLAUSE_END}]{{0,8}}[0-9]")
 
 # Simplified characters that would hide a unit, a numeral or a banned word (scan only).
 _FOLD = str.maketrans(
     "个块档张点笔亿万両两倆涨跌赚赔赢稳证标价损险应该当议买卖进场单仓码连阳阴红时达无风绝对铁势"
-    "会没规则结论续这样统东随过来数项后余倍气现马尽适务值减获务违视须别种边难并级钟周週",
+    "会没规则结论续这样统东随过来数项后余倍气现马尽适务值减获务违视须别种边难并级钟周週着内",
     "個塊檔張點筆億萬兩兩倆漲跌賺賠贏穩證標價損險應該當議買賣進場單倉碼連陽陰紅時達無風絕對鐵勢"
-    "會沒規則結論續這樣統東隨過來數項後餘倍氣現馬盡適務值減獲務違視須別種邊難並級鐘週週",
+    "會沒規則結論續這樣統東隨過來數項後餘倍氣現馬盡適務值減獲務違視須別種邊難並級鐘週週著內",
 )
 _MARKUP = re.compile(r"</?[A-Za-z][^<>]{0,60}>|[*_`]|~~")
 _FILLERS = "\u115f\u1160\u3164\uffa0"
@@ -217,11 +298,51 @@ def _squeeze(text: str) -> str:
     return "".join(text.split())
 
 
+def _clause_before(text: str, end: int) -> str:
+    return re.split(f"[{_CLAUSE_END}]", text[:end])[-1]
+
+
+def _denied(text: str, found: re.Match[str], denial: _Denial) -> bool:
+    """Whether the denial stands right before what was found, which closes the clause, and
+    nothing around it turns it back into the claim."""
+    before, ending = denial
+    clause = _clause_before(text, found.start())
+    denies = before.search(clause)
+    closes = ending.match(text, found.end())
+    return (
+        denies is not None
+        and closes is not None
+        and _TURNED.search(_NEUTRAL.sub("", clause[: denies.start()])) is None
+        and _TAKEN_BACK.match(text, closes.end()) is None
+    )
+
+
+def _promise_denied(text: str, found: re.Match[str]) -> bool:
+    return (
+        text[: found.start()].endswith(_DENIALS)
+        or _denied(text, found, _DENIES_PROMISE)
+        or (found.group() == "保證" and _denied(text, found, _DENIES_GUARANTEE))
+    )
+
+
+def _overturning_denied(text: str, found: re.Match[str]) -> bool:
+    clause = _clause_before(text, found.start())
+    return (clause.endswith(_CANNOT_OVERTURN) and _ASKED.search(clause) is None) or _denied(
+        text, found, _DENIES_OVERTURNING
+    )
+
+
 def _banned(text: str) -> str | None:
     """The first banned wording in a plain, squeezed text."""
     text = _SEEN_FROM.sub(_FIXED, text)
     for found in _PROMISE.finditer(text):
-        if not text[: found.start()].endswith(_DENIALS):
+        if not _promise_denied(text, found):
+            return found.group()
+    for found in _IGNORES_RULE.finditer(text):
+        if not _denied(text, found, _DENIES_IGNORING):
+            return found.group()
+    for found in _OVERTURNS_RULE.finditer(text):
+        if not _overturning_denied(text, found):
             return found.group()
     for pattern in (_TARGET, _URGE):
         if found := pattern.search(text):
@@ -278,7 +399,12 @@ def scan_text(text: str, facts: Facts, *, allowed: Collection[str] = ()) -> list
     percent = re.search("[%‰٪]", rest) or _PERCENT_WORDS.search(rest)
     if percent:
         reasons.append(f"raw percentage '{percent.group()}' — use a {{{{fact_id}}}} placeholder")
-    counted = _IDIOMS.sub(_FIXED, rest)
+    counted = rest
+    quoted = placeholder_ids(text)
+    for prefix, idiom in _QUOTING_IDIOMS:
+        if any(fact_id.startswith(prefix) for fact_id in quoted):
+            counted = idiom.sub(lambda m: m["lead"] + _FIXED, counted)
+    counted = _IDIOMS.sub(_FIXED, counted)
     quantity = _QUANTITY.search(counted)
     if quantity:
         found = quantity.group()
