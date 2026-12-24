@@ -160,6 +160,8 @@ export function createDebateStore(
       } catch (error) {
         if (mine !== epoch) return;
         set({ sending: false, problem: problemOf(error) });
+        // Restarting a timed-out run stopped its polling; without this it would look stuck.
+        follow(state.debate);
       }
     },
   };

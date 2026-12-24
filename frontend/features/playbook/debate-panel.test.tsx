@@ -18,6 +18,7 @@ import {
   DebatePanel,
   DebateResultView,
   NO_CLAIM,
+  NOT_FINISHED,
   RETURNED,
   START_LABEL,
   TIMED_OUT,
@@ -86,7 +87,7 @@ describe("DebatePanel", () => {
   });
 
   it.each([
-    [{ debate: DEBATE_FAILED }, "這次辯論沒有完成，額度已退回。"],
+    [{ debate: { ...DEBATE_FAILED, error: null } }, NOT_FINISHED],
     [{ problem: { kind: "closed", message: "辯論功能尚未開放" } }, "辯論功能尚未開放。"],
     [{ problem: { kind: "quota", message: "明天再試" } }, "今天的額度用完了：明天再試"],
     [{ problem: { kind: "llm", message: "LLM is not configured: x" } }, "LLM 尚未設定"],
@@ -95,6 +96,13 @@ describe("DebatePanel", () => {
     [{ loadError: "斷線" }, "辯論結果讀取失敗：斷線"],
   ] as const)("has its own text for %o", (patch, text) => {
     expect(html(patch)).toContain(text);
+  });
+
+  it("leaves what happened to the quota to the server's reason", () => {
+    const out = html({ debate: { ...DEBATE_FAILED, error: "辯論中斷了，可以重新啟動。" } });
+    expect(out).toContain("辯論中斷了，可以重新啟動。");
+    expect(out).not.toContain("退回");
+    expect(out).toContain(START_LABEL);
   });
 });
 

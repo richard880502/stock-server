@@ -20,6 +20,7 @@ import "./debate-panel.css";
 export const AI_NEVER_CHANGES = "AI 意見不會改變上面的規則結論。";
 export const START_LABEL = "請多空雙方用上面的數字辯一次（用 1 次額度，失敗不扣）";
 export const TIMED_OUT = "超過 10 分鐘還沒完成，先停止自動更新。";
+export const NOT_FINISHED = "這次辯論沒有完成。";
 export const NO_CLAIM = "這一方提不出通過查核的理由。";
 export const RETURNED = "引用不符，已退回";
 
@@ -248,9 +249,11 @@ function Outcome({ debate }: { debate: PlaybookDebate }) {
       </>
     );
   }
+  // Only the server knows whether the quota came back (a run cut off by a restart may not be
+  // refunded), so the panel never claims it.
   return (
     <p className="pbd-notice" role="alert">
-      這次辯論沒有完成，額度已退回。{debate.error}
+      {debate.error || NOT_FINISHED}
     </p>
   );
 }

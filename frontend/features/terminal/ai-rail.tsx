@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { SparkIcon } from "@/components/icons";
 import { StanceChip } from "@/components/status-chip";
@@ -51,7 +51,9 @@ export function AiRail({
   const key = aiCacheKey(symbol, query.asOf);
   // The playbook debate replaces the older one only once its endpoint answers as switched on.
   const debate = useDebate(symbol);
-  const newDebate = debate.open;
+  // An older run paid for before that answer keeps its place, so its outcome stays visible.
+  const [oldRunKey, setOldRunKey] = useState<string | null>(null);
+  const newDebate = debate.open && oldRunKey !== key;
   // The dashboard's LLM state belongs to `query.symbol`. On a stock page the rail mounts for the
   // path's symbol one effect before the provider switches the query (and clears that state), so
   // a result for the previous stock must be neither shown nor cached under this one.
@@ -153,7 +155,10 @@ export function AiRail({
                 <button
                   type="button"
                   className="button small"
-                  onClick={() => void llm.runDebate()}
+                  onClick={() => {
+                    setOldRunKey(key);
+                    void llm.runDebate();
+                  }}
                   disabled={!configured || !signal || debating}
                   title={report ? "會再次呼叫模型" : "多空雙方各自舉證，通常需要數十秒"}
                 >

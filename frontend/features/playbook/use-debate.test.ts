@@ -109,4 +109,18 @@ describe("a refused start", () => {
     await store.start();
     expect(store.getSnapshot()).toMatchObject({ open: true, sending: false, problem: { kind: "quota" } });
   });
+
+  it("keeps following a timed-out run whose restart was refused", async () => {
+    const { store, get } = storeFor([DEBATE_RUNNING], async () => {
+      throw new Error("斷線");
+    });
+    await store.connect();
+    await vi.advanceTimersByTimeAsync(POLL_LIMIT_MS + POLL_MS);
+    expect(store.getSnapshot().timedOut).toBe(true);
+    await store.start();
+    expect(store.getSnapshot()).toMatchObject({ timedOut: false, problem: { kind: "other" } });
+    get.mockResolvedValue(DEBATE_FAILED);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(store.getSnapshot().debate?.status).toBe("failed");
+  });
 });

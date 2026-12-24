@@ -67,6 +67,9 @@ export function StrategyDrawer({ item, entry, update, onClose, onBacktest }: Pro
   const [question, setQuestion] = useState("");
   const report = entry.report;
   const debate = useDebate(item.symbol);
+  // A paid request sent before the debate endpoint answered keeps this view until the drawer
+  // closes, so its progress, result or error is never swapped away.
+  const [usedOld, setUsedOld] = useState(false);
 
   useEffect(() => {
     const element = dialog.current;
@@ -83,6 +86,7 @@ export function StrategyDrawer({ item, entry, update, onClose, onBacktest }: Pro
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
+    setUsedOld(true);
     setBusy(true);
     setError(null);
     try {
@@ -109,6 +113,7 @@ export function StrategyDrawer({ item, entry, update, onClose, onBacktest }: Pro
     }
     const controller = new AbortController();
     request.current = controller;
+    setUsedOld(true);
     setBusy(true);
     setError(null);
     try {
@@ -131,7 +136,7 @@ export function StrategyDrawer({ item, entry, update, onClose, onBacktest }: Pro
           <div><p className="strategy-eyebrow">個股策略研究</p><h2 id="strategy-title">{item.name || item.symbol} <span>{item.symbol.replace(/\.TWO?$/, "")}</span></h2></div>
           <button type="button" className="strategy-close" onClick={onClose} aria-label="關閉策略研究">×</button>
         </header>
-        {debate.open ? (
+        {debate.open && !usedOld ? (
           <div className="strategy-content">
             <PlaybookStockCard symbol={item.symbol} />
             <section className="strategy-section" aria-labelledby="strategy-debate">
