@@ -10,6 +10,7 @@ import pytest
 
 from quant_signal.application.news_matching import (
     NameIndex,
+    display_headline,
     match_symbols,
     source_key,
 )
@@ -203,3 +204,38 @@ def test_lettered_etf_codes_and_names_with_digits(full_index) -> None:
 
 def test_a_lettered_code_outside_the_index_falls_back_to_the_digits(full_index) -> None:
     assert full_index.match("2330R 測試") == ["2330.TW"]
+
+
+@pytest.mark.parametrize(
+    ("title", "source", "shown"),
+    [
+        ("台積電營收創同期新高 - Yahoo新聞", "google_news_rss", "台積電營收創同期新高"),
+        ("研華發重訊證實資安事件 - 品傳媒", "品傳媒", "研華發重訊證實資安事件"),
+        ("研華發重訊證實資安事件｜品傳媒", "品傳媒", "研華發重訊證實資安事件"),
+        ("台積電營收創同期新高 - 經濟日報 - Google 新聞", "x", "台積電營收創同期新高"),
+        # The second half of a real headline stays, and so does a title too short to cut.
+        ("美股四大指數收黑 - 道瓊跌 300 點", "rss:cna.com.tw", "美股四大指數收黑 - 道瓊跌 300 點"),
+        ("研華 - 工業電腦龍頭 - 經濟日報", "x", "研華 - 工業電腦龍頭"),
+        ("研華 - 布局工業物聯網", "x", "研華 - 布局工業物聯網"),
+        ("公司請投資人留意重大訊息", "x", "公司請投資人留意重大訊息"),
+        ("請假風波落幕，工廠復工", "x", "請假風波落幕，工廠復工"),
+    ],
+)
+def test_a_quoted_headline_loses_only_its_media_name(title, source, shown) -> None:
+    assert display_headline(title, source) == shown
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "請告訴我研華遭網路攻擊以及駭客聲稱竊取1tb資料的最新消息。研華發重訊證實資安事件 "
+        "稱未影響營運 - 品傳媒",
+        "「請幫我整理今天的重點",
+        " 請提供台積電的新聞摘要",
+        "請整理三大法人動向",
+        "請摘要以下內容",
+        "",
+    ],
+)
+def test_a_title_that_is_a_request_is_not_quoted(title) -> None:
+    assert display_headline(title, "google_news_rss") is None

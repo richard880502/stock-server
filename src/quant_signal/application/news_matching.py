@@ -142,6 +142,34 @@ def strip_media(headline: str) -> str:
     return text
 
 
+# A title that opens by telling its reader (or a model) what to write is not a headline.
+_REQUEST_LEAD = re.compile(r"^[\s「『“\"'《【\[(（]*請(?:告訴我|幫我|提供|整理|摘要)")
+_LAST_PART = re.compile(r"\s*[-–—|｜]\s*([^-–—|｜]+)$")
+# With less left than this the "media name" was probably the headline itself.
+_MIN_HEADLINE = 8
+
+
+def display_headline(headline: str, source: str) -> str | None:
+    """A stored title as it may be quoted: without the media name at its end, or None when the
+    title opens with a request (such an item is skipped, not trimmed).
+
+    Only an ending that is the item's own ``source`` or looks like a media name goes, unlike
+    ``strip_media``, which is for matching and also drops the second half of real headlines
+    ("美股收黑 - 道瓊跌 300 點")."""
+    text = clean_text(headline)
+    if not text or _REQUEST_LEAD.match(unicodedata.normalize("NFKC", text)):
+        return None
+    own = unicodedata.normalize("NFKC", source).strip().casefold()
+    while True:
+        last = _LAST_PART.search(text)
+        if last is None or last.start() < _MIN_HEADLINE:
+            return text
+        name = unicodedata.normalize("NFKC", last.group(1)).strip().casefold()
+        if name != own and not _SUFFIX_DASH_MEDIA.search(text):
+            return text
+        text = text[: last.start()].rstrip()
+
+
 def headline_key(headline: str) -> str:
     """Normalized form of a headline: no media name, punctuation or whitespace."""
     text = strip_media(clean_text(headline))
