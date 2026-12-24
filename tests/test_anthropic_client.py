@@ -84,6 +84,13 @@ def _client(fake: _FakeAnthropic, **overrides) -> AnthropicClient:
     return AnthropicClient(**options)
 
 
+def test_only_connecting_is_cut_short() -> None:
+    """The long analyses share this client: reading an answer keeps the configured time."""
+    client = _client(None)._client  # the real SDK client; nothing is sent
+    timeout = client.timeout
+    assert (timeout.connect, timeout.read, timeout.write, timeout.pool) == (10, 600, 600, 600)
+
+
 async def test_complete_json_sends_a_current_claude_request_and_parses_the_answer() -> None:
     fake = _FakeAnthropic(_message('```json\n{"headline": "偏多", "stance": "bullish"}\n```'))
 
