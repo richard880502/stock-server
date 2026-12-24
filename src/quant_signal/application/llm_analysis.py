@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 from uuid import UUID
@@ -333,6 +335,34 @@ def prompt_context(context: LLMAnalysisContext, items: list[NewsItem]) -> dict:
     return data
 
 
+_USAGE_CALLS: ContextVar[list[dict] | None] = ContextVar("llm_usage_calls", default=None)
+
+
+@contextmanager
+def record_llm_usage() -> Iterator[list[dict]]:
+    """Collect ``{model, input_tokens, output_tokens}`` of every ``complete_json`` answered
+    inside the block (of this task; a token count a server does not report is None)."""
+    calls: list[dict] = []
+    token = _USAGE_CALLS.set(calls)
+    try:
+        yield calls
+    finally:
+        _USAGE_CALLS.reset(token)
+
+
+def _record_usage(model: object, input_tokens: object, output_tokens: object) -> None:
+    calls = _USAGE_CALLS.get()
+    if calls is None:
+        return
+    calls.append(
+        {
+            "model": str(model),
+            "input_tokens": input_tokens if isinstance(input_tokens, int) else None,
+            "output_tokens": output_tokens if isinstance(output_tokens, int) else None,
+        }
+    )
+
+
 class LLMClient(Protocol):
     @property
     def model_name(self) -> str: ...
@@ -407,6 +437,12 @@ class OpenAICompatibleClient:
                 )
             self._raise_for_status(response)
             data = response.json()
+        usage = data.get("usage") or {}
+        _record_usage(
+            data.get("model") or self._model_name,
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
+        )
         content = data["choices"][0]["message"]["content"]
         return self._parse_json(content)
 
@@ -638,6 +674,12 @@ class AnthropicClient:
                 message = await stream.get_final_message()
         except anthropic.APIError as exc:
             raise self._provider_error(exc) from exc
+        usage = getattr(message, "usage", None)
+        _record_usage(
+            getattr(message, "model", None) or self._model_name,
+            getattr(usage, "input_tokens", None),
+            getattr(usage, "output_tokens", None),
+        )
         self._check_finished(message)
         text = "".join(block.text for block in message.content if block.type == "text")
         return OpenAICompatibleClient._parse_json(text)

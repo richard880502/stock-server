@@ -198,3 +198,61 @@ uv run python scripts/playbook_crosscheck.py compare --site ./site --setup chips
 | `PLAYBOOK_DEBATE_ENABLED` | `false` | 正反辯論，第二階段 |
 | `PLAYBOOK_MAX_HOLDINGS` | `50` | 每位使用者最多標記幾檔持股。compose 沒有傳這個變數，要改得先加到 api 的 environment |
 | `ADVICE_REVIEW_ENABLED` | `true` | 只管 AI 成績單；關掉不影響進出場紀錄 |
+
+## 6. 多空辯論
+
+使用者在個股頁要求時才跑（`POST /api/v1/playbook/stocks/{symbol}/debate`），沒有夜間批次。
+程式在 `application/playbook_debate.py`，查核是 `quant/claim_check.py` 的純函式。
+辯論只是規則結論旁的意見：不寫 `playbook_days`，也改不了狀態、價位或勝率。
+
+### 6.1 流程
+
+1. 證據：`PlaybookService.for_symbol`（**不帶使用者**，所以持股、成本、帳號資料都不會送給模型），
+   加上最近的新聞標題 `news.1`…`news.8`（不可信文字；含目標價、保證等字詞的標題直接略過）。
+2. 同一把鍵（股票、資料日、證據雜湊、`PROMPT_VERSION`、模型）已有結果或正在跑，就直接回那一份。
+   超過 10 分鐘的 `running` 視為中斷，可重新啟動。
+3. 扣 `llm` 額度後在背景執行，用自己的資料庫 session，關頁也會完成；整體上限 9 分鐘。
+4. `arguing`：多方與空方並行。`checking`：程式查核，沒過的那一方重試一次。
+   `judging`：裁判只看通過的論點，也最多重試一次。正常 3 次模型呼叫，最多 6 次。
+5. 任何失敗（含逾時、中斷）都記 `failed`、附一句中文原因，並退回額度一次。
+
+### 6.2 查核
+
+- 模型要寫數字只能寫 `{{fact_id}}`，程式代入該筆資料的文字。自己寫的數字（半形、全形、
+  國字加單位、百分號）、不存在的代號、禁用詞，該句不合格；「季線」「三大法人」「一旦」等固定詞放行。
+- 模型引用的比較由程式實算，不成立的論點標「退回」：畫面看得到，不送裁判。
+- 只引用 `tested_useless` 的論點一定是 `rejected`；只引用新聞或 `untested` 的最高 `weak`。
+  以句子裡實際引用的代號與比較式為準，`facts` 清單多填不算。
+- 重試後仍不合格就刪掉該句。一方全空時顯示「這一方提不出通過查核的理由」；兩方全空或裁判
+  格式不對則整份失敗。
+
+### 6.3 存了什麼（`playbook_debates`）
+
+狀態、階段、結果（`payload`）、秒數、錯誤，以及 `tokens`：每次呼叫的步驟、模型、輸入與輸出
+token（伺服器沒回報時是 `null`）、合計、重試次數、雙方通過／退回／刪除的條數、不合格原因。
+重啟造成的中斷（程序直接結束）不會退額度，只能重新啟動。
+
+### 6.4 試跑量成本
+
+```bash
+DATABASE_URL=... uv run python scripts/playbook_debate_trial.py 2330,2383
+DATABASE_URL=... uv run python scripts/playbook_debate_trial.py --from-today 20 --reasons
+```
+
+需要已設定的 LLM（會實際呼叫、產生費用）。不走 HTTP、不扣額度；資料庫只讀，辯論結果放在
+記憶體。沒有明確設定 `DATABASE_URL` 會拒絕執行。`--reasons` 印出每句不合格的原因。
+
+### 6.5 開啟
+
+1. 用約 20 檔不同狀態的股票試跑，看秒數、token、重試率與刪除率。
+2. 設好 `LLM_*`（要獨立的裁判模型另設 `JUDGE_LLM_*`）。`LLM_MAX_TOKENS` 預設 1800，回答常被
+   截斷時要調高。
+3. api 服務設 `PLAYBOOK_DEBATE_ENABLED=true`。關閉時 API 回 503，其他功能不受影響。
+
+改提示詞時把 `PROMPT_VERSION` 加一版，舊結果才不會被沿用。
+
+### 6.6 擋不住的
+
+數字是對的、但解釋牽強；用沒有數字的話誇大（「大幅」「明顯」）；新聞標題本身不實；
+查核沒收錄的禁用說法或寫數字的方式。所以每句附來源，之後應依裁判的同意／有保留／不同意分組
+追蹤後續成績，沒有差別就拿掉。

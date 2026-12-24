@@ -1,0 +1,464 @@
+"""The debate service over the in-memory store with a scripted model: the three steps, the
+retry, failures and refunds, one run per key, and nothing of a user sent to a model."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+import httpx
+import pytest
+from test_playbook_service import FRIDAY, A, World, at
+
+from quant_signal.application import playbook_debate
+from quant_signal.application.llm_analysis import (
+    AnthropicClient,
+    LLMProviderError,
+    OpenAICompatibleClient,
+    record_llm_usage,
+)
+from quant_signal.application.playbook import PlaybookService
+from quant_signal.application.stocks import StockNotFound
+from quant_signal.domain.models import NewsItem
+from quant_signal.domain.playbook import Holding
+from quant_signal.infrastructure.memory import MemoryQuantRepository
+from quant_signal.settings import Settings
+
+
+def side(letter, *texts, strongest=None):
+    texts = texts or ("收盤 {{price.close}} 可以留意", "名次 {{stock.rank.surprise}}")
+    return {
+        "claims": [{"id": f"{letter}{n}", "text": text} for n, text in enumerate(texts, 1)],
+        "strongest": strongest or f"{letter}1",
+        "concede": {"fact": "market.state", "text": "大盤 {{market.state}} 是不利之處"},
+    }
+
+
+def judge(view="caution", verdict="stands", claims=("B1", "B2", "S1", "S2"), **extra):
+    return {
+        "view": view,
+        "rulings": [{"claim": c, "verdict": verdict, "reason": "推論可以接受。"} for c in claims],
+        "strongest_bull": "B1",
+        "strongest_bear": "S1",
+        "summary": "雙方各有依據。",
+        "watch_items": [{"text": "留意季線 {{price.ma60}}", "facts": ["price.ma60"]}],
+        **extra,
+    }
+
+
+class Model:
+    """Answers each role from its queue (the last answer repeats); exceptions are raised."""
+
+    model_name = "scripted"
+
+    def __init__(self, bull=None, bear=None, ruling=None):
+        self.queues = {
+            "bull": list(bull or [side("B")]),
+            "bear": list(bear or [side("S")]),
+            "judge": list(ruling or [judge()]),
+        }
+        self.calls: list[tuple[str, dict]] = []
+        self.gate: asyncio.Event | None = None
+
+    async def complete_json(self, system_prompt, payload):
+        role = {
+            playbook_debate.BULL_PROMPT: "bull",
+            playbook_debate.BEAR_PROMPT: "bear",
+            playbook_debate.JUDGE_PROMPT: "judge",
+        }[system_prompt]
+        self.calls.append((role, payload))
+        if self.gate:
+            await self.gate.wait()
+        queue = self.queues[role]
+        answer = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+class Quota:
+    def __init__(self, error=None):
+        self.charges = self.refunds = 0
+        self.error = error
+
+    async def charge(self):
+        if self.error:
+            raise self.error
+        self.charges += 1
+
+    async def refund(self):
+        self.refunds += 1
+
+
+def service_for(world, model, **kwargs):
+    @asynccontextmanager
+    async def scope():
+        yield world.repo
+
+    return playbook_debate.create_debate_service(
+        settings=Settings(_env_file=None),
+        client=model,
+        repository_scope=scope,
+        playbook=lambda repo: PlaybookService(
+            repo, rulebooks=[world.book], clock=lambda: at(FRIDAY, 23)
+        ),
+        **kwargs,
+    )
+
+
+async def make_world(**kwargs):
+    world = await World(**kwargs).fill()
+    await world.service.build_day(at(FRIDAY, 23))
+    return world
+
+
+async def debate(world, model, symbol=A, quota=None):
+    quota = quota or Quota()
+    service = service_for(world, model)
+    started = await service.start(world.repo, symbol, charge=quota.charge, refund=quota.refund)
+    await playbook_debate.wait_for_runs()
+    return await service.latest(world.repo, symbol), started, quota
+
+
+async def test_three_calls_make_a_stored_result_and_nothing_is_refunded():
+    world = await make_world()
+    model = Model()
+    found, started, quota = await debate(world, model)
+    assert (started.status, started.stage) == ("running", "arguing")
+    assert (found.status, found.stage, found.error) == ("done", "done", None)
+    assert sorted(role for role, _ in model.calls) == ["bear", "bull", "judge"]
+    assert (quota.charges, quota.refunds) == (1, 0)
+    result = found.result
+    assert (result.view, [c.id for c in result.bear.claims]) == ("caution", ["S1", "S2"])
+    assert (result.bull.strongest, result.bear.strongest) == ("B1", "S1")
+    assert {f.id for f in result.facts} >= {"price.close", "price.ma60", "market.state"}
+    assert [p.text for p in result.bull.claims[0].parts][1].endswith("元")
+    record = world.repo.playbook_debates[found.id]
+    assert record.tokens["totals"]["calls"] == 3 and record.seconds is not None
+    assert record.prompt_version == playbook_debate.PROMPT_VERSION
+
+
+@pytest.mark.parametrize("view", ["agree", "caution", "disagree"])
+async def test_the_judge_cannot_change_the_rule_verdict(view):
+    world = await make_world()
+    before = await world.verdict(A)
+    days = dict(world.repo.__dict__.get("playbook_days", {}))
+    answer = judge(view=view, summary="規則結論應該改成可進場。")
+    found, _, _ = await debate(world, Model(ruling=[answer]))
+    assert found.status == "done"
+    assert (await world.verdict(A)).status == before.status
+    assert world.repo.__dict__.get("playbook_days", {}) == days
+    # A status field of its own is not even a valid answer.
+    other = await make_world()
+    found, _, quota = await debate(other, Model(ruling=[judge(status="enter")]))
+    assert (found.status, quota.refunds) == ("failed", 1)
+    assert (await other.verdict(A)).status == before.status
+
+
+async def test_a_claim_resting_only_on_trust_buying_is_rejected():
+    world = await make_world(rulebook=None)
+    await world.set_snapshot(FRIDAY, {A: {"score": 85, "metrics": {"trust_streak": 6}}})
+    bull = side("B", "投信連買 {{flow.trust_streak}}", "名次 {{stock.rank.surprise}}")
+    for ruling in (judge(), judge(claims=("B2", "S1", "S2"))):
+        found, _, _ = await debate(world, Model(bull=[bull], ruling=[ruling]))
+        claim = found.result.bull.claims[0]
+        assert claim.verdict == "rejected" and "沒有用" in claim.reason[0].text
+        assert found.result.bull.strongest is None  # the judge picked the rejected claim
+        world.repo.playbook_debates.clear()
+
+
+async def test_a_false_comparison_is_shown_but_not_judged():
+    world = await make_world()
+    bear = side("S")
+    bear["claims"][1]["checks"] = [{"left": "price.close", "op": "lt", "right": "price.close"}]
+    model = Model(bear=[bear], ruling=[judge(claims=("B1", "B2", "S1"))])
+    found, _, _ = await debate(world, model)
+    assert [c.status for c in found.result.bear.claims] == ["accepted", "returned"]
+    assert found.result.bear.claims[1].verdict is None
+    shown = model.calls[-1][1]
+    assert [c["id"] for c in shown["bear"]["claims"]] == ["S1"]
+    assert len(model.calls) == 3
+
+
+async def test_one_side_is_retried_once_with_the_reasons():
+    world = await make_world()
+    bad = side("S", "跌了 60 天 {{price.close}}", "名次 {{stock.rank.surprise}}")
+    model = Model(bear=[bad, side("S")])
+    found, _, quota = await debate(world, model)
+    assert found.status == "done" and quota.refunds == 0
+    retries = [p for role, p in model.calls if role == "bear" and "rejected_reasons" in p]
+    assert retries[0]["rejected_reasons"] == [
+        "claim S1: raw number '60' — use a {{fact_id}} placeholder"
+    ]
+    assert len(model.calls) == 4
+    assert world.repo.playbook_debates[found.id].tokens["retries"] == 1
+
+
+async def test_a_side_with_nothing_still_gives_a_result():
+    world = await make_world()
+    bad = side("S", "跌了 60 天", "又跌了三成")
+    model = Model(bear=[bad], ruling=[judge(claims=("B1", "B2"), strongest_bear=None)])
+    found, _, quota = await debate(world, model)
+    assert (found.status, quota.refunds) == ("done", 0)
+    assert found.result.bear.claims == []
+    assert found.result.bear.note == playbook_debate.EMPTY_SIDE_NOTE
+    assert found.result.bull.note is None
+    record = world.repo.playbook_debates[found.id]
+    assert record.tokens["sides"]["bear"] == {"accepted": 0, "returned": 0, "dropped": 2}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "calls"),
+    [
+        ({"bull": [side("B", "漲三成", "漲兩倍")], "bear": [{"claims": []}]}, 4),
+        ({"ruling": [{"view": "yes"}]}, 4),
+        ({"ruling": [LLMProviderError("down")]}, 4),
+        ({"bull": [httpx.ConnectError("down")]}, 3),
+        ({"ruling": [RuntimeError("bug")]}, 3),
+    ],
+)
+async def test_a_failed_run_says_so_and_refunds_once(kwargs, calls):
+    world = await make_world()
+    model = Model(**kwargs)
+    found, _, quota = await debate(world, model)
+    assert (found.status, found.result) == ("failed", None)
+    assert found.error and (quota.charges, quota.refunds) == (1, 1)
+    assert len(model.calls) == calls <= 6
+    # A failed key may be claimed again.
+    found, _, quota = await debate(world, Model())
+    assert (found.status, quota.charges) == ("done", 1)
+
+
+async def test_the_worst_case_is_six_calls():
+    world = await make_world()
+    bad = side("B", "漲三成", "名次 {{stock.rank.surprise}}")
+    bear = side("S", "跌三成", "名次 {{stock.rank.surprise}}")
+    model = Model(bull=[bad], bear=[bear], ruling=[judge(summary="漲三成。")])
+    found, _, _ = await debate(world, model)
+    assert found.status == "done" and len(model.calls) == 6
+    assert found.result.summary[0].text == playbook_debate.NO_SUMMARY
+
+
+async def test_two_starts_of_one_key_run_one_set_of_calls():
+    world = await make_world()
+    model = Model()
+    model.gate = asyncio.Event()
+    service = service_for(world, model)
+    first, second = Quota(), Quota()
+    one, two = await asyncio.gather(
+        service.start(world.repo, A, charge=first.charge, refund=first.refund),
+        service.start(world.repo, A, charge=second.charge, refund=second.refund),
+    )
+    assert one.id == two.id and first.charges + second.charges == 1
+    await asyncio.sleep(0)
+    third = await service.start(world.repo, A, charge=second.charge, refund=second.refund)
+    assert third.status == "running" and len(model.calls) == 2
+    model.gate.set()
+    await playbook_debate.wait_for_runs()
+    assert len(model.calls) == 3
+    done = await service.start(world.repo, A, charge=second.charge, refund=second.refund)
+    assert done.status == "done" and len(model.calls) == 3
+    assert first.charges + second.charges == 1
+
+
+async def test_a_run_outlives_the_request_that_started_it():
+    world = await make_world()
+    model = Model()
+    model.gate = asyncio.Event()
+    service = service_for(world, model)
+    quota = Quota()
+
+    async def request():
+        return await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+
+    started = await asyncio.create_task(request())  # the request is over
+    assert started.status == "running"
+    model.gate.set()
+    await playbook_debate.wait_for_runs()
+    assert (await service.latest(world.repo, A)).status == "done"
+
+
+async def test_a_cancelled_run_is_marked_failed_and_refunded():
+    world = await make_world()
+    model = Model()
+    model.gate = asyncio.Event()
+    quota = Quota()
+    service = service_for(world, model)
+    await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    await asyncio.sleep(0)
+    for task in list(playbook_debate._TASKS):
+        task.cancel()
+    await playbook_debate.wait_for_runs()
+    assert (await service.latest(world.repo, A)).status == "failed"
+    assert quota.refunds == 1
+
+
+async def test_a_run_over_its_time_fails(monkeypatch):
+    monkeypatch.setattr(playbook_debate, "RUN_TIMEOUT_SECONDS", 0.01)
+    world = await make_world()
+    model = Model()
+    model.gate = asyncio.Event()
+    found, _, quota = await debate(world, model)
+    assert (found.status, found.error) == ("failed", playbook_debate.ERROR_TIMEOUT)
+    assert quota.refunds == 1
+
+
+async def test_an_abandoned_run_is_restarted_and_cannot_overwrite_its_successor():
+    world = await make_world()
+    slow = Model()
+    slow.gate = asyncio.Event()
+    now = [at(FRIDAY, 20)]
+    old, quota = service_for(world, slow, clock=lambda: now[0]), Quota()
+    await old.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    await asyncio.sleep(0)
+    now[0] += timedelta(minutes=11)
+    stale = await old.latest(world.repo, A)
+    assert (stale.status, stale.error) == ("failed", playbook_debate.ERROR_INTERRUPTED)
+    new = service_for(world, Model(), clock=lambda: now[0])
+    await new.start(world.repo, A, charge=Quota().charge, refund=Quota().refund)
+    for _ in range(100):  # the successor finishes while the old run is still held
+        await asyncio.sleep(0)
+    assert (await new.latest(world.repo, A)).status == "done"
+    slow.gate.set()
+    await playbook_debate.wait_for_runs()
+    assert (await new.latest(world.repo, A)).status == "done"
+    assert len(slow.calls) == 2 and quota.refunds == 1
+
+
+async def test_an_unknown_symbol_is_not_found():
+    world = await make_world()
+    service = service_for(world, Model())
+    quota = Quota()
+    with pytest.raises(StockNotFound):
+        await service.latest(world.repo, "0000.TW")
+    with pytest.raises(StockNotFound):
+        await service.start(world.repo, "0000.TW", charge=quota.charge, refund=quota.refund)
+    assert quota.charges == 0 and world.repo.playbook_debates == {}
+
+
+async def test_no_stored_debate_is_none():
+    world = await make_world()
+    assert await service_for(world, Model()).latest(world.repo, A) is None
+
+
+async def test_a_refused_charge_releases_the_claim():
+    world = await make_world()
+    model = Model()
+    quota = Quota(error=PermissionError("used up"))
+    service = service_for(world, model)
+    with pytest.raises(PermissionError):
+        await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    # The route refunds what start raises; the service does not do it a second time.
+    assert quota.refunds == 0 and model.calls == []
+    assert [d.status for d in world.repo.playbook_debates.values()] == ["failed"]
+    found, _, quota = await debate(world, model)
+    assert (found.status, quota.charges) == ("done", 1)
+
+
+async def test_nothing_of_a_user_reaches_a_model_and_headlines_are_quoted_facts():
+    world = await make_world()
+    user = uuid4()
+    await world.repo.save_playbook_holding(
+        Holding(
+            user_id=user,
+            symbol=A,
+            entry_date=world.sessions[-9],
+            cost_price=87.6543,
+            updated_at=at(FRIDAY),
+        )
+    )
+    world.repo.news_items[A] = [
+            NewsItem(
+                symbol=A,
+                headline=headline,
+                url=f"https://example.com/{n}",
+                source="中央社",
+                published_at=at(FRIDAY - timedelta(days=n), 9),
+                retrieved_at=at(FRIDAY - timedelta(days=n), 10),
+            )
+            for n, headline in enumerate(["公司接單回溫", "法人喊出目標價上看新高"])
+    ]
+    bull = side("B", "新聞提到 {{news.1}}", "名次 {{stock.rank.surprise}}")
+    model = Model(bull=[bull])
+    found, _, _ = await debate(world, model)
+    sent = json.dumps([payload for _, payload in model.calls], ensure_ascii=False)
+    for secret in ("cost", "成本", "entry_date", str(user), "@", "87.6543", "holding"):
+        assert secret not in sent
+    assert world.sessions[-9].isoformat() not in sent
+    assert "公司接單回溫" in sent and "目標價上看" not in sent
+    assert found.result.bull.claims[0].verdict == "weak"  # news alone
+
+
+async def test_a_trial_writes_only_to_its_own_store():
+    world = await make_world()
+    store = MemoryQuantRepository()
+    record = await service_for(world, Model()).run_trial(world.repo, A, store=store)
+    assert record.status == "done" and record.tokens["sides"]["bull"]["accepted"] == 2
+    assert world.repo.playbook_debates == {}
+
+
+# --------------------------------------------------------------------------- token usage
+
+
+async def test_usage_of_an_openai_compatible_answer_is_collected(monkeypatch):
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "model": "served",
+                "choices": [{"message": {"content": "{}"}}],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 3},
+            },
+        )
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    client = OpenAICompatibleClient(
+        base_url="http://model/v1",
+        model="asked",
+        api_key="k",
+        temperature=0,
+        max_tokens=10,
+        timeout_seconds=1,
+    )
+    assert await client.complete_json("s", {}) == {}  # no collector: unchanged
+    with record_llm_usage() as calls:
+        await client.complete_json("s", {})
+    assert calls == [{"model": "served", "input_tokens": 11, "output_tokens": 3}]
+
+
+async def test_usage_of_a_claude_answer_is_collected():
+    message = SimpleNamespace(
+        stop_reason="end_turn",
+        content=[SimpleNamespace(type="text", text="{}")],
+        model="claude-x",
+        usage=SimpleNamespace(input_tokens=7, output_tokens=2),
+    )
+
+    class Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def get_final_message(self):
+            return message
+
+    fake = SimpleNamespace(
+        beta=SimpleNamespace(messages=SimpleNamespace(stream=lambda **kwargs: Stream()))
+    )
+    client = AnthropicClient(
+        api_key="k", model="claude-x", effort="low", max_tokens=10, timeout_seconds=1, client=fake
+    )
+    with record_llm_usage() as calls:
+        await client.complete_json("s", {})
+    assert calls == [{"model": "claude-x", "input_tokens": 7, "output_tokens": 2}]
