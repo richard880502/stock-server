@@ -275,7 +275,7 @@ async def test_the_result_is_stored_after_two_failed_writes():
     world, model = await make_world(), Model()
     store = BrokenWrites(world.repo, when=lambda f, failed: f["status"] == "done" and failed < 2)
     found, quota = await run_with_store(world, store, model)
-    assert (found.status, found.result.view, store.failures) == ("done", "caution", 2)
+    assert (found.status, found.result.view, store.failures) == ("done", "agree", 2)
     assert (quota.charges, quota.refunds) == (1, 0) and len(model.calls) == 3
 
 

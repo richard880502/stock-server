@@ -26,7 +26,7 @@ from quant_signal.application.playbook import PlaybookService
 from quant_signal.application.playbook_ports import DebateUnavailable
 from quant_signal.application.stocks import StockNotFound
 from quant_signal.domain.models import NewsItem
-from quant_signal.domain.playbook import DebateResult, Holding
+from quant_signal.domain.playbook import Contradiction, DebateResult, Holding
 from quant_signal.infrastructure.memory import MemoryQuantRepository
 from quant_signal.settings import Settings
 
@@ -46,7 +46,7 @@ def side(letter, *texts, strongest=None):
     }
 
 
-def judge(view="caution", verdict="stands", claims=("B1", "B2", "S1", "S2"), **extra):
+def judge(view="agree", verdict="stands", claims=("B1", "B2", "S1", "S2"), **extra):
     return {
         "view": view,
         "rulings": [{"claim": c, "verdict": verdict, "reason": "推論可以接受。"} for c in claims],
@@ -141,7 +141,7 @@ async def test_three_calls_make_a_stored_result_and_nothing_is_refunded():
     assert sorted(role for role, _ in model.calls) == ["bear", "bull", "judge"]
     assert (quota.charges, quota.refunds) == (1, 0)
     result = found.result
-    assert (result.view, [c.id for c in result.bear.claims]) == ("caution", ["S1", "S2"])
+    assert (result.view, [c.id for c in result.bear.claims]) == ("agree", ["S1", "S2"])
     # The judge named the claims on the bare close. The rank is inside the list, so it makes
     # the bull's claim stronger and says nothing for the bear.
     assert (result.bull.strongest, result.bear.strongest) == ("B2", "S1")
@@ -532,7 +532,9 @@ async def test_how_far_the_view_may_go_depends_on_the_conclusion(kwargs, symbol,
 
 async def test_missed_gains_are_no_reason_to_doubt_waiting():
     world = await make_world(market_up=False)
-    ruling = judge(summary="名次{{stock.rank.surprise}}。決定性的疑點是等待可能錯過漲勢。")
+    ruling = judge(
+        view="caution", summary="名次{{stock.rank.surprise}}。決定性的疑點是等待可能錯過漲勢。"
+    )
     found, _, _ = await debate(world, Model(ruling=[ruling]))
     assert found.result.view == "agree"
     assert "錯過" not in "".join(part.text for part in found.result.summary)
@@ -544,6 +546,35 @@ async def test_missed_gains_are_no_reason_to_doubt_waiting():
     told = [payload for role, payload in model.calls if role == "judge"][1]["rejected_reasons"]
     assert [reason.split(":")[0] for reason in told] == ["summary", "view"]
     assert found.result.view == "agree"
+
+
+async def test_a_doubt_about_entering_needs_what_the_program_found(monkeypatch):
+    doubt = "決定性的疑點是股價高於季線{{trend.ma60_gap_pct}}。"
+    ruling = judge(view="caution", summary=f"名次{{{{stock.rank.surprise}}}}。{doubt}")
+    world = await make_world()
+    model = Model(ruling=[ruling])
+    found, _, _ = await debate(world, model)
+    told = [payload for role, payload in model.calls if role == "judge"]
+    assert [r.split(":")[0] for r in told[1]["rejected_reasons"]] == ["view"]
+    text = "".join(part.text for part in found.result.summary)
+    assert found.result.view == "agree" and text.startswith("名次") and "疑點" not in text
+    # What the judge said itself is kept.
+    kept = world.repo.playbook_debates[found.id].tokens["judge"]
+    assert (kept["view"], kept["swept"]) == ("caution", 1)
+
+    # An answer that is right the second time wins, whatever else is wrong with it.
+    second = judge(summary="名次{{stock.rank.surprise}}。漲了三成。漲了兩倍。")
+    found, _, _ = await debate(await make_world(), Model(ruling=[ruling, second]))
+    kept = found.result
+    assert (kept.view, len(kept.summary)) == ("agree", 3)
+
+    # The same words are a doubt once the program lists the contradiction itself.
+    clash = Contradiction(key="any", text="矛盾", fact_ids=["trend.ma60_gap_pct"])
+    monkeypatch.setattr("quant_signal.application.playbook.contradictions", lambda **_: [clash])
+    model = Model(ruling=[ruling])
+    found, _, _ = await debate(await make_world(), model)
+    assert found.result.view == "caution" and len(model.calls) == 3
+    assert "疑點" in "".join(part.text for part in found.result.summary)
 
 
 async def test_the_judge_is_told_the_ceiling_and_its_reason_survives_the_cap():

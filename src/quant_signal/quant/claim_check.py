@@ -452,6 +452,8 @@ _RECORD = ("odds.", "odds_ignored.")
 _LEANS_ON = re.compile(
     "^(?:不過|但是?|然而|只是|可是|即使如此)|這[個項份種]?(?:疑點|疑慮|保留|優勢)"
 )
+# What an unsupported doubt about 可進場 leaves behind besides: what "has to change first".
+_LEANS_ON_A_DOUBT = re.compile(f"{_LEANS_ON.pattern}|(?:最先|首先|優先|先)需?要?(?:改變|釐清)")
 # A rank this close to the end of the list may drop out on the next list day.
 _EDGE = 0.9
 # "只剩幾個交易日": the list is made again every week.
@@ -696,6 +698,37 @@ def doubts_waiting(summary: str, facts: Facts, status: PlaybookStatus) -> bool:
             if fact_id.startswith(_RANK)
             and (limit := f"rule.top_n.{fact_id.removeprefix(_RANK)}") in facts
         )
+    )
+
+
+# While the market rule is on and counting down, each of these tells that the index is below its
+# line.
+_UNDER_THE_LINE = (
+    "market.days_needed", "market.streak", "market.distance_pct", "market.move_needed_pct"
+)  # fmt: skip
+_REVENUE_AGAINST = ("revenue.vs_12m_high", "revenue.yoy_3m", "revenue.yoy")
+
+
+def doubts_entering(summary: str, facts: Facts, clashing: Collection[str] = ()) -> bool:
+    """Whether a summary quotes a reason to doubt 可進場 that the facts bear out. ``clashing``: the
+    facts of the contradictions the program found for this stock. That a stock of these lists has
+    risen and stands above its quarter line is no such reason by itself."""
+
+    def doubtful(fact_id: str) -> bool:
+        fact = facts.get(fact_id)
+        if fact is None:
+            return False
+        if fact_id in clashing or fact_id.startswith("news."):
+            return True
+        if fact_id in _UNDER_THE_LINE:
+            state = facts.get("market.state")
+            return "market.days_needed" in facts and state is not None and state.value == "可進場"
+        if fact_id in _REVENUE_AGAINST:
+            return _is_number(fact.value) and fact.value < 0
+        return fact_id.startswith("risk.") and _supports(fact, facts, "bear")
+
+    return any(map(doubtful, placeholder_ids(summary))) or any(
+        _nearly_off_the_list(placeholder_ids(s), facts) for s in _SENTENCE.findall(summary)
     )
 
 
@@ -1096,9 +1129,10 @@ class CheckedJudge:
     strongest_bull: str | None = None
     strongest_bear: str | None = None
     reasons: list[str] = field(default_factory=list)
-    # Left out for what they say: sweeping sentences of rulings (no retry), nudges against waiting.
+    # Left out for what they say: sweeping sentences of rulings (no retry), nudges against waiting,
+    # doubts about 可進場 without a reason.
     swept: list[str] = field(default_factory=list)
-    unfounded: bool = False  # the doubt about 等待 or 避開 has no reason the facts bear out
+    unfounded: bool = False  # the doubt about the rule has no reason the facts bear out
 
 
 def _sentences(
@@ -1125,13 +1159,22 @@ def _sentences(
     return "".join(kept).strip()
 
 
-def _without_nudges(summary: str) -> tuple[str, list[str]]:
-    """A summary without its nudges against waiting and what leans on them, and those left out."""
+def _nudges(sentence: str) -> bool:
+    return misses_gains(sentence) or rests_on_the_record(sentence)
+
+
+def _doubts(sentence: str) -> bool:
+    return _DOUBT.search(_squeeze(_plain(sentence))) is not None
+
+
+def _without(
+    summary: str, unwanted: Callable[[str], bool], leaning: re.Pattern[str] = _LEANS_ON
+) -> tuple[str, list[str]]:
+    """A summary without its unwanted sentences and what leans on them, and those left out."""
     kept: list[str] = []
     out: list[str] = []
     for sentence in _SENTENCE.findall(summary):
-        nudge = misses_gains(sentence) or rests_on_the_record(sentence)
-        if nudge or (out and _LEANS_ON.search(_squeeze(_plain(sentence)))):
+        if unwanted(sentence) or (out and leaning.search(_squeeze(_plain(sentence)))):
             out.append(sentence)
         else:
             kept.append(sentence)
@@ -1148,10 +1191,12 @@ def check_judge(
     bull: Collection[str],
     bear: Collection[str],
     status: PlaybookStatus | None = None,
+    clashing: Collection[str] = (),
 ) -> CheckedJudge:
     """``bull`` and ``bear``: the ids of the claims the judge was shown. ``status``: what the rule
     says. On 等待 and 避開 a doubt needs one of the reasons of ``doubts_waiting``, and the summary
-    may not hold the list's record or missed gains against it."""
+    may not hold the list's record or missed gains against it. On 可進場 "caution" needs one of the
+    reasons of ``doubts_entering`` (``clashing``: the fact ids of the program's contradictions)."""
     ids = [*bull, *bear]
     result = CheckedJudge(view=output.view)
     for ruling in output.rulings:
@@ -1168,7 +1213,7 @@ def check_judge(
     ]
     told = output.summary
     if status in ("wait", "avoid"):
-        told, nudges = _without_nudges(told)
+        told, nudges = _without(told, _nudges)
         result.swept += nudges
         if nudges:
             result.reasons.append(
@@ -1182,6 +1227,17 @@ def check_judge(
             result.reasons.append(
                 f"view: '{output.view}' on 等待 or 避開 needs one of the listed reasons, quoted "
                 "with its {{fact_id}} in the summary — otherwise choose agree"
+            )
+    elif status == "enter" and output.view == "caution":
+        result.unfounded = not doubts_entering(summary, facts, clashing)
+        if result.unfounded:
+            summary, doubts = _without(summary, _doubts, _LEANS_ON_A_DOUBT)
+            result.swept += doubts
+            result.reasons.append(
+                "view: 'caution' on 可進場 needs one of the listed doubts, quoted with its "
+                "{{fact_id}} in the summary. A recent gain, the distance from the quarter line, "
+                "the P/E percentile or margin balance is none by itself — otherwise choose agree "
+                "and call it the weakest point, not a doubt"
             )
     result.summary = substitute(summary, facts)
     for item in output.watch_items:

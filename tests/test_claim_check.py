@@ -1233,9 +1233,11 @@ def waiting_facts(**changes):
     return {f: fact(f, value, str(value)) for f, value in values.items() if value is not None}
 
 
-def judged_summary(summary, facts, status, view="caution"):
+def judged_summary(summary, facts, status, view="caution", clashing=()):
     output = JudgeOutput(view=view, rulings=[], summary=summary)
-    judged = claim_check.check_judge(output, facts, bull=[], bear=[], status=status)
+    judged = claim_check.check_judge(
+        output, facts, bull=[], bear=[], status=status, clashing=clashing
+    )
     return judged, "".join(part.text for part in judged.summary)
 
 
@@ -1270,7 +1272,7 @@ def test_what_waiting_may_cost_is_no_part_of_the_summary(sentence, nudge):
     # It is asked to write the summary again; a view of agree needs no reason.
     assert [r.split(":")[0] for r in judged.reasons] == (["summary"] if nudge else [])
     assert not judged.unfounded
-    judged, _ = judged_summary(f"名次領先。{sentence}", facts, "enter")
+    judged, _ = judged_summary(f"名次領先。{sentence}", facts, "enter", view="agree")
     assert not judged.swept and not judged.unfounded and not judged.reasons
 
 
@@ -1342,6 +1344,114 @@ def test_a_doubt_about_waiting_needs_a_reason_the_facts_bear_out(
     assert not judged.unfounded and not judged.reasons
 
 
+def entering_facts(**changes):
+    """A stock of one list on a day the rule says 可進場, up a little and above its quarter line."""
+    return waiting_facts(
+        **{
+            "market__state": "可進場",
+            "market__distance_pct": 2.3,
+            "trend__ma60_gap_pct": 12.9,
+            "trend__ret_5d": 6.8,
+            "price__atr14_pct": 2.6,
+            "value__pe_percentile": 97.0,
+            "flow__margin_change_20d": 67.9,
+            "revenue__vs_12m_high": 18.2,
+            "revenue__yoy_3m": 40.0,
+            "risk__disposition": False,
+            "risk__attention": False,
+            "risk__high_pledge": False,
+        }
+        | changes
+    )
+
+
+def quoting(*fact_ids):
+    return "決定性的疑點是" + "、".join(f"{{{{{fact_id}}}}}" for fact_id in fact_ids) + "。"
+
+
+FAR = quoting("trend.ma60_gap_pct")
+COUNTING = {"market__days_needed": 1, "market__streak": 2, "market__distance_pct": -2.9}
+
+
+@pytest.mark.parametrize(
+    ("summary", "changes", "clashing", "founded"),
+    [
+        # The market rule is about to turn off.
+        (quoting("market.days_needed"), COUNTING, (), True),
+        (quoting("market.streak"), COUNTING, (), True),
+        (quoting("market.distance_pct"), COUNTING, (), True),
+        (quoting("market.distance_pct"), {}, (), False),  # nothing is counting down
+        (quoting("market.days_needed"), COUNTING | {"market__state": "空手"}, (), False),
+        (FAR, COUNTING, (), False),  # true, but not what the summary says
+        # What the program itself found to clash, and nothing beside it.
+        (FAR, {"trend__ma60_gap_pct": 32.8}, ("trend.ma60_gap_pct",), True),
+        (FAR, {"trend__ma60_gap_pct": 32.8}, (), False),  # no threshold of its own
+        (quoting("trend.ret_5d"), {}, ("trend.ma60_gap_pct",), False),
+        # The edge of every list.
+        (f"疑點是{EDGE}。", {"stock__rank__chips": 20}, (), True),
+        (f"疑點是{EDGE}。", {}, (), False),
+        (f"疑點是{EDGE}。", {"stock__rank__chips": 20, "stock__rank__surprise": 2}, (), False),
+        # Revenue against the list.
+        (quoting("revenue.vs_12m_high"), {"revenue__vs_12m_high": -9.0}, (), True),
+        (quoting("revenue.yoy_3m"), {"revenue__yoy_3m": -1.0}, (), True),
+        (quoting("revenue.yoy"), {"revenue__yoy": -3.0}, (), True),
+        (quoting("revenue.vs_12m_high", "revenue.yoy_3m", "revenue.yoy"), {}, (), False),
+        # Risks, only while they are there.
+        (quoting("risk.attention"), {"risk__attention": True}, (), True),
+        (quoting("risk.high_pledge"), {"risk__high_pledge": True}, (), True),
+        (quoting("risk.disposition"), {"risk__disposition": True}, (), True),
+        (quoting("risk.attention", "risk.high_pledge", "risk.disposition"), {}, (), False),
+        (quoting("risk.days_to_ex"), {"risk__days_to_ex": 5}, (), True),
+        (quoting("risk.days_to_ex"), {"risk__days_to_ex": 30}, (), False),
+        (quoting("news.1"), {"news__1": "「工廠停工」"}, (), True),
+        # What the lists select, alone and together.
+        (quoting("trend.ret_5d", "price.atr14_pct"), {}, (), False),
+        (quoting("value.pe_percentile"), {}, (), False),
+        (quoting("flow.margin_change_20d"), {}, (), False),
+        (quoting("trend.ma60_gap_pct", "trend.ret_5d", "flow.margin_change_20d"), {}, (), False),
+        ("雙方各有依據。", {}, (), False),
+    ],
+)
+def test_a_doubt_about_entering_needs_a_reason_the_facts_bear_out(
+    summary, changes, clashing, founded
+):
+    facts = entering_facts(**changes)
+    # The grade is what tells a risk from the other facts.
+    facts = {
+        f: item.model_copy(update={"grade": "risk_only"}) if f.startswith("risk.") else item
+        for f, item in facts.items()
+    }
+    first = "名次{{stock.rank.chips}}領先。"
+    judged, text = judged_summary(first + summary, facts, "enter", clashing=clashing)
+    assert judged.view == "caution" and judged.unfounded == (not founded)
+    assert [r.split(":")[0] for r in judged.reasons] == ([] if founded else ["view"])
+    kept = founded or summary == "雙方各有依據。"
+    assert judged.swept == ([] if kept else [summary])
+    assert ("疑點" in text) == founded
+    for view in ("agree", "disagree"):
+        judged, _ = judged_summary(first + summary, facts, "enter", view=view)
+        assert not judged.unfounded and not judged.reasons and not judged.swept
+
+
+@pytest.mark.parametrize(
+    ("after", "left"),
+    [
+        ("最先需要改變的是股價與季線的距離縮小，追價的疑慮才會減輕。", "名次領先。"),
+        ("最先需要改變的是股價與季線的距離縮小。", "名次領先。"),
+        ("不過籌碼仍強。", "名次領先。"),
+        ("最脆弱的地方是本益比{{value.pe_percentile}}。", "名次領先。最脆弱的地方是本益比97.0。"),
+    ],
+)
+def test_what_an_unfounded_doubt_leaves_behind_goes_with_it(after, left):
+    judged, text = judged_summary(f"名次領先。{FAR}{after}", entering_facts(), "enter")
+    assert judged.unfounded and text == left
+    # Without a doubt before it, what has to change first may stay.
+    judged, text = judged_summary(
+        "最脆弱的地方是營收。最先需要改變的是營收。", entering_facts(), "enter"
+    )
+    assert judged.unfounded and text == "最脆弱的地方是營收。最先需要改變的是營收。"
+
+
 @pytest.mark.parametrize(
     "text",
     # Real counts, periods and trading words: the prompt offers other wording instead.
@@ -1383,6 +1493,21 @@ def test_the_rewrites_in_the_prompts_match_the_scan():
         # Honest dissent on a day the rule says 可進場 has wording that survives.
         told = dict(re.findall("「([^」]+)」寫「([^」]+)」", prompt))
         assert {"不宜進場", "現在進場並不划算", "規則結論不應該是可進場"} <= set(told)
+
+
+def test_the_doubts_the_judge_may_name_are_those_the_program_accepts():
+    entering = JUDGE_PROMPT.split("- enter（可進場）")[1].split("- wait（等待）")[0]
+    named, others = entering.split("名單挑的就是")
+    for fact_id in ("market.days_needed", "market.streak", *claim_check._REVENUE_AGAINST,
+                    "risk.disposition", "risk.attention", "risk.high_pledge", "risk.days_to_ex",
+                    "news.*", "stock.rank.*", "stock.rank_now.*", "rule.top_n.*", "fact_ids"):
+        assert fact_id in named, fact_id
+    assert "trend." not in named and "price.atr14_pct" in others
+    # Every one of its examples of a doubt is one the check keeps.
+    for text in re.findall("例：「([^」]*疑點[^」]*)」", JUDGE_PROMPT):
+        facts = entering_facts(**COUNTING, stock__rank__chips=20)
+        facts["entry.next_review"] = fact("entry.next_review", "2026-12-31", "12/31")
+        assert claim_check.doubts_entering(text, facts), text
 
 
 def test_the_example_sentences_of_the_judge_prompt_pass_the_scan():

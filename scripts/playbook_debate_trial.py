@@ -327,7 +327,8 @@ def watched_checks() -> Iterator[dict[str, Any]]:
                     scan(f"ruling {ruling.claim}", sentence)
         for sentence in claim_check._SENTENCE.findall(output.summary):
             if sentence in result.swept:
-                drop("judge", when, "summary", sentence.strip(), ["against waiting"])
+                why = "unfounded doubt" if options.get("status") == "enter" else "against waiting"
+                drop("judge", when, "summary", sentence.strip(), [why])
             else:
                 scan("summary", sentence)
         for item in output.watch_items:
