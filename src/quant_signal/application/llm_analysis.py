@@ -363,6 +363,15 @@ def _record_usage(model: object, input_tokens: object, output_tokens: object) ->
     )
 
 
+class CompactPayload(dict):
+    """A payload sent as JSON without spaces, for prompts that were tried that way."""
+
+
+def _payload_text(payload: dict) -> str:
+    separators = (",", ":") if isinstance(payload, CompactPayload) else None
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=separators)
+
+
 class LLMClient(Protocol):
     @property
     def model_name(self) -> str: ...
@@ -415,7 +424,7 @@ class OpenAICompatibleClient:
                 {"role": "system", "content": system_prompt},
                 {
                     "role": "user",
-                    "content": json.dumps(payload, ensure_ascii=False, sort_keys=True),
+                    "content": _payload_text(payload),
                 },
             ],
             "response_format": {"type": "json_object"},
@@ -460,7 +469,7 @@ class OpenAICompatibleClient:
                 {"role": "system", "content": system_prompt},
                 {
                     "role": "user",
-                    "content": json.dumps(payload, ensure_ascii=False, sort_keys=True),
+                    "content": _payload_text(payload),
                 },
             ],
         }
@@ -634,7 +643,7 @@ class AnthropicClient:
             "messages": [
                 {
                     "role": "user",
-                    "content": json.dumps(payload, ensure_ascii=False, sort_keys=True),
+                    "content": _payload_text(payload),
                 }
             ],
             "thinking": {"type": "adaptive"},

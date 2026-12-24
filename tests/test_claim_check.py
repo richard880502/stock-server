@@ -778,6 +778,41 @@ def test_the_rewrites_in_the_prompts_match_the_scan():
             for wording in re.findall("「([^」]+)」", avoided):
                 assert claim_check.scan_text(wording, FACTS), wording
         assert claim_check.scan_text("最差一筆", FACTS) == []
+        # Honest dissent on a day the rule says 可進場 has wording that survives.
+        told = dict(re.findall("「([^」]+)」寫「([^」]+)」", prompt))
+        assert {"不宜進場", "現在進場並不划算", "規則結論不應該是可進場"} <= set(told)
+
+
+def test_the_example_sentences_of_the_judge_prompt_pass_the_scan():
+    examples = re.findall("例：「([^」]+)」", JUDGE_PROMPT)
+    assert len(examples) >= 8
+    for text in examples:
+        facts = {f: fact(f, 1.0, "1%", "%") for f in claim_check.placeholder_ids(text)}
+        assert claim_check.scan_text(text, facts) == [], text
+
+
+@pytest.mark.parametrize(
+    ("sentence", "kept"),
+    [
+        ("各項數字都比較差。", False),
+        ("但各項數字仍不如遵守大盤規則的樣本。", False),  # 8050 B2, which was false
+        ("所有指標全面轉弱。", False),
+        ("歷史表現全面優於規則。", False),
+        ("所有數據都未經回測。", True),
+        ("賠的平均與賺賠比都不如遵守規則的樣本。", True),
+        ("進場條件尚未全部符合。", True),
+    ],
+)
+def test_a_ruling_may_not_speak_of_all_the_numbers(sentence, kept):
+    output = JudgeOutput(
+        view="agree",
+        rulings=[{"claim": "B1", "verdict": "weak", "reason": f"{sentence}只能當參考。"}],
+        summary="說得通。",
+    )
+    judged = claim_check.check_judge(output, FACTS, bull=["B1"], bear=[])
+    text = "".join(part.text for part in judged.rulings["B1"].reason)
+    assert text == (f"{sentence}只能當參考。" if kept else "只能當參考。")
+    assert judged.reasons == []  # nothing to retry for
 
 
 @pytest.mark.parametrize(
