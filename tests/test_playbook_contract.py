@@ -255,6 +255,8 @@ def test_the_split_deployment_can_switch_the_playbook_too(name) -> None:
     assert "PLAYBOOK_ENABLED: ${PLAYBOOK_ENABLED:-true}" in text
     if name in ("api", "mcp"):
         assert "PLAYBOOK_DEBATE_ENABLED: ${PLAYBOOK_DEBATE_ENABLED:-false}" in text
+    if name == "api":
+        assert "PLAYBOOK_DEBATE_DAILY_CAP: ${PLAYBOOK_DEBATE_DAILY_CAP:-150}" in text
 
 
 @pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.coolify.yml"])

@@ -525,6 +525,9 @@ async def test_how_far_the_view_may_go_depends_on_the_conclusion(kwargs, symbol,
     world = await make_world(**kwargs)
     found, _, _ = await debate(world, Model(ruling=[judge(view=view)]), symbol=symbol)
     assert found.result.view == stored
+    # What the judge said itself is kept, to be counted later.
+    kept = world.repo.playbook_debates[found.id].tokens["judge"]
+    assert (kept["view"], kept["swept"]) == (view, 0) and kept["verdicts"]["B1"] == "stands"
 
 
 async def test_the_judge_is_told_the_ceiling_and_its_reason_survives_the_cap():
@@ -553,6 +556,32 @@ async def test_repeated_market_claims_go_without_a_retry():
     assert [c.id for c in found.result.bear.claims] == ["S1", "S2"] and len(model.calls) == 3
     tokens = world.repo.playbook_debates[found.id].tokens
     assert tokens["sides"]["bear"]["repeated"] == 1 and tokens["reasons"] == []
+
+
+async def test_a_retry_does_not_trade_a_claim_on_the_stock_for_one_on_the_market():
+    world = await make_world()
+    first = side("S", "名次 {{stock.rank.surprise}}", "是平常日波動的好幾倍 {{price.atr14_pct}}")
+    second = side("S", "大盤規則 {{market.state}}")
+    model = Model(bear=[first, second], ruling=[judge(claims=("B1", "B2", "S1"))])
+    found, _, _ = await debate(world, model)
+    assert [c.fact_ids for c in found.result.bear.claims] == [["stock.rank.surprise"]]
+    assert world.repo.playbook_debates[found.id].tokens["retries"] == 1
+
+
+async def test_the_payload_names_only_facts_it_sends_and_whose_record_it_is():
+    world = await make_world()
+    payload = (await service_for(world, Model()).evidence(world.repo, A)).payload
+    setup = (await world.verdict(A)).setup
+    assert payload["program_verdict"]["record_of"] == f"{setup.label}名單"
+    # A stock under 處置 is not ranked at all.
+    world = await World().fill(rows={A: {"score": 85, "flags": ("disposition",)}})
+    evidence = await service_for(world, Model()).evidence(world.repo, A)
+    assert "stock.rank.surprise" not in evidence.facts
+    assert "record_of" not in evidence.payload["program_verdict"]
+    listed = [c for c in evidence.payload["conditions"] if c["key"].startswith("listed_")]
+    assert listed and all("actual_text" in c for c in listed)
+    for item in evidence.payload["conditions"] + evidence.payload["contradictions"]:
+        assert set(item.get("fact_ids", [])) <= set(evidence.facts)
 
 
 async def test_the_payload_is_compact_and_says_what_the_records_are():

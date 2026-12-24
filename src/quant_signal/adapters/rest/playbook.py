@@ -253,8 +253,12 @@ def install_playbook(app, get_repository: Callable) -> None:
                 return
             # A session of its own: the run may fail long after this request has ended.
             provider = app.dependency_overrides.get(get_repository, get_repository)
-            async with asynccontextmanager(provider)() as own:
-                await own.refund_usage(principal.user.id, "llm", day)
+            try:
+                async with asynccontextmanager(provider)() as own:
+                    await own.refund_usage(principal.user.id, "llm", day)
+            except Exception:
+                charged = day  # not given back: the next call tries again
+                raise
 
         try:
             found = await service.start(repository, symbol, charge=charge, refund=refund)

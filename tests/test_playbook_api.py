@@ -317,6 +317,30 @@ def test_a_failed_start_is_refunded(client, debates, error, status) -> None:
     assert _used(client, user) == 0
 
 
+def test_a_failed_refund_can_be_tried_again_but_not_twice(client, debates, monkeypatch) -> None:
+    user = _sign_in(client, "a@x.com")
+    client.post(f"{BASE}/stocks/{A}/debate")
+    client.repo.usage[(user.id, "llm", quota_day(utcnow()))] = 2  # another use in between
+    real, errors = client.repo.refund_usage, [OSError("the database went away")]
+
+    async def flaky(*args):
+        if errors:
+            raise errors.pop()
+        return await real(*args)
+
+    monkeypatch.setattr(client.repo, "refund_usage", flaky)
+    refund = debates.refunds[0]
+
+    async def three_times():
+        with pytest.raises(OSError):
+            await refund()
+        await refund()
+        await refund()
+
+    asyncio.run(three_times())
+    assert _used(client, user) == 1
+
+
 def test_used_up_quota_and_a_missing_model_start_nothing(client, debates, monkeypatch) -> None:
     user = _sign_in(client, "a@x.com")
     client.repo.usage[(user.id, "llm", quota_day(utcnow()))] = 2

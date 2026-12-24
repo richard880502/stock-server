@@ -13,6 +13,7 @@ from quant_signal.application import playbook_debate
 from quant_signal.application.playbook_evidence import (
     FactSheet,
     MarketState,
+    add_disposition_facts,
     add_entry_facts,
     add_market_facts,
     add_odds_facts,
@@ -28,7 +29,7 @@ from quant_signal.quant import playbook_rules as rules
 from quant_signal.quant.price_levels import PriceLevels
 
 
-def facts_of(*, surprise=77, chips=132, flags=(), days_to_ex=None):
+def facts_of(*, surprise=77, chips=132, flags=(), days_to_ex=None, until=None):
     text = resources.files("quant_signal").joinpath("rulebooks", "quarter_line_lists_v1.json")
     book = rules.parse_rulebook(text.read_text("utf-8"), PRESET_BY_KEY)
     sheet = FactSheet(FRIDAY, book.evidence_grades)
@@ -42,7 +43,8 @@ def facts_of(*, surprise=77, chips=132, flags=(), days_to_ex=None):
         high=None,
         summary=None,
     )
-    add_market_facts(sheet, MarketState(FRIDAY, 0.0, "加權指數", timing=timing))
+    market = MarketState(FRIDAY, 0.0, "加權指數", timing=timing, return_20d_pct=-5.0)
+    add_market_facts(sheet, market)
     add_rule_facts(sheet, book.setups)
     add_entry_facts(sheet, sessions_left=4, valid_until=FRIDAY, next_review=FRIDAY)
     metrics = dict.fromkeys(
@@ -54,6 +56,8 @@ def facts_of(*, surprise=77, chips=132, flags=(), days_to_ex=None):
     metrics |= {"margin_flow_ratio_20d": -0.9, "dealer_flow_ratio_60d": 2.1}
     metrics["days_to_ex"] = days_to_ex
     add_stock_facts(sheet, metrics=metrics, flags=list(flags), margin_usage_pct=1.2)
+    if until:
+        add_disposition_facts(sheet, until)
     levels = dict.fromkeys(PriceLevels.__dataclass_fields__)
     levels |= {"close": 225.0, "ma20": 218.5, "ma60": 231.5, "low60": 200.0, "atr14_pct": 3.4}
     add_price_facts(sheet, PriceLevels(**levels))
@@ -157,6 +161,34 @@ LISTED = {"surprise": 9, "chips": 10}
         ),
         ("bear", {"days_to_ex": 3}, "距除權息日 {{risk.days_to_ex}}，股價會調整。", "stands"),
         ("bear", NOT_LISTED, "融資使用率 {{risk.margin_usage_pct}} 偏高。", "weak"),
+        # A risk never speaks for the bull, and a far ex-date for nobody.
+        (
+            "bull", {"flags": ("disposition",)},
+            "這檔雖是處置股（{{risk.disposition}}），但營收年增{{revenue.yoy}}，成長仍強。", "weak",
+        ),
+        (
+            "bull", {"flags": ("high_pledge",)},
+            "董監高質押為{{risk.high_pledge}}，但營收年增{{revenue.yoy}}。", "weak",
+        ),
+        (
+            "bull", {"days_to_ex": 170},
+            "營收年增{{revenue.yoy}}，距除權息日還有{{risk.days_to_ex}}。", "weak",
+        ),
+        (
+            "bull", {"days_to_ex": 3},
+            "投信連買{{flow.trust_streak}}，距除權息日{{risk.days_to_ex}}。", "weak",
+        ),
+        ("bear", {"days_to_ex": 170}, "距除權息日 {{risk.days_to_ex}}。", "weak"),
+        # The dates of a 處置 speak of one that is on.
+        (
+            "bear", {"flags": ("disposition",), "until": FRIDAY},
+            "這是處置股，{{risk.disposition_until}}。", "stands",
+        ),
+        (
+            "bear", {"flags": ("disposition",), "until": FRIDAY},
+            "處置還剩{{risk.disposition_sessions_left}}。", "stands",
+        ),
+        ("bear", {"until": FRIDAY}, "這檔的處置{{risk.disposition_until}}。", "weak"),
         # The market rule and the record count for both sides.
         ("bear", LISTED, "大盤規則目前為{{market.state}}。", "stands"),
         ("bull", LISTED, "歷史勝率為{{odds.win_rate_pct}}。", "stands"),
@@ -272,6 +304,19 @@ def test_an_accepted_claim_is_kept_before_a_returned_one():
     side = checked_side(FALSE, FALSE)
     assert [(i.draft.id, i.claim.status) for i in side.claims] == [("S1", "returned")]
     assert side.claims[0].claim.max_verdict is None and side.reasons == []
+
+
+def test_a_later_claim_that_may_be_rated_higher_takes_the_place():
+    side = checked_side("大盤近期報酬為{{market.ret_20d}}。", RECORD, MARKET)
+    assert [(i.draft.id, i.ceiling) for i in side.claims] == [("S2", "stands")]
+    assert (side.repeated, side.reasons) == (2, [])
+
+
+def test_the_note_on_a_rejected_claim_holds_when_the_market_is_quoted_too():
+    facts = facts_of()
+    ids = ["flow.trust_streak", "market.state"]
+    assert claim_check.ceiling(ids, facts, "bull") == "rejected"
+    assert not claim_check.CEILING_REASONS["rejected"].startswith("只引用")
 
 
 def test_the_side_may_name_a_claim_that_was_left_out():

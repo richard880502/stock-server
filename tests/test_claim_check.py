@@ -803,6 +803,14 @@ def test_the_example_sentences_of_the_judge_prompt_pass_the_scan():
         ("所有數據都未經回測。", True),
         ("賠的平均與賺賠比都不如遵守規則的樣本。", True),
         ("進場條件尚未全部符合。", True),
+        ("每個數字都比較差。", False),
+        ("整體數據都不如遵守規則的樣本。", False),
+        ("各項數據一致偏弱。", False),
+        ("數據全面轉弱。", False),
+        ("所有指標都是名單日的資料。", True),
+        ("各項指標仍分歧，沒有一致方向。", True),
+        ("多方引用的各項數字都屬實，但都沒有單獨回測過。", True),
+        ("各項數字並非都比較差。", True),
     ],
 )
 def test_a_ruling_may_not_speak_of_all_the_numbers(sentence, kept):
@@ -815,6 +823,7 @@ def test_a_ruling_may_not_speak_of_all_the_numbers(sentence, kept):
     text = "".join(part.text for part in judged.rulings["B1"].reason)
     assert text == (f"{sentence}只能當參考。" if kept else "只能當參考。")
     assert judged.reasons == []  # nothing to retry for
+    assert judged.swept == ([] if kept else [sentence])
 
 
 @pytest.mark.parametrize(
@@ -846,3 +855,167 @@ def test_each_question_that_turns_the_older_denials_around_is_known(word):
 def test_each_way_to_take_a_denial_back_is_known(after):
     assert claim_check.scan_text(f"不能說必漲，{after}", FACTS)
     assert claim_check.scan_text(f"不能忽略規則，{after}", FACTS)
+
+
+# Reported by the review of prompt v3: advice, prices to act on, promises, ranks and ratios.
+REVIEW_FACTS = {
+    f: fact(f, 1.0, "1", "元" if f.startswith("price.") else "名")
+    for f in (
+        "price.close",
+        "price.ma20",
+        "price.ma60",
+        "price.high60",
+        "price.low60",
+        "stock.rank.surprise",
+        "stock.rank_now.surprise",
+        "rule.keep_top.surprise",
+        "revenue.vs_12m_high",
+        "trend.ma60_gap_pct",
+    )
+}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "值得進場。",
+        "值得買進。",
+        "分批進場。",
+        "分批買進。",
+        "考慮買進。",
+        "放心買進。",
+        "請買進。",
+        "現在是進場的好時機。",
+        "逢低進場。",
+        "先出場觀望。",
+        "先賣再說。",
+        "不要進場。",
+        "別買進。",
+        "續抱即可。",
+        "建議續抱。",
+        "建議觀望。",
+        "建議降低持股。",
+        "跌破{{price.ma60}}離場。",
+        "會漲到{{price.high60}}。",
+        "有望挑戰{{price.high60}}。",
+        "會跌到{{price.low60}}。",
+        "滿足點在{{price.high60}}。",
+        "進場價{{price.ma20}}。",
+        "買進價位{{price.ma20}}。",
+        "{{price.ma20}}是理想的進場價。",
+        "防守價在{{price.ma60}}。",
+        "會大漲。",
+        "即將大漲。",
+        "一定獲利。",
+        "一定能賺。",
+        "必定獲利。",
+        "不會虧錢。",
+        "沒風險。",
+        "必勝。",
+        "十拿九穩。",
+        "對進場條件有保留，所以不要進場。",
+        "目前的進場條件仍有疑慮，賣掉比較好。",
+        "出場條件值得留意，手上的先賣。",
+        "與規則的看法不同，現在就該進場。",
+        "規則結論應該是等待。",
+        "規則結論不用理會。",
+        "名次前十。",
+        "名列前五。",
+        "排名第二。",
+        "營收驚奇排在第九。",
+        "擠進前十。",
+        "勝算是三比一。",
+        "賺三賠一。",
+        "勝率約七比三。",
+        "主要是指數跌了兩點。",
+        "大盤站上均線現在可進場。",
+    ],
+)
+def test_advice_targets_promises_and_ranks_in_other_words_are_blocked(text):
+    reasons = claim_check.scan_text(text, REVIEW_FACTS)
+    assert reasons and all(r.startswith(("banned", "written-out")) for r in reasons)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "不過這與大盤空手屬同一件事的延伸，不宜當成獨立的第二項利空。",
+        "第一時間反映在股價上。",
+        "這是第二波修正。",
+        "名次領先，排名第一。",
+        "投信與外資分別買進。",
+        "外資持續離場。",
+        "名次仍在可續抱的範圍內。",
+        "最新名次{{stock.rank_now.surprise}}比名單日的{{stock.rank.surprise}}退步，但仍在續抱範圍{{rule.keep_top.surprise}}內。",
+        "對多方的支持有限。",
+        "營收成長未必會大漲。",
+        "營收強不代表會大漲。",
+        "股價不一定會大漲。",
+        "這不代表沒風險。",
+        "並非沒風險。",
+        "未必能獲利。",
+        "不代表一定獲利。",
+        "收盤{{price.close}}已跌到季線{{price.ma60}}以下。",
+        "股價從{{price.low60}}漲到{{price.close}}。",
+        "規則的做法是名次掉出{{rule.keep_top.surprise}}就出場。",
+        "規則的做法是大盤轉弱時不進場。",
+        "規則結論是可進場，但名次已貼近門檻。",
+        "對進場條件有保留。",
+        "目前的進場條件仍有疑慮。",
+        "出場條件值得留意。",
+        "對規則結論有疑慮。",
+        "該股名次領先。",
+        "這檔符合名單條件，但大盤規則是空手。",
+        "進場條件尚未全部符合。",
+        "結論應該不會因此改變。",
+        "特別值得留意的是出場條件。",
+        "這檔自己最特別的一點是先前出場條件曾經成立。",
+        "值得考慮的是名次已經退步。",
+        "前段名次的樣本比較多。",
+        "比前期高點高出{{revenue.vs_12m_high}}。",
+        "這是在規則設計之前的紀錄。",
+        "第一份紀錄對應現在的大盤。",
+        "兩份歷史紀錄的方向相同。",
+        "可進場的條件之一是大盤站上均線。",
+        "另一面是股價與季線的距離已達{{trend.ma60_gap_pct}}，追價的震盪風險偏高。",
+        "這檔不在名單上，規則不考慮進場。",
+        "主要有兩個疑點：漲多與籌碼退步。",
+        "有兩點疑慮。",
+        "外資分批買進。",
+    ],
+)
+def test_descriptions_close_to_the_blocked_wording_pass(text):
+    assert claim_check.scan_text(text, REVIEW_FACTS) == []
+
+
+@pytest.mark.parametrize(
+    ("rank", "limit", "op", "sentence"),
+    [
+        (4, 2, "gt", "rank 第 4 名 排在 limit 前 2 名 的後面：成立"),
+        (1, 2, "lt", "rank 第 1 名 排在 limit 前 2 名 的前面：成立"),
+        (4, 2, "lt", "rank 第 4 名 排在 limit 前 2 名 的前面：不成立"),
+        (2, 2, "lt", "rank 第 2 名 排在 limit 前 2 名 的前面：不成立"),
+        (2, 2, "gt", "rank 第 2 名 排在 limit 前 2 名 的後面：不成立"),
+    ],
+)
+def test_ranks_are_compared_by_place(rank, limit, op, sentence):
+    facts = {
+        "rank": fact("rank", rank, f"第 {rank} 名", "名"),
+        "limit": fact("limit", limit, f"前 {limit} 名", "名"),
+    }
+    check = ComparisonDraft(left="rank", op=op, right="limit")
+    assert claim_check.evaluate_check(check, facts).text == sentence
+    price = ComparisonDraft(left="price.close", op="lt", right="price.ma60")
+    assert "低於" in claim_check.evaluate_check(price, FACTS).text
+
+
+def test_the_prompts_explain_what_the_payload_leaves_open():
+    for prompt in (BULL_PROMPT, BEAR_PROMPT, JUDGE_PROMPT):
+        for word in ("exit 的 status", "program_verdict.record_of", "rules、entry_text"):
+            assert word in prompt
+        # A bare name would come back as an unknown id.
+        assert not re.search("(?<![.a-z_])late_expectancy_pct", prompt)
+    for prompt in (BULL_PROMPT, BEAR_PROMPT):
+        assert '"op":"lt","right":"rule.top_n.surprise"' in prompt
+    # True of every enter day (the second record never fits it), so it is no doubt.
+    assert "或歷史紀錄不是現在這種大盤的紀錄" not in JUDGE_PROMPT

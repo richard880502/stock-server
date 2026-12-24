@@ -91,6 +91,33 @@ def test_the_limits_fit_into_each_other():
     assert playbook_debate.CALL_TIMEOUT_SECONDS == 75
     assert playbook_debate.RUN_TIMEOUT_SECONDS == 240
     assert playbook_debate.STALE_AFTER == timedelta(seconds=300)
+    # After the slowest sides a judge that used its time leaves too little for a second try.
+    limits = playbook_debate.CALL_TIMEOUT_SECONDS * 3 + playbook_debate.END_RESERVE_SECONDS
+    left = playbook_debate.RUN_TIMEOUT_SECONDS - limits
+    assert 0 < left < playbook_debate.MIN_RETRY_SECONDS < playbook_debate.CALL_TIMEOUT_SECONDS
+
+
+class SlowSecondThoughts(Model):
+    """The judge's first answer is usable but for its summary; it never gives a second."""
+
+    async def complete_json(self, system_prompt, payload):
+        answer = await super().complete_json(system_prompt, payload)
+        if system_prompt == playbook_debate.JUDGE_PROMPT and "rejected_reasons" in payload:
+            await asyncio.Event().wait()
+        return answer
+
+
+@pytest.mark.parametrize(("least", "calls", "retries"), [(0.01, 4, 1), (10, 3, 0)])
+async def test_a_usable_ruling_survives_a_run_short_of_time(monkeypatch, least, calls, retries):
+    monkeypatch.setattr(playbook_debate, "RUN_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(playbook_debate, "END_RESERVE_SECONDS", 0.8)
+    monkeypatch.setattr(playbook_debate, "MIN_RETRY_SECONDS", least)
+    world, model = await make_world(), SlowSecondThoughts(ruling=[judge(summary="漲三成。")])
+    found, _, quota = await debate(world, model)
+    assert (found.status, found.error, quota.refunds) == ("done", None, 0)
+    assert found.result.bull.claims[1].verdict == "stands" and len(model.calls) == calls
+    tokens = world.repo.playbook_debates[found.id].tokens
+    assert tokens["retries"] == retries and any("judge" in r for r in tokens["reasons"])
 
 
 @pytest.mark.parametrize("roles", [("bull",), ("bull", "bear"), ("judge",)])
@@ -150,6 +177,67 @@ async def test_shutting_down_ends_every_run_with_a_refund():
         assert (found.status, found.error) == ("failed", playbook_debate.ERROR_STOPPED)
         assert (quota.charges, quota.refunds) == (1, 1)
     await playbook_debate.stop_runs()  # nothing to stop
+
+
+class SlowRefund(Quota):
+    """Takes a moment, and fails the first ``errors`` times."""
+
+    def __init__(self, errors=0):
+        super().__init__()
+        self.errors, self.asked = errors, asyncio.Event()
+
+    async def refund(self):
+        self.asked.set()
+        await asyncio.sleep(0.02)
+        if self.errors:
+            self.errors -= 1
+            raise OSError("the database went away")
+        await super().refund()
+
+
+@pytest.mark.parametrize(
+    ("during", "by_the_loop"), [("write", False), ("write", True), ("refund", False)]
+)
+async def test_a_run_that_is_already_ending_still_refunds(monkeypatch, during, by_the_loop):
+    monkeypatch.setattr(playbook_debate, "WRITE_RETRY_WAITS", (0.02, 0.02))
+    world, quota = await make_world(), SlowRefund()
+    writing = asyncio.Event()
+
+    def broken(fields, failures):
+        if fields["status"] == "failed":
+            writing.set()
+            return during == "write" and failures < 1
+        return False
+
+    store = BrokenWrites(world.repo, when=broken)
+
+    @asynccontextmanager
+    async def scope():
+        yield store
+
+    service = service_for(world, Model(bull=[RuntimeError("bug")]))
+    service.repository_scope = scope
+    await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    await (writing if during == "write" else quota.asked).wait()
+    if by_the_loop:
+        for task in list(playbook_debate._TASKS):
+            task.cancel()
+        await playbook_debate.wait_for_runs()
+        assert (quota.charges, quota.refunds) == (1, 1)
+        return
+    await playbook_debate.stop_runs()
+    found = await service.latest(world.repo, A)
+    assert (found.status, found.error) == ("failed", playbook_debate.ERROR_GENERIC)
+    assert (quota.charges, quota.refunds) == (1, 1)
+    assert not playbook_debate._TASKS and not playbook_debate._ENDING
+
+
+@pytest.mark.parametrize(("errors", "refunds"), [(1, 1), (2, 1), (3, 0)])
+async def test_a_refund_is_tried_again_after_a_database_error(caplog, errors, refunds):
+    world, quota = await make_world(), SlowRefund(errors)
+    found, _, _ = await debate(world, Model(bull=[RuntimeError("bug")]), quota=quota)
+    assert (found.status, quota.charges, quota.refunds) == ("failed", 1, refunds)
+    assert ("could not refund" in caplog.text) is (refunds == 0)
 
 
 async def test_shutting_down_does_not_wait_forever(monkeypatch, caplog):
@@ -270,6 +358,28 @@ async def test_the_daily_cap_refuses_without_a_charge_and_counts_failures():
     now[0] = at(FRIDAY + timedelta(days=1), 0)  # midnight in Taipei
     _, quota = await start(model, B)
     assert quota.charges == 1 and model.calls
+
+
+async def test_an_attempt_killed_during_the_first_calls_counts_against_the_cap():
+    world, now = await make_world(), [at(FRIDAY, 20)]
+    killed = Model()
+    killed.gate = asyncio.Event()
+    quota = Quota()
+    service = service_for(world, killed, clock=lambda: now[0])
+    started = await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert len(killed.calls) == 2
+    row = world.repo.playbook_debates[started.id].model_copy(deep=True)
+    for task in list(playbook_debate._TASKS):
+        task.cancel()
+    await playbook_debate.wait_for_runs()
+    world.repo.playbook_debates[row.id] = row  # a killed process stores no failure
+    now[0] += timedelta(minutes=6)
+    again = service_for(world, Model(), clock=lambda: now[0])
+    await again.start(world.repo, A, charge=quota.charge, refund=quota.refund)
+    await playbook_debate.wait_for_runs()
+    assert await world.repo.count_playbook_debate_starts(at(FRIDAY, 0)) == 2
 
 
 # --------------------------------------------------------------------------- the preview
@@ -433,7 +543,7 @@ async def test_another_model_makes_the_old_result_outdated():
     assert (shown.id, shown.outdated, shown.changes) == (old.id, True, [FORMAT_UPDATED])
 
 
-async def test_a_failed_new_run_hides_the_older_debate_only_for_a_while():
+async def test_a_failed_new_run_is_told_beside_the_older_debate_for_a_while():
     world = await World().fill(stats=None)
     await world.service.build_day(at(FRIDAY, 23))
     now = [at(FRIDAY, 22)]
@@ -447,10 +557,13 @@ async def test_a_failed_new_run_hides_the_older_debate_only_for_a_while():
     await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
     await playbook_debate.wait_for_runs()
     shown = await service.latest(world.repo, A)
-    assert (shown.status, shown.outdated, quota.refunds) == ("failed", False, 1)
+    assert (shown.id, shown.status, shown.outdated) == (old.id, "done", True)
+    assert shown.result is not None and shown.changes and quota.refunds == 1
+    assert shown.error == playbook_debate.ERROR_GENERIC
     now[0] += timedelta(minutes=11)
     shown = await service.latest(world.repo, A)
     assert (shown.id, shown.status, shown.outdated) == (old.id, "done", True)
+    assert shown.error is None
     # A start refused by the quota does not hide it either.
     with pytest.raises(PermissionError):
         await service.start(

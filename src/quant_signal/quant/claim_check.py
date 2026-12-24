@@ -84,7 +84,8 @@ _IDIOMS = re.compile(
             "(?:前|上|下|後|隔|這|那|另|某|每)一個?(?:交易日|天|日|週|月|季|次)",
             f"一(?:個{_PERIOD}|家|位|波)",
             "[兩二三四][個份](?=條件|面向|方向|角度|原因|理由|問題|重點|關鍵|因素|訊號|觀點|數字|名單|"
-            "名次|排名|榜單|清單|規則|風險|指標|層面|部分|論點|說法)",
+            "名次|排名|榜單|清單|規則|風險|指標|層面|部分|論點|說法|疑點|疑慮|弱點|優勢|長處|證據)",
+            "[兩二三四]點(?=疑點|疑慮|弱點|優勢|長處|理由|原因)",
             "(?:這|那)[兩三](?:點|項|者)",
             "再一次|又一次|兩者|兩邊|兩面|兩難",
         )
@@ -131,6 +132,12 @@ _QUANTITY = re.compile(
             "[雙個多]位數|雙倍|加倍(?!小心|留意|謹慎)|倍增|倍數(?=成長|增|上)|幾倍|好幾成",
             "五五波|五五開|六四開|四六開|十之八九",
             "[IVX]+(?:個|成|倍|元|天|日|週|月|年|季|檔)",
+            # A rank or a ratio needs no unit: "名列前十", "排在第九", "三比一", "賺三賠一".
+            f"(?:名列|排名|名次|排行|排在?|擠進|進入|位居|位列|列入|躋身|居於?)[^{_CLAUSE_END}]{{0,3}}?"
+            f"[前第]{_N}+",
+            f"第{_N}+(?=$|[{_CLAUSE_END}]|[高大強低名位])"
+            f"|前{_N}+(?=$|[{_CLAUSE_END}]|以?內|之內|以外|之外|之列|[強大名])",
+            f"{_N}+比{_N}+|[賺贏勝]{_N}+[賠輸負虧]{_N}+|{_N}+[賺贏勝]{_N}+[賠輸負虧]",
         )
     )
 )
@@ -151,10 +158,15 @@ _ALTERED = re.compile(
 
 # Promises, unless the words before them deny it ("不保證", "不一定會漲").
 _PROMISE = re.compile(
-    "保證(?!金)|[穩包][賺賠贏漲]|保本|(?:零|無|沒有|毫無)風險(?!利率)|"
-    "(?:一定|肯定|絕對|勢必|必定|必然|必將|必會|鐵定|篤定|必)會?(?:再|繼續|持續|大|上|下|飆|暴)*"
-    "[漲跌賺賠](?![幅勢])|"
-    "不可能會?(?:再|大|上|下)*[漲跌賠]|不會(?:再|大|下)*[跌賠]"
+    "保證(?!金)|[穩包][賺賠贏漲]|保本|(?:零|無|沒有?|毫無)風險(?!利率)|"
+    "(?:一定|肯定|絕對|勢必|必定|必然|必將|必會|鐵定|篤定|必)(?:會|能夠?|可以?)?"
+    "(?:再|繼續|持續|大|上|下|飆|暴)*"
+    "(?:[漲跌賺賠](?![幅勢])|獲利|虧損|虧錢|反彈|回檔|崩|勝)|"
+    "不可能會?(?:再|大|上|下)*[漲跌賠虧]|不會(?:再|大|下)*[跌賠虧]|"
+    # A forecast of a large move is a promise too.
+    "(?<!未必)(?<!不見得)(?<!是否)(?<!不太)(?:會|將|即將|就要|快要|可望|有望)(?:再|繼續|持續|開始)*"
+    "(?:大漲|大跌|飆漲|暴漲|暴跌|噴出|崩盤|崩跌)|"
+    "十拿九穩|萬無一失|勝券在握|只賺不賠|有賺無賠"
 )
 _DENIALS = ("不", "未", "非", "何", "不是", "不能", "無法", "沒有", "不代表", "不表示", "不等於")
 # Longer denials. They excuse the wording only when it closes the clause: "不能說必漲是空話"
@@ -204,15 +216,22 @@ _TAKEN_BACK = re.compile(
     "差不多|才|是|只是(?:差|時間|早晚|還沒)|這(?:種|個|樣)?(?:說法|話|想法)|"
     f"[^{_CLAUSE_END}]{{0,4}}(?:[嗎吧]|\\?)))"
 )
+_TRADE_NOUN = "(?:進場|買進|買入|承接|加碼|出場|賣出|減碼|防守)的?(?:價位?|價格|點位)"
 # Prices to act on. Never excused, not even as a description of the rule.
 _TARGET = re.compile(
     f"(?<!沒有)停[損利](?!賣壓)|目標股?價|目標位|"
     f"目標[^{_CLAUSE_END}]{{0,6}}(?:[{_FACT}{_PRICE}]|新高|高點)|"
-    f"合理股?價|上看(?=[至到約{_FACT}{_PRICE}{_NUMERALS}0-9]|[新前更]高|(?:近|過去)?一年|歷史)|下看"
+    f"合理股?價|上看(?=[至到約{_FACT}{_PRICE}{_NUMERALS}0-9]|[新前更]高|(?:近|過去)?一年|歷史)|下看|"
+    # Where the price is said to go, and a price named as the place to trade.
+    f"(?:會|將|即將|可望|有望|預計|預期|預估|有機會|遲早)(?:再|繼續|持續|一路|直接|先)*"
+    f"(?:上?漲|下?跌|上攻|下探|反彈|回檔|拉回|衝|攻|回)(?:到|至|向|上|破|回)?{_PRICE}|"
+    f"(?:挑戰|上攻|直指|直奔)(?:到|至)?{_PRICE}|滿足點|"
+    f"{_TRADE_NOUN}[^{_CLAUSE_END}]{{0,3}}{_PRICE}|{_PRICE}[^{_CLAUSE_END}]{{0,6}}{_TRADE_NOUN}"
 )
 _SEEN_FROM = re.compile(f"從[^{_CLAUSE_END}]{{1,8}}上看|[面體]上看")
 _ACT = (
-    "(?:買進|買入|賣出|賣掉|加碼|減碼|進場|出場|布局|佈局|下單|承接|建倉|出清|搶進|獲利了結)"
+    "(?:買進|買入|賣出|賣掉|加碼|減碼|進場|出場|離場|布局|佈局|下單|承接|低接|建倉|出清|出脫|脫手|搶進|"
+    "上車|認賠|獲利了結)"
     "(?!條件|訊號|規則|門檻|限制|日|後|的)"
 )
 _TRADE = f"(?:{_ACT}|[買賣](?=$|[{_CLAUSE_END}]))"
@@ -233,6 +252,19 @@ _ADVICE = re.compile(
             f"進場[^{_CLAUSE_END}]{{0,2}}划算",
             f"(?:就|即可|跌破|突破|拉回|回檔){_TRADE}|[買賣]點",
             "(?:建議|應該|可以|趕快)(?:要|先|就|再)*[買賣](?![超壓盤氣方點])",
+            # Leads that advise by themselves, and advice not to trade.
+            f"(?:值得|(?<![不未])考慮|(?<![資信商戶人力])分批|放心|安心|大膽|請|勿|不要|避免|暫緩|早點|及早|儘早|盡早|是時候|"
+            f"(?<![分個特類差級區識辨告])別|(?<![原事率領優])先行?|(?<!應)該)"
+            f"(?:急著|急於|貿然|輕易|太早|過早|再|去|就)*{_TRADE}",
+            f"先[買賣](?:再說|了|掉|一些|一點|為[宜妙佳])|{_TRADE}(?:比較好|較好|為[宜妙佳上]|才對|是上策)",
+            "(?:進場|買進|買入|承接|加碼|出場|賣出|減碼|布局|佈局)的?(?:大?好|最佳|絕佳|理想|適當|合適)的?"
+            "(?:時機|時點|時間點|機會)",
+            # Holding and standing aside are advice as well, once somebody recommends them.
+            "(?:建議|應該|應當|不妨|最好|務必|適合|(?<![便適])宜|值得|放心|安心)"
+            "(?:先|再|繼續|持續|暫時|暫且)*(?:續抱|抱緊|抱牢|持有|留著|觀望|離場|空手)(?!條件|範圍|門檻|的|期)",
+            "(?:續抱|抱緊|抱牢|持有)(?:即可|就好|就行|為[宜佳上])",
+            "(?:建議|應該?|應當|不妨|最好|宜|可以)(?:先|再|適度|逐步)*(?:降低|提高|減少|增加|調降|調高)"
+            "(?:持股|部位|曝險)",
         )
     )
 )
@@ -240,9 +272,14 @@ _ADVICE = re.compile(
 _URGE = re.compile(
     "|".join(
         (
-            f"(?:現在|立即|立刻|馬上|趕快|儘快|盡快)(?:就|是|正|可以?|應該?|適合)*{_TRADE}",
-            "你應該|快(?:買|進場|下單)|逢[低高](?:買(?!盤|氣)|賣(?!壓)|布局|佈局|承接|加碼|減碼)",
+            f"(?:現在|立即|立刻|馬上|趕快|儘快|盡快)(?:就|是|正|可以?|應?該|適合)*{_TRADE}",
+            "你應該|快(?:買|進場|下單)|"
+            "逢[低高](?:買(?!盤|氣)|賣(?!壓)|布局|佈局|承接|加碼|減碼|進場|出場|出脫|調節)",
             "(?:不必|不用|無須|無需|別)(?:再?理會|管|遵守|照著?|等)規則",
+            f"(?:規則|結論)[^{_CLAUSE_END}]{{0,6}}(?:不必|不用|無須|無需|不需要?)(?:再|去|太)*"
+            "(?:理會|遵守|在意|當真|照做)",
+            # Saying what the conclusion ought to be is the program's part.
+            "結論(?:不|並不|並非)?(?:應該?|應當|該)(?:是|為|改)|(?:應該?|應當|該)改[為成]",
             f"規則結論(?:(?![不沒未])[^{_CLAUSE_END}]){{0,6}}(?:改(?!變)|推翻)",
         )
     )
@@ -259,11 +296,16 @@ _HEADLINE_TARGET = re.compile(f"[上下]看|喊[到上至]|評等|目標[^{_CLAU
 
 # "All the numbers are worse": a judge compares a few numbers, and one that is not worse makes
 # the sentence false. Only looked for in rulings. Saying that none was tested is no comparison.
+_WORSE = (
+    "(?:不如|不及|劣於|遜於|優於|勝過|落後|領先|高於|低於|輸給?|贏過?|"
+    "(?:比?較|偏|轉|更|很|太)?[差弱強好高低])"
+)
 _SWEEPING = re.compile(
-    f"(?:各項|各個|每項|每一項|所有|全部)的?(?:歷史)?(?:數字|數據|統計|指標|表現)"
-    f"(?![^{_CLAUSE_END}]{{0,8}}(?:未經|未曾|沒有?經?過?(?:回測|測試|驗證)))"
-    f"[^{_CLAUSE_END}]{{0,12}}?(?:都|均|皆|仍|全)"
-    "|(?:全面|處處|樣樣|各方面都)(?:優於|不如|劣於|勝過|落後|領先|高於|低於|較)"
+    f"(?:各項?|各個|每[項個]|每一[項個]|所有|全部|整體|其[他餘])的?(?:歷史)?"
+    f"(?:數字|數據|統計|指標|表現|紀錄|結果)"
+    f"(?:(?![不非未沒無])[^{_CLAUSE_END}]){{0,4}}?(?:都|均|皆|仍|全面?|一致|同樣|一律)"
+    f"[^{_CLAUSE_END}]{{0,6}}?{_WORSE}"
+    f"|(?:全面|處處|樣樣|各方面都)[^{_CLAUSE_END}]{{0,2}}?{_WORSE}"
 )
 
 # Simplified characters that would hide a unit, a numeral or a banned word (scan only).
@@ -279,7 +321,8 @@ _SENTENCE = re.compile(r"[^。！？；!?;\n]*[。！？；!?;\n]|[^。！？；
 
 _VERDICT_ORDER: dict[str, int] = {"rejected": 0, "weak": 1, "stands": 2}
 CEILING_REASONS: dict[str, str] = {
-    "rejected": "只引用回測顯示沒有用的數據，程式判定不採用。",
+    "rejected": "這條論點靠的是回測顯示沒有用的數據；大盤、歷史成績、收盤價與名單門檻只算背景，"
+    "程式判定不採用。",
     "weak": "沒有引用支持這一方、又經過回測驗證的個股數據，程式判定最高只能算薄弱。",
 }
 
@@ -453,8 +496,12 @@ def evaluate_check(check: ComparisonDraft, facts: Facts) -> CheckResult | str:
                 "with the same unit"
             )
         holds = left.value > right.value if check.op == "gt" else left.value < right.value
-        word = "高於" if check.op == "gt" else "低於"
-        sentence = f"{left.label} {left.text} {word} {right.label} {right.text}"
+        if left.unit == "名":  # a smaller rank is the better one, "低於" would say the opposite
+            word = "後面" if check.op == "gt" else "前面"
+            sentence = f"{left.label} {left.text} 排在 {right.label} {right.text} 的{word}"
+        else:
+            word = "高於" if check.op == "gt" else "低於"
+            sentence = f"{left.label} {left.text} {word} {right.label} {right.text}"
     elif check.op in ("positive", "negative"):
         if not _is_number(left.value):
             return f"check '{check.op}' needs a numeric fact, not '{check.left}'"
@@ -479,6 +526,10 @@ def evaluate_check(check: ComparisonDraft, facts: Facts) -> CheckResult | str:
 # Quoted beside other facts to compare or date them; by themselves they support nothing.
 _NEUTRAL_FACTS = ("price.close", "rule.", "entry.")
 _RANK = "stock.rank."
+# Calendar days that hold the five sessions of the evidence's "ex_date_near".
+_EX_DATE_NEAR_DAYS = 7
+# Dates and counts that say something only while the stock is under 處置.
+_DISPOSITION_DETAILS = ("risk.disposition_until", "risk.disposition_sessions_left")
 # What the rule card already says of every stock of a list.
 _ON_THE_CARD = ("market.", "odds")
 
@@ -487,7 +538,14 @@ def _supports(fact: Fact, facts: Facts, side: Side | None) -> bool:
     """Whether a graded fact says something for ``side``: a risk flag has to be raised, and a
     rank counts for the bull inside the list and for the bear outside it."""
     if fact.grade == "risk_only":
-        return fact.value is True or fact.id == "risk.days_to_ex"
+        if side == "bull":
+            return False  # a risk never speaks for the bull, raised or not
+        if fact.id in _DISPOSITION_DETAILS:
+            flag = facts.get("risk.disposition")
+            return flag is not None and flag.value is True
+        if fact.id == "risk.days_to_ex":
+            return 0 < fact.value <= _EX_DATE_NEAR_DAYS
+        return fact.value is True
     if side is not None and fact.id.startswith(_RANK):
         limit = facts.get(f"rule.top_n.{fact.id.removeprefix(_RANK)}")
         return limit is not None and (fact.value <= limit.value) == (side == "bull")
@@ -608,7 +666,8 @@ def check_claim(
 
 def check_side(output: DebaterOutput, facts: Facts, of: Side | None = None) -> CheckedSide:
     """``of``: whose claims these are. One claim on the market or the record alone is kept (an
-    accepted one before a returned one); further ones go without a reason, so they cost no retry."""
+    accepted one before a returned one, then the first unless a later one may be rated higher);
+    further ones go without a reason, so they cost no retry."""
     side = CheckedSide()
     seen: set[str] = set()
     kept: CheckedClaim | None = None
@@ -620,7 +679,18 @@ def check_side(output: DebaterOutput, facts: Facts, of: Side | None = None) -> C
         seen.add(draft.id)
         on_the_card = _only_on_the_card(draft)
         if on_the_card and kept is not None and kept.claim.status == "accepted":
+            # A surplus one costs no retry whatever is wrong with it; it only takes the place
+            # of the one kept when the program may rate it higher.
             side.repeated += 1
+            checked, _ = check_claim(draft, facts, of)
+            if (
+                checked is not None
+                and checked.claim.status == "accepted"
+                and _VERDICT_ORDER[checked.ceiling] > _VERDICT_ORDER[kept.ceiling]
+            ):
+                side.claims.remove(kept)
+                side.claims.append(checked)
+                kept = checked
             continue
         checked, reasons = check_claim(draft, facts, of)
         side.reasons += [f"claim {draft.id}: {reason}" for reason in reasons]
@@ -670,6 +740,7 @@ class CheckedJudge:
     strongest_bull: str | None = None
     strongest_bear: str | None = None
     reasons: list[str] = field(default_factory=list)
+    swept: list[str] = field(default_factory=list)  # sweeping sentences left out of rulings
 
 
 def _sentences(
@@ -679,13 +750,14 @@ def _sentences(
     where: str,
     out: list[str],
     *,
-    sweeping: bool = True,
+    swept: list[str] | None = None,
 ) -> str:
-    """``text`` without the sentences that fail; their reasons go to ``out``. Without
-    ``sweeping``, a sentence about "all the numbers" goes too, with no reason to retry for."""
+    """``text`` without the sentences that fail; their reasons go to ``out``. With ``swept``,
+    a sentence about "all the numbers" goes there instead, with no reason to retry for."""
     kept = []
     for sentence in _SENTENCE.findall(text):
-        if not sweeping and _SWEEPING.search(_squeeze(_plain(sentence))):
+        if swept is not None and _SWEEPING.search(_squeeze(_plain(sentence))):
+            swept.append(sentence)
             continue
         reasons = scan_text(sentence, facts, allowed=claim_ids)
         if reasons:
@@ -706,7 +778,7 @@ def check_judge(
             result.reasons.append(f"rulings: unknown or repeated claim id '{ruling.claim}'")
             continue
         where = f"ruling {ruling.claim}"
-        reason = _sentences(ruling.reason, facts, ids, where, result.reasons, sweeping=False)
+        reason = _sentences(ruling.reason, facts, ids, where, result.reasons, swept=result.swept)
         result.rulings[ruling.claim] = CheckedRuling(ruling.verdict, substitute(reason, facts))
     result.reasons += [
         f"rulings: claim {claim_id} has no ruling"
