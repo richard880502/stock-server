@@ -10,7 +10,8 @@ import { ChipPanel } from "@/features/signal/chip-panel";
 import { AlertsCard, FactorsCard, type SourcedAlert } from "@/features/signal/evidence-cards";
 import { VerdictHero } from "@/features/signal/verdict-hero";
 import { paperLink } from "@/features/paper/paper-math";
-import { PlaybookStockCard } from "@/features/playbook/verdict-card";
+import { StockPlaybook } from "@/features/playbook/stock-playbook";
+import { useDebate } from "@/features/playbook/use-debate";
 import { StockPenalties } from "@/features/regulator/stock-penalties";
 import { StockSentiment } from "@/features/sentiment/stock-sentiment";
 import { StockTimelineCard } from "@/features/timeline/timeline-card";
@@ -133,15 +134,19 @@ function StockPageBody({ symbol }: { symbol: string }) {
   const activeSection = useActiveSection(ready);
   useHashScroll(ready, symbol);
 
+  // One debate for this page: shown under the rule card, and only told to the rail.
+  const debate = useDebate(symbol);
   const rail = (
     <div className="stock-rail">
-      <AiRail symbol={symbol} name={name} quote={quote} showSignal={false} variant="page" />
+      <AiRail symbol={symbol} name={name} quote={quote} showSignal={false} variant="page" debate={debate} />
     </div>
   );
 
   const etf = isEtfSymbol(symbol);
   // First in #summary in all three states below, so it stays mounted while the signal arrives.
-  const playbook = <PlaybookStockCard symbol={symbol} pastDate={asOfParam !== null && asOfParam < today()} />;
+  const playbook = (
+    <StockPlaybook symbol={symbol} debate={debate} pastDate={asOfParam !== null && asOfParam < today()} />
+  );
   let body: ReactNode;
   if (!signal || !synced) {
     if (synced && (syncWait || (error && !loading))) {

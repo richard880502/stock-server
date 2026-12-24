@@ -31,7 +31,7 @@ vi.mock("@/features/playbook/use-debate", async () => {
   };
 });
 
-import { DebatePanel } from "@/features/playbook/debate-panel";
+import { DebateWithRule } from "@/features/playbook/stock-playbook";
 import { AiRail } from "./ai-rail";
 
 type Node = ReactElement<{ children?: ReactNode; onClick?: () => void }>;
@@ -41,7 +41,7 @@ const nodes = (root: ReactNode): Node[] =>
   );
 const oldButton = (root: ReactNode) =>
   nodes(root).find((node) => node.type === "button" && node.props.children === "多空辯論");
-const hasPanel = (root: ReactNode) => nodes(root).some((node) => node.type === DebatePanel);
+const hasPanel = (root: ReactNode) => nodes(root).some((node) => node.type === DebateWithRule);
 
 describe("the rail when the debate endpoint answers", () => {
   it("switches to the new debate if the old one was not started", () => {

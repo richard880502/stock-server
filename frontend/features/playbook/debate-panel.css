@@ -20,8 +20,56 @@
 .pbd-block h4 {
   font-size: var(--text-sm);
 }
-.pbd-fixed {
+/* The panel sits in a 320px rail and in a wide column: it follows its own width. */
+.pbd {
+  container-type: inline-size;
+}
+.pbd-rule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--text-md);
+  line-height: var(--leading-snug);
+}
+.pbd-status,
+.pbd-pending {
+  color: var(--text-2);
+  font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+}
+.pbd .pb-bullets {
+  list-style: disc;
+}
+/* Not the filled tag: that one means the rules say 可進場. */
+.pbd-view {
+  font-size: var(--text-md);
+}
+.pbd-label {
+  white-space: nowrap;
+}
+.pbd-sides {
+  display: grid;
+  gap: var(--space-2) var(--space-6);
+  min-width: 0;
+}
+.pbd-sides > * {
+  align-self: start;
+}
+@container (min-width: 40rem) {
+  .pbd-sides {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pbd p,
+  .pbd .pb-bullets {
+    max-width: 46rem;
+  }
+}
+.pbd-all {
+  border-top: 1px solid var(--border);
+}
+.pbd .pb-actions:empty {
+  display: none;
 }
 .pbd-notice {
   padding: var(--space-2);
@@ -38,6 +86,18 @@
   font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
+/* Small text, but no smaller to hit than the numbers around it. */
+.pbd-source {
+  margin-inline: var(--space-1);
+  padding: 0 var(--space-1);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
 .pbd-fact {
   display: block;
   margin: var(--space-1) 0;
@@ -47,23 +107,6 @@
   background: var(--surface);
   color: var(--text-2);
   font-size: var(--text-xs);
-}
-.pbd-stages {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  color: var(--text-3);
-}
-.pbd-stages li + li::before {
-  content: "→";
-  margin-right: var(--space-2);
-}
-.pbd-stages [aria-current="step"] {
-  color: var(--text);
-  font-weight: var(--weight-semibold, 600);
 }
 .pbd .pbd-start {
   height: auto;

@@ -7,8 +7,8 @@ import { StanceChip } from "@/components/status-chip";
 import { SyncPendingNotice } from "@/components/sync-pending-notice";
 import { RailProposal } from "@/features/proposals/rail-proposal";
 import { LlmErrorNotice } from "@/features/llm/llm-error";
-import { DebatePanel } from "@/features/playbook/debate-panel";
-import { useDebate } from "@/features/playbook/use-debate";
+import { DebateWithRule } from "@/features/playbook/stock-playbook";
+import { type DebateControl, useDebate } from "@/features/playbook/use-debate";
 import type { DebateReport } from "@/lib/api/types";
 import { useDashboard } from "@/lib/dashboard-context";
 import type { LiveQuote } from "@/lib/live-quotes";
@@ -18,6 +18,9 @@ import { AI_DISCLAIMER, BacktestLink, DebateDetail, PriceDrift, SignalSection } 
 import "./ai-rail.css";
 
 const MAX_RISKS = 3;
+
+/** The free-text guide never reads the rules, so it can say something else than they do. */
+export const NOT_CHECKED = "未與進出場規則核對";
 
 /** The few risks worth showing up front: judge warnings, then the risk review's invalidations. */
 function topRisks(report: DebateReport): string[] {
@@ -38,6 +41,7 @@ export function AiRail({
   quote,
   showSignal = true,
   variant = "terminal",
+  debate: pageDebate,
 }: {
   symbol: string;
   name: string | null;
@@ -46,11 +50,14 @@ export function AiRail({
   showSignal?: boolean;
   /** "page" drops the 看盤 grid wrapper class and keeps the follow-up box out of the way until there is a result. */
   variant?: "terminal" | "page";
+  /** Given by a page that shows the debate itself: the rail then neither loads nor repeats it. */
+  debate?: DebateControl;
 }) {
   const { query, signalData, llm, llmStatus } = useDashboard();
   const key = aiCacheKey(symbol, query.asOf);
   // The playbook debate replaces the older one only once its endpoint answers as switched on.
-  const debate = useDebate(symbol);
+  const ownDebate = useDebate(pageDebate ? null : symbol);
+  const debate = pageDebate ?? ownDebate;
   // An older run paid for before that answer keeps its place, so its outcome stays visible.
   const [oldRunKey, setOldRunKey] = useState<string | null>(null);
   const newDebate = debate.open && oldRunKey !== key;
@@ -143,7 +150,7 @@ export function AiRail({
             <div className="ai-actions">
               <button
                 type="button"
-                className="button small primary"
+                className={`button small${debate.open ? "" : " primary"}`}
                 onClick={() => void llm.runStream()}
                 disabled={!configured || !signal || streaming}
                 title={guideText ? "會再次呼叫模型" : undefined}
@@ -180,6 +187,7 @@ export function AiRail({
                   <strong>{streaming ? "即時產生中" : "操作指南"}</strong>
                   <small className="mono">{guideModel ?? llmStatus?.model ?? ""}</small>
                 </div>
+                {debate.open && <p className="ai-note">{NOT_CHECKED}</p>}
                 {guideText ? (
                   <p className={`ai-text stream-text${streaming ? " is-streaming" : ""}`}>{guideText}</p>
                 ) : (
@@ -258,12 +266,12 @@ export function AiRail({
         <p className="ai-note ai-disclaimer">{AI_DISCLAIMER}</p>
       </section>
 
-      {newDebate && (
+      {newDebate && !pageDebate && (
         <section className="ai-section" aria-labelledby="ai-debate-title">
           <h3 id="ai-debate-title" className="ai-section-title">
             多空辯論
           </h3>
-          <DebatePanel key={symbol} debate={debate} />
+          <DebateWithRule key={symbol} symbol={symbol} debate={debate} />
         </section>
       )}
 

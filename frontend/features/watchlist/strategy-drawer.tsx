@@ -1,9 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { DebatePanel } from "@/features/playbook/debate-panel";
+import { StockPlaybook } from "@/features/playbook/stock-playbook";
 import { useDebate } from "@/features/playbook/use-debate";
-import { PlaybookStockCard } from "@/features/playbook/verdict-card";
 import { askStrategyQuestion, createDebateAnalysis } from "@/lib/api/endpoints";
 import type { DebateReport, WatchlistItem } from "@/lib/api/types";
 import { today } from "@/lib/format";
@@ -138,11 +137,7 @@ export function StrategyDrawer({ item, entry, update, onClose, onBacktest }: Pro
         </header>
         {debate.open && !usedOld ? (
           <div className="strategy-content">
-            <PlaybookStockCard symbol={item.symbol} />
-            <section className="strategy-section" aria-labelledby="strategy-debate">
-              <h3 id="strategy-debate">多空辯論</h3>
-              <DebatePanel key={item.symbol} debate={debate} />
-            </section>
+            <StockPlaybook key={item.symbol} symbol={item.symbol} debate={debate} />
             <OldRecord entry={entry} />
             <BacktestSection onBacktest={() => onBacktest(today())} />
           </div>
