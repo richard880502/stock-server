@@ -167,7 +167,8 @@ async def test_a_claim_resting_only_on_trust_buying_is_rejected():
         found, _, _ = await debate(world, Model(bull=[bull], ruling=[ruling]))
         claim = found.result.bull.claims[0]
         assert claim.verdict == "rejected" and "沒有用" in claim.reason[0].text
-        assert found.result.bull.strongest is None  # the judge picked the rejected claim
+        # The judge picked the rejected claim: the side's best remaining one is shown instead.
+        assert found.result.bull.strongest == "B2"
         world.repo.playbook_debates.clear()
 
 
@@ -579,3 +580,19 @@ async def test_usage_of_a_claude_answer_is_collected():
     with record_llm_usage() as calls:
         await client.complete_json("s", {})
     assert calls == [{"model": "claude-x", "input_tokens": 7, "output_tokens": 2}]
+
+
+def test_a_weak_claim_is_not_the_strongest_beside_one_that_stands():
+    from quant_signal.application.playbook_debate import _strongest
+    from quant_signal.domain.playbook import DebateClaim
+
+    def claim(claim_id, verdict):
+        return DebateClaim(id=claim_id, parts=[], status="accepted", verdict=verdict)
+
+    usable = {c.id: c for c in (claim("B1", "stands"), claim("B2", "stands"), claim("B3", "weak"))}
+    assert _strongest(usable, ["B3", None]) == "B1"  # the judge picked a weak one
+    assert _strongest(usable, ["B2", "B1"]) == "B2"  # the judge's pick wins among equals
+    assert _strongest(usable, [None, "B2"]) == "B2"  # then the side's own
+    weak_only = {c.id: c for c in (claim("S1", "weak"), claim("S2", None))}
+    assert _strongest(weak_only, ["S2", None]) == "S1"
+    assert _strongest({}, ["S1", None]) is None

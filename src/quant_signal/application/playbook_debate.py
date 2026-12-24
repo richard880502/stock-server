@@ -43,6 +43,7 @@ from quant_signal.application.news_matching import clean_text
 from quant_signal.application.playbook import PlaybookService
 from quant_signal.application.playbook_ports import DebateUnavailable
 from quant_signal.domain.playbook import (
+    DebateClaim,
     DebateResult,
     DebaterOutput,
     DebateSide,
@@ -108,7 +109,8 @@ _DEBATER_FORMAT = """
   數值 fact；其他只看 left 一個，省略 right。
 - 評等只看寫進句子裡的代號，checks 與 facts 多填不會提高評等。
 - 只引用回測顯示沒有用（grade 為 tested_useless）的資料，論點一定不被採用；只引用新聞或
-  未測試（untested）的資料，最高只能算薄弱。有經過驗證的資料時優先使用。
+  未測試（grade 為 untested 且 in_win_rate 為 false）的資料，最高只能算薄弱。
+  規則本身用到的資料與歷史統計（in_win_rate 為 true）視同已驗證，有這類資料時優先使用。
 - 若輸入含 rejected_reasons，是上一次回覆沒有通過查核的原因，請修正後重寫整份。
 """
 
@@ -673,14 +675,26 @@ def _side_result(
                 reason = [TextPart(text=claim_check.CEILING_REASONS[item.ceiling])]
             claim = claim.model_copy(update={"verdict": verdict, "reason": reason})
         claims.append(claim)
-    usable = [c.id for c in claims if c.status == "accepted" and c.verdict != "rejected"]
+    usable = {c.id: c for c in claims if c.status == "accepted" and c.verdict != "rejected"}
     own = names.get(found.strongest) if found.strongest else None
     return DebateSide(
         claims=claims,
-        strongest=next((c for c in (judge_pick, own) if c in usable), None),
+        strongest=_strongest(usable, [judge_pick, own]),
         concede=found.concede,
         note=None if found.accepted else EMPTY_SIDE_NOTE,
     )
+
+
+def _strongest(usable: dict[str, DebateClaim], picks: list[str | None]) -> str | None:
+    """The side's strongest reason: the judge's pick, then the side's own, unless another
+    claim was rated higher (a "weak" claim is never shown as strongest beside one that
+    "stands")."""
+    if not usable:
+        return None
+    rank = {"stands": 2, "weak": 1}
+    best = max(rank.get(c.verdict or "", 0) for c in usable.values())
+    order = [p for p in picks if p in usable] + list(usable)
+    return next(c for c in order if rank.get(usable[c].verdict or "", 0) == best)
 
 
 def _result(

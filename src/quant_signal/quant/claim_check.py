@@ -183,7 +183,7 @@ _SENTENCE = re.compile(r"[^。！？；!?;\n]*[。！？；!?;\n]|[^。！？；
 _VERDICT_ORDER: dict[str, int] = {"rejected": 0, "weak": 1, "stands": 2}
 CEILING_REASONS: dict[str, str] = {
     "rejected": "只引用回測顯示沒有用的數據，程式判定不採用。",
-    "weak": "只引用新聞或未經測試的數據，程式判定最高只能算薄弱。",
+    "weak": "只引用新聞或沒有回測驗證過的數據，程式判定最高只能算薄弱。",
 }
 
 
@@ -334,11 +334,21 @@ def evaluate_check(check: ComparisonDraft, facts: Facts) -> CheckResult | str:
     )
 
 
+def _basis(fact_id: str, facts: Facts) -> str:
+    """How well founded a quoted fact is. The rule's own inputs and its replayed statistics
+    (``in_stats``) are what the win rate was computed with, so they are not "untested" even
+    though nobody graded them one by one."""
+    if fact_id.startswith("news."):
+        return "news"
+    fact = facts[fact_id]
+    if fact.grade == "untested" and fact.in_stats:
+        return "in_rule"
+    return fact.grade
+
+
 def ceiling(fact_ids: Collection[str], facts: Facts) -> RulingVerdict:
     """The best verdict a claim resting on these facts may get."""
-    grades = {
-        "news" if fact_id.startswith("news.") else facts[fact_id].grade for fact_id in fact_ids
-    }
+    grades = {_basis(fact_id, facts) for fact_id in fact_ids}
     if grades == {"tested_useless"}:
         return "rejected"
     if grades <= {"tested_useless", "news", "untested"}:
