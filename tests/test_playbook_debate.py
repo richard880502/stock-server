@@ -596,3 +596,25 @@ def test_a_weak_claim_is_not_the_strongest_beside_one_that_stands():
     weak_only = {c.id: c for c in (claim("S1", "weak"), claim("S2", None))}
     assert _strongest(weak_only, ["S2", None]) == "S1"
     assert _strongest({}, ["S1", None]) is None
+
+
+def test_slips_that_cost_a_retry_on_real_runs_are_forgiven():
+    from quant_signal.application.playbook_debate import _tidy
+    from quant_signal.domain.playbook import DebaterOutput
+
+    check = {"left": "price.close", "op": "gt", "right": "price.ma60"}
+    raw = {
+        "claims": [
+            {"id": "B1", "text": "甲", "checks": [json.dumps(check)], "facts": ["price.close"]},
+            {"id": "B2", "text": "乙", "checks": [check] * 6, "facts": ["price.close"] * 12},
+        ],
+        "strongest": "B1",
+        "concede": {"fact": "price.close", "text": "丙"},
+    }
+    output = DebaterOutput.model_validate(_tidy(raw))
+    assert output.claims[0].checks[0].right == "price.ma60"
+    assert len(output.claims[1].checks) == 4 and len(output.claims[1].facts) == 8
+    # Anything else is left for validation to refuse.
+    assert _tidy("not json") == "not json"
+    assert _tidy({"claims": "x"}) == {"claims": "x"}
+    assert _tidy({"claims": [{"checks": ["{broken"]}]})["claims"][0]["checks"] == ["{broken"]

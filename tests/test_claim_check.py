@@ -386,3 +386,24 @@ def test_rule_inputs_and_replayed_statistics_are_not_untested():
     assert claim_check.ceiling(["price.close"], facts) == "weak"
     useless = facts["flow.trust_streak"].model_copy(update={"in_stats": True})
     assert claim_check.ceiling(["flow.trust_streak"], {**facts, useless.id: useless}) == "rejected"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "最差一筆為負值，單筆風險不小",
+        "歷史上最差的一筆虧損不小",
+        "在兩個名次都靠前",
+        "兩份名單都上榜",
+        "這不足以推翻規則結論",
+        "空方的理由不能推翻規則的做法",
+        "此論點無法推翻規則",
+    ],
+)
+def test_wording_that_cost_a_retry_on_real_runs_passes(text):
+    assert claim_check.scan_text(text, FACTS) == []
+
+
+@pytest.mark.parametrize("text", ["應該推翻規則結論", "足以推翻規則", "三筆交易都賠", "共兩筆虧損"])
+def test_the_same_words_as_a_quantity_or_an_override_are_still_blocked(text):
+    assert claim_check.scan_text(text, FACTS)

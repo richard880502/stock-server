@@ -43,6 +43,7 @@ from quant_signal.application.news_matching import clean_text
 from quant_signal.application.playbook import PlaybookService
 from quant_signal.application.playbook_ports import DebateUnavailable
 from quant_signal.domain.playbook import (
+    ClaimDraft,
     DebateClaim,
     DebateResult,
     DebaterOutput,
@@ -105,6 +106,7 @@ _DEBATER_FORMAT = """
  "concede":{"fact":"fact_id","text":"對自己這一方最不利的事實"}}
 - claims 給 2 到 4 條，每條至少引用一個 fact；concede 必填。
 - checks 是你在句子裡做的比較，程式會實際計算，不成立的論點會被退回；沒有比較就給 []。
+  每條論點的 checks 最多四筆，每一筆是 JSON 物件，不是字串。
   op 只能是 gt、lt、positive、negative、is_true、is_false。gt 與 lt 比較兩個單位相同的
   數值 fact；其他只看 left 一個，省略 right。
 - 評等只看寫進句子裡的代號，checks 與 facts 多填不會提高評等。
@@ -643,9 +645,43 @@ async def _attempt(
         # AttributeError: a server that ran out of tokens while thinking answers null.
         return _Attempt(problems=["the answer was not a JSON object"])
     try:
-        return _Attempt(output=validate_llm_output(shape, raw))
+        return _Attempt(output=validate_llm_output(shape, _tidy(raw)))
     except LLMProviderError as exc:
         return _Attempt(problems=[f"wrong JSON shape: {exc.__cause__ or exc}"[:600]])
+
+
+def _tidy(raw: object) -> object:
+    """Forgive two harmless slips seen on real runs, which would otherwise cost a retry: a
+    check written as a JSON string instead of an object, and more checks or facts on a claim
+    than the format allows (the extra ones are cut; ``validate_llm_output`` only cuts
+    top-level lists)."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("claims"), list):
+        return raw
+    limits = {
+        name: next(m.max_length for m in ClaimDraft.model_fields[name].metadata)
+        for name in ("checks", "facts")
+    }
+    claims = []
+    for claim in raw["claims"]:
+        if isinstance(claim, dict):
+            claim = dict(claim)
+            checks = claim.get("checks")
+            if isinstance(checks, list):
+                claim["checks"] = [_parsed(check) for check in checks]
+            for name, limit in limits.items():
+                if isinstance(claim.get(name), list):
+                    claim[name] = claim[name][:limit]
+        claims.append(claim)
+    return {**raw, "claims": claims}
+
+
+def _parsed(check: object) -> object:
+    if not isinstance(check, str):
+        return check
+    try:
+        return json.loads(check)
+    except ValueError:
+        return check
 
 
 async def _safe_refund(refund: Refund) -> None:
