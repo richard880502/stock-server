@@ -14,7 +14,7 @@ import httpx
 import pytest
 from test_playbook_service import FRIDAY, A, C, World, at
 
-from quant_signal.application import playbook_debate
+from quant_signal.application import playbook_debate, playbook_debate_changes
 from quant_signal.application.llm_analysis import (
     AnthropicClient,
     CompactPayload,
@@ -29,6 +29,12 @@ from quant_signal.domain.models import NewsItem
 from quant_signal.domain.playbook import DebateResult, Holding
 from quant_signal.infrastructure.memory import MemoryQuantRepository
 from quant_signal.settings import Settings
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    monkeypatch.setattr(playbook_debate, "WRITE_RETRY_WAITS", (0, 0))
+    monkeypatch.setattr(playbook_debate, "JUDGE_RETRY_WAIT_SECONDS", 0)
 
 
 def side(letter, *texts, strongest=None):
@@ -381,18 +387,20 @@ async def test_a_debate_of_an_earlier_conclusion_is_marked_then_makes_room():
     service = service_for(world, Model(ruling=[judge(view="agree")]), clock=lambda: now[0])
     first = await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
     await playbook_debate.wait_for_runs()
-    assert "較早的資料" not in (await service.latest(world.repo, A)).result.summary[0].text
+    fresh = await service.latest(world.repo, A)
+    assert (fresh.outdated, fresh.changes) == (False, [])
     await world.set_stats("enough")  # the same data day, another conclusion
     assert (await world.verdict(A)).status == "enter"
+    now[0] += timedelta(days=3)  # no time limit: what was paid for stays readable
     shown = await service.latest(world.repo, A)
-    assert shown.id == first.id and "較早的資料" in shown.result.summary[0].text
-    now[0] += timedelta(minutes=11)
-    assert await service.latest(world.repo, A) is None
+    assert (shown.id, shown.status, shown.outdated) == (first.id, "done", True)
+    assert shown.changes == [playbook_debate_changes.RULE_NOT_STORED]
+    assert shown.result == fresh.result  # nothing is written into the summary any more
     again = await service.start(world.repo, A, charge=quota.charge, refund=quota.refund)
     await playbook_debate.wait_for_runs()
     found = await service.latest(world.repo, A)
     assert found.id == again.id != first.id and quota.charges == 2
-    assert "較早的資料" not in found.result.summary[0].text
+    assert (found.outdated, found.changes) == (False, [])
 
 
 async def test_a_run_that_straddles_a_new_data_day_can_still_be_read():
@@ -411,10 +419,9 @@ async def test_a_run_that_straddles_a_new_data_day_can_still_be_read():
     model.gate.set()
     await playbook_debate.wait_for_runs()
     found = await service.latest(world.repo, A)
-    assert (found.id, found.status) == (started.id, "done")
-    assert "較早的資料" in found.result.summary[0].text
+    assert (found.id, found.status, found.outdated) == (started.id, "done", True)
     now[0] += timedelta(minutes=11)
-    assert await service.latest(world.repo, A) is None
+    assert (await service.latest(world.repo, A)).id == started.id
 
 
 async def test_the_judge_retry_keeps_the_more_complete_answer():

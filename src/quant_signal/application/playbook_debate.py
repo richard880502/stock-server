@@ -42,15 +42,18 @@ from quant_signal.application.llm_analysis import (
 )
 from quant_signal.application.news_matching import clean_text, display_headline
 from quant_signal.application.playbook import PlaybookService
+from quant_signal.application.playbook_debate_changes import FORMAT_UPDATED, debate_changes
 from quant_signal.application.playbook_evidence import (
     compact_fact,
     evidence_grade_text,
     record_notes,
 )
-from quant_signal.application.playbook_ports import DebateUnavailable
+from quant_signal.application.playbook_ports import DebateLimitReached, DebateUnavailable
+from quant_signal.application.stocks import normalize_listed_symbol
 from quant_signal.domain.playbook import (
     ClaimDraft,
     DebateClaim,
+    DebatePreview,
     DebateResult,
     DebaterOutput,
     DebateRule,
@@ -72,17 +75,23 @@ logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "playbook_debate_v3"
 # A running row older than this was abandoned (e.g. a restart) and may be claimed again.
-STALE_AFTER = timedelta(minutes=10)
+STALE_AFTER = timedelta(seconds=300)
 # Below STALE_AFTER, so a live run is not claimed by another one.
-RUN_TIMEOUT_SECONDS = 9 * 60
-# How long the outcome of a run stays readable after its evidence was replaced, so the
-# person who paid for a run that straddled an update still sees it (marked as outdated).
-OUTDATED_FOR = timedelta(minutes=10)
+RUN_TIMEOUT_SECONDS = 240
+# One model call; real runs take 14-33 s in all. A call over it is retried once like any other
+# provider error. Only the debate's calls: the clients keep their own, longer timeouts.
+CALL_TIMEOUT_SECONDS = 75
+# An overloaded provider needs a moment before the judge, the last step, is asked again.
+JUDGE_RETRY_WAIT_SECONDS = 4
+WRITE_RETRY_WAITS = (0.5, 1.5)  # a stored step is tried once more after each
+# Below the 10 s a container gets to stop before it is killed.
+STOP_WAIT_SECONDS = 8
+# How long a failure is shown instead of an earlier finished debate.
+FAILURE_SHOWN_FOR = timedelta(minutes=10)
 TAIPEI = ZoneInfo("Asia/Taipei")
 
 EMPTY_SIDE_NOTE = "這一方提不出通過查核的理由"
 NO_SUMMARY = "裁判的總結沒有通過查核，請看逐條裁定。"
-OUTDATED = "（這份辯論依據的是 {day} 較早的資料，規則資料之後已更新，不是對現在結論的意見。）"
 ERROR_NO_DATA = "這檔目前的資料不足，暫時不能辯論。"
 ERROR_INSUFFICIENT = "名單資料還不齊，補齊後再辯比較有用。"
 ERROR_PROVIDER = "模型服務沒有正常回應，這次不扣額度，請稍後再試。"
@@ -90,7 +99,9 @@ ERROR_BOTH_EMPTY = "雙方都提不出通過查核的理由，這次不扣額度
 ERROR_JUDGE = "裁判的回覆不符合格式，這次不扣額度，請稍後再試。"
 ERROR_TIMEOUT = "辯論花費時間過長，已停止；這次不扣額度。"
 ERROR_INTERRUPTED = "辯論中斷了，可以重新啟動。"
+ERROR_STOPPED = "系統更新時辯論中斷了；這次不扣額度，可以重新啟動。"
 ERROR_GENERIC = "辯論沒有完成，這次不扣額度，請稍後再試。"
+DAILY_CAP_REACHED = "今天全站的辯論次數已達上限，明天再試。"
 
 # The payload leaves these defaults out (``compact_fact``), and the program caps every claim by
 # the grades of what it quotes (``claim_check.ceiling``); all three roles are told the same.
@@ -308,6 +319,20 @@ async def wait_for_runs() -> None:
         await asyncio.gather(*list(_TASKS), return_exceptions=True)
 
 
+async def stop_runs() -> None:
+    """Cancel the runs of this process and wait for them to store their failure and refund.
+    Called when the server shuts down: whether the event loop would cancel them by itself
+    depends on how the process was started."""
+    await asyncio.sleep(0)  # a task cancelled before its first step would skip its clean-up
+    tasks = list(_TASKS)
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        _, left = await asyncio.wait(tasks, timeout=STOP_WAIT_SECONDS)
+        if left:
+            logger.error("%d debates did not stop in time", len(left))
+
+
 @asynccontextmanager
 async def _database_scope():
     """One short session of the run's own, apart from any request."""
@@ -349,6 +374,8 @@ class _Run:
     retries: int = 0
     sides: dict[str, dict[str, int]] = field(default_factory=dict)
     reasons: list[str] = field(default_factory=list)
+    earlier: dict[str, Any] | None = None  # what failed attempts on this key spent
+    judge_unanswered: bool = False
 
     def tokens(self) -> dict[str, Any]:
         return {
@@ -361,12 +388,17 @@ class _Run:
             "retries": self.retries,
             "sides": self.sides,
             "reasons": self.reasons,
+            "started_at": self.record.started_at.isoformat(),
+            **({"earlier": self.earlier} if self.earlier else {}),
         }
 
     async def call(self, step: str, client: LLMClient, prompt: str, payload: dict) -> object:
         with record_llm_usage() as usage:
             try:
-                return await client.complete_json(prompt, payload)
+                async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
+                    return await client.complete_json(prompt, payload)
+            except TimeoutError as exc:
+                raise LLMProviderError("the model call took too long") from exc
             finally:
                 # A call without usage (an error, or a server that reports none) still counts.
                 for item in usage or [
@@ -396,22 +428,38 @@ class PlaybookDebateService:
     # ------------------------------------------------------------------ what REST calls
 
     async def latest(self, repository: Any, symbol: str) -> PlaybookDebate | None:
-        verdict = await self.playbook(repository).for_symbol(symbol)
+        symbol = await normalize_listed_symbol(repository, symbol, include_etf=True)
         find = repository.latest_playbook_debate
-        record = await find(verdict.symbol, as_of=verdict.as_of) or await find(verdict.symbol)
-        if record is None or _never_ran(record):
-            return None
+        newest = await find(symbol)
         now = self.clock()
-        stale = record.status == "running" and record.started_at < now - STALE_AFTER
-        if record.evidence_hash != _evidence_hash(verdict):
-            # About an earlier conclusion: only a run someone may still be waiting for is shown.
-            finished = record.finished_at
-            if stale or (finished is not None and finished < now - OUTDATED_FOR):
-                return None
-            return _outdated(record.public())
-        if stale:
-            record = record.model_copy(update={"status": "failed", "error": ERROR_INTERRUPTED})
-        return record.public()
+        if newest is not None and newest.status == "running":
+            if newest.started_at >= now - STALE_AFTER:
+                return newest.public()  # polled often: the verdict is not computed for it
+            newest = newest.model_copy(
+                update={
+                    "status": "failed",
+                    "error": ERROR_INTERRUPTED,
+                    "finished_at": newest.started_at + STALE_AFTER,
+                }
+            )
+        service = self.playbook(repository)
+        verdict = await service.for_symbol(symbol)
+        if newest is None:
+            return None
+        key = (_evidence_hash(verdict), PROMPT_VERSION, self._model_name())
+        if (current := await find(symbol, status="done", key=key)) is not None:
+            return current.public()
+        done = await find(symbol, status="done")
+        if newest.status == "failed":
+            recent = newest.finished_at is None or newest.finished_at > now - FAILURE_SHOWN_FOR
+            if recent or (done is None and _key(newest) == key):
+                return newest.public()
+        if done is None:
+            return None
+        changes = [] if _key(done)[1:] == key[1:] else [FORMAT_UPDATED]
+        if done.evidence_hash != key[0]:
+            changes += debate_changes(done.payload or {}, verdict, service.active)
+        return done.public().model_copy(update={"outdated": True, "changes": changes})
 
     async def start(
         self,
@@ -427,6 +475,7 @@ class PlaybookDebateService:
             return record.public()
         charged = False
         try:
+            await self._check_daily_cap(repository)
             await charge()
             charged = True
             run = self._new_run(record)
@@ -524,6 +573,14 @@ class PlaybookDebateService:
             stale_before=now - STALE_AFTER,
         )
 
+    async def _check_daily_cap(self, repository: Any) -> None:
+        """After the claim, so runs claimed at the same moment count each other."""
+        today = self.clock().astimezone(TAIPEI).date()
+        midnight = datetime.combine(today, datetime.min.time(), TAIPEI)
+        started = await repository.count_playbook_debate_starts(midnight)
+        if started > self.settings.playbook_debate_daily_cap:
+            raise DebateLimitReached(DAILY_CAP_REACHED)
+
     def _model_name(self) -> str:
         if self.client is not None:
             return self.client.model_name[:128]
@@ -534,16 +591,21 @@ class PlaybookDebateService:
         judge = self.judge_client or (
             None if self.client is not None else create_judge_llm_client(self.settings)
         )
-        return _Run(record=record, client=client, judge=judge or client)
+        return _Run(
+            record=record, client=client, judge=judge or client, earlier=_earlier(record.tokens)
+        )
 
     async def _release(self, repository: Any, record: PlaybookDebateRecord) -> None:
-        """Give the key back. No run took place, so no error is stored (see ``_never_ran``)."""
+        """Give the key back. No run took place, so no error is stored: a failed run always
+        stores one, and the repositories pass over a failure without it."""
+        earlier = _earlier(record.tokens)
         try:
             await repository.update_playbook_debate(
                 record.id,
                 started_at=record.started_at,
                 status="failed",
                 stage=record.stage,
+                tokens={"earlier": earlier} if earlier else None,
                 finished_at=self.clock(),
             )
         except Exception:
@@ -558,8 +620,36 @@ class PlaybookDebateService:
         *,
         status: str = "running",
         stage: str,
-        result: DebateResult | None = None,
+        result: DebateResult | DebatePreview | None = None,
         error: str | None = None,
+    ) -> None:
+        """Store a step, trying again after a database error. A step of a run that goes on may
+        stay unwritten (it only moves the progress shown); an end that cannot be stored raises."""
+        fields = {"status": status, "stage": stage, "result": result, "error": error}
+        for wait in (*WRITE_RETRY_WAITS, None):
+            try:
+                await self._write_once(run, scope, **fields)
+                break
+            except _Superseded:
+                raise
+            except Exception:
+                if wait is not None:
+                    await asyncio.sleep(wait)
+                elif status == "running":
+                    logger.exception("debate %s: stage %s not stored", run.record.id, stage)
+                else:
+                    raise
+        run.record = run.record.model_copy(update={"stage": stage})
+
+    async def _write_once(
+        self,
+        run: _Run,
+        scope: RepositoryScope,
+        *,
+        status: str,
+        stage: str,
+        result: DebateResult | DebatePreview | None,
+        error: str | None,
     ) -> None:
         finished = status != "running"
         async with scope() as repository:
@@ -576,7 +666,6 @@ class PlaybookDebateService:
             )
         if not ours:
             raise _Superseded
-        run.record = run.record.model_copy(update={"stage": stage})
 
     async def _execute(
         self, run: _Run, evidence: Evidence, refund: Refund, scope: RepositoryScope
@@ -592,7 +681,7 @@ class PlaybookDebateService:
         except _Superseded:
             logger.warning("debate %s was claimed again; this run stops", run.record.id)
         except asyncio.CancelledError:
-            error = ERROR_INTERRUPTED
+            error = ERROR_STOPPED
             raise
         except TimeoutError:
             error = ERROR_TIMEOUT
@@ -642,7 +731,7 @@ class PlaybookDebateService:
         if not any(found.accepted for found in sides.values()):
             raise _Failed(ERROR_BOTH_EMPTY)
 
-        await self._write(run, scope, stage="judging")
+        await self._write(run, scope, stage="judging", result=_preview(evidence, sides, renamed))
         judged = await self._judge(run, evidence, sides, renamed)
         return _result(evidence, sides, renamed, judged)
 
@@ -736,17 +825,61 @@ class PlaybookDebateService:
 _HEADLINE_MARKS = str.maketrans("「」｢｣", "『』『』", "{}｛｝")
 
 
-def _never_ran(record: PlaybookDebateRecord) -> bool:
-    """A claim released before any model was called: a failed run always stores its error."""
-    return record.status == "failed" and record.error is None
+def _key(record: PlaybookDebateRecord) -> tuple[str, str, str]:
+    return record.evidence_hash, record.prompt_version, record.model
 
 
-def _outdated(debate: PlaybookDebate) -> PlaybookDebate:
-    if debate.result is None:
-        return debate
-    note = TextPart(text=OUTDATED.format(day=f"{debate.as_of.month}/{debate.as_of.day}"))
-    result = debate.result.model_copy(update={"summary": [note, *debate.result.summary]})
-    return debate.model_copy(update={"result": result})
+def _earlier(tokens: dict[str, Any] | None) -> dict[str, Any] | None:
+    """What every attempt behind the ``tokens`` of a row claimed again has spent."""
+    tokens = tokens or {}
+    before = tokens.get("earlier") or {}
+    if "totals" not in tokens:  # nothing ran since ``before`` was added up
+        return before or None
+    return {
+        "attempts": before.get("attempts", 0) + 1,
+        **{
+            name: before.get(name, 0) + tokens["totals"][name]
+            for name in ("calls", "input_tokens", "output_tokens")
+        },
+        "started": [
+            *before.get("started", []),
+            *([tokens["started_at"]] if "started_at" in tokens else []),
+        ],
+    }
+
+
+def _preview(
+    evidence: Evidence,
+    sides: dict[str, claim_check.CheckedSide],
+    renamed: dict[str, dict[str, str]],
+) -> DebatePreview:
+    """What passed the program's checks, for the reader to start on while the judge works."""
+    shown: dict[str, DebateSide] = {}
+    used: set[str] = set()
+    for name, found in sides.items():
+        ids = renamed[name]
+        claims = [item.claim.model_copy(update={"id": ids[item.draft.id]}) for item in found.claims]
+        parts = [part for claim in claims for part in claim.parts]
+        used.update(fact_id for claim in claims for fact_id in claim.fact_ids)
+        if found.concede:
+            parts += found.concede.parts
+            used.add(found.concede.fact_id)
+        used.update(part.fact_id for part in parts if part.fact_id)
+        shown[name] = DebateSide(
+            claims=claims,
+            strongest=next(
+                (
+                    ids[item.draft.id]
+                    for item in found.accepted
+                    if item.draft.id == found.strongest
+                ),
+                None,
+            ),
+            concede=found.concede,
+            note=None if found.accepted else EMPTY_SIDE_NOTE,
+        )
+    facts = [fact for fact_id, fact in evidence.facts.items() if fact_id in used]
+    return DebatePreview(**shown, facts=facts)
 
 
 def _completeness(judged: claim_check.CheckedJudge) -> tuple[bool, int, int]:
@@ -778,9 +911,12 @@ async def _attempt(
     payload: dict,
     shape: type[DebaterOutput] | type[JudgeOutput],
 ) -> _Attempt:
+    if step == "judge_retry" and run.judge_unanswered:
+        await asyncio.sleep(JUDGE_RETRY_WAIT_SECONDS)
     try:
         raw = await run.call(step, client, prompt, payload)
     except (LLMProviderError, httpx.HTTPError) as exc:
+        run.judge_unanswered = step == "judge"
         logger.warning("debate %s step %s: %s", run.record.id, step, exc)
         return _Attempt(problems=["the model call failed"], provider_error=True)
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):

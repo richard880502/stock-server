@@ -22,6 +22,7 @@ from quant_signal.domain.playbook import (
     PlaybookTrade,
     PlaybookTradeRecord,
     TradeState,
+    debate_start_times,
 )
 from quant_signal.infrastructure.column_limits import enforce_column_limits
 from quant_signal.infrastructure.db.playbook_models import (
@@ -274,7 +275,7 @@ class MemoryPlaybookMixin:
             stale = stored.status == "running" and stored.started_at < stale_before
             if stored.status != "failed" and not stale:
                 return stored.model_copy(deep=True), False
-            record = record.model_copy(update={"id": stored.id})
+            record = record.model_copy(update={"id": stored.id, "tokens": stored.tokens})
         self.playbook_debates[record.id] = record.model_copy(deep=True)
         return record.model_copy(deep=True), True
 
@@ -283,17 +284,33 @@ class MemoryPlaybookMixin:
         return None if found is None else found.model_copy(deep=True)
 
     async def latest_playbook_debate(
-        self, symbol: str, *, as_of: date | None = None
+        self,
+        symbol: str,
+        *,
+        as_of: date | None = None,
+        status: DebateStatus | None = None,
+        key: tuple[str, str, str] | None = None,
     ) -> PlaybookDebateRecord | None:
         found = [
             debate
             for debate in self.playbook_debates.values()
-            if debate.symbol == symbol and (as_of is None or debate.as_of == as_of)
+            if debate.symbol == symbol
+            and (as_of is None or debate.as_of == as_of)
+            and (status is None or debate.status == status)
+            and (key is None or (debate.evidence_hash, debate.prompt_version, debate.model) == key)
+            and not (debate.status == "failed" and debate.error is None)
         ]
         if not found:
             return None
         newest = max(found, key=lambda d: (d.as_of, d.started_at, d.id))
         return newest.model_copy(deep=True)
+
+    async def count_playbook_debate_starts(self, since: datetime) -> int:
+        return sum(
+            started >= since
+            for d in self.playbook_debates.values()
+            for started in debate_start_times(d.status, d.error, d.started_at, d.tokens)
+        )
 
     async def update_playbook_debate(
         self,

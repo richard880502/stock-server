@@ -448,6 +448,12 @@ export type DebateResult = {
   rule?: DebateRule | null;
 };
 
+export type DebatePreview = {
+  bull: DebateSide;
+  bear: DebateSide;
+  facts: Fact[];
+};
+
 export type PlaybookDebate = {
   id: string;
   symbol: string;
@@ -461,6 +467,12 @@ export type PlaybookDebate = {
   seconds: number | null;
   error: string | null;
   result: DebateResult | null;
+  /** Only while running, once both sides are checked; no claim has a verdict yet. */
+  preview?: DebatePreview | null;
+  /** The finished debate shown is about earlier evidence, or by another prompt or model. */
+  outdated?: boolean;
+  /** Only when outdated: what changed since, written by the program. */
+  changes?: string[];
   disclaimer: string;
 };
 

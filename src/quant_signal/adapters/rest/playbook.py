@@ -9,6 +9,7 @@ repository provider, a closure variable, when the route is defined.
 """
 
 import importlib
+import sys
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import date
@@ -21,10 +22,14 @@ from quant_signal.adapters.rest.security import Principal, charge_quota, require
 from quant_signal.application.data_sync import TAIPEI
 from quant_signal.application.playbook import PlaybookService
 from quant_signal.application.playbook_ledger import MAX_RECORD_LIMIT, PlaybookLedger
-from quant_signal.application.playbook_ports import DebateService, DebateUnavailable
+from quant_signal.application.playbook_ports import (
+    DebateLimitReached,
+    DebateService,
+    DebateUnavailable,
+)
 from quant_signal.application.ports import QuantRepository
 from quant_signal.application.stocks import StockNotFound, normalize_listed_symbol
-from quant_signal.application.user_auth import utcnow
+from quant_signal.application.user_auth import seconds_until_quota_reset, utcnow
 from quant_signal.domain.etf import is_etf_symbol
 from quant_signal.domain.playbook import (
     Book,
@@ -66,6 +71,14 @@ def _debate_service() -> DebateService:
     return module.create_debate_service()
 
 
+async def _stop_debates() -> None:
+    """End the running debates of this process, so each stores its failure and refunds. The
+    module is looked up, not loaded: without it nothing can be running."""
+    stop = getattr(sys.modules.get(DEBATE_MODULE), "stop_runs", None)
+    if stop is not None:
+        await stop()
+
+
 def _google_user(principal: Principal) -> UUID:
     if principal.kind != "user" or principal.user is None:
         raise HTTPException(status_code=403, detail="請先以 Google 帳號登入才能追蹤持股")
@@ -101,6 +114,17 @@ async def _listed_symbol(repository: QuantRepository, user_id: UUID, raw: str) -
 
 
 def install_playbook(app, get_repository: Callable) -> None:
+    old_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(application):
+        async with old_lifespan(application):
+            try:
+                yield
+            finally:
+                await _stop_debates()
+
+    app.router.lifespan_context = lifespan
     router = APIRouter(
         prefix="/api/v1/playbook",
         dependencies=[Depends(require_principal), Depends(_require_enabled)],
@@ -240,6 +264,13 @@ def install_playbook(app, get_repository: Callable) -> None:
         except DebateUnavailable as exc:
             await refund()
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except DebateLimitReached as exc:
+            await refund()
+            raise HTTPException(
+                status_code=429,
+                detail=str(exc),
+                headers={"Retry-After": str(seconds_until_quota_reset(utcnow()))},
+            ) from exc
         except Exception:
             await refund()
             raise

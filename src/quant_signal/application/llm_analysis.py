@@ -601,6 +601,7 @@ def validate_llm_output[ModelT: BaseModel](model: type[ModelT], payload: object)
 # Server-side fallback: when a safety classifier declines a request, the API re-runs
 # it on a fallback model inside the same call instead of returning a refusal.
 ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+ANTHROPIC_CONNECT_SECONDS = 10.0
 
 
 class AnthropicClient:
@@ -627,7 +628,8 @@ class AnthropicClient:
         self.max_tokens = max_tokens
         self._client = client or anthropic.AsyncAnthropic(
             api_key=api_key,
-            timeout=timeout_seconds,
+            # Only connecting is cut short: a long answer keeps the whole time.
+            timeout=anthropic.Timeout(timeout_seconds, connect=ANTHROPIC_CONNECT_SECONDS),
             max_retries=2,
         )
 

@@ -201,6 +201,7 @@ uv run python scripts/playbook_crosscheck.py compare --site ./site --setup chips
 |---|---|---|
 | `PLAYBOOK_ENABLED` | `true` | 關掉後 API 回 503、不記帳、不算統計。api、mcp、worker（算統計）、quotes（每日流程）都要一致 |
 | `PLAYBOOK_DEBATE_ENABLED` | `false` | 正反辯論，第二階段 |
+| `PLAYBOOK_DEBATE_DAILY_CAP` | `150` | 全站每天（台北時間）最多啟動幾場辯論，失敗的也算；`0` 表示不能啟動新的 |
 | `PLAYBOOK_MAX_HOLDINGS` | `50` | 每位使用者最多標記幾檔持股。compose 沒有傳這個變數，要改得先加到 api 的 environment |
 | `ADVICE_REVIEW_ENABLED` | `true` | 只管 AI 成績單；關掉不影響進出場紀錄 |
 
@@ -217,14 +218,22 @@ uv run python scripts/playbook_crosscheck.py compare --site ./site --setup chips
    以「請告訴我」這類請求開頭的也略過；句尾的媒體名稱會去掉，見 `news_matching.display_headline`）。
    結論是「資料不足」的股票不能辯論：`evidence()` 在扣額度之前就拒絕，API 回 409。
 2. 同一把鍵（股票、資料日、證據雜湊、`PROMPT_VERSION`、模型）已有結果或正在跑，就直接回那一份。
-   超過 10 分鐘的 `running` 視為中斷，可重新啟動。
-   讀取時會比對證據雜湊：資料或規則結論更新後，舊辯論不再顯示、可以重新辯；剛好跨到更新的那一場
-   在結束後 10 分鐘內仍讀得到，總結開頭會註明是依較早的資料。
-3. 扣 `llm` 額度後在背景執行，用自己的資料庫 session，關頁也會完成；整體上限 9 分鐘。
+   超過 300 秒的 `running` 視為中斷，可重新啟動。
+3. 先看全站當日上限（`PLAYBOOK_DEBATE_DAILY_CAP`，台北時間換日，失敗的也算一次）：到了回 429、不扣額度。
+   再扣 `llm` 額度，然後在背景執行，用自己的資料庫 session，關頁也會完成。
+   單次模型呼叫上限 75 秒（逾時照樣重試一次），整體上限 240 秒。
 4. `arguing`：多方與空方並行。`checking`：程式查核，沒過的那一方重試一次。
-   `judging`：裁判只看通過的論點，也最多重試一次，兩次取較完整的一份。正常 3 次模型呼叫，最多 6 次。
-5. 額度不足或模型未設定時沒有真的跑，不會留下看得到的失敗紀錄。
-   其他失敗（含逾時、中斷）都記 `failed`、附一句中文原因，並退回額度一次。
+   `judging`：裁判只看通過的論點，也最多重試一次，兩次取較完整的一份；模型服務出錯時等 4 秒再重試。
+   正常 3 次模型呼叫，最多 6 次。裁判作業期間，API 的 `preview` 先給雙方查核過的論點（還沒有裁定）。
+5. 額度不足、到達全站上限或模型未設定時沒有真的跑，不會留下看得到的失敗紀錄。
+   其他失敗（含逾時、重新部署時的正常關機）都記 `failed`、附一句中文原因，並退回額度一次。
+   寫資料庫失敗會再試兩次；中途階段仍寫不進去就略過（只影響進度顯示），最後結果寫不進去才算失敗。
+
+讀取（`GET`）的順序：正在跑的 → 符合目前資料的結果 → 10 分鐘內的失敗 → 最近一份完成的結果。
+**完成的結果不會因為資料更新而消失**（2026-12 之前的版本會）：證據、`PROMPT_VERSION` 或模型和現在不同時，
+仍回那一份並標 `outdated: true`，`changes` 由程式列出之後變了什麼（規則結論、大盤狀態、引用過的名次、收盤價，
+`application/playbook_debate_changes.py`）。這時 `POST` 會用目前的資料開新的一場。
+較早存的結果沒有當天的規則結論（`payload.rule`），會明說無法比較。
 
 ### 6.2 送給模型的內容與角色分工
 
@@ -291,9 +300,11 @@ uv run python scripts/playbook_crosscheck.py compare --site ./site --setup chips
 
 狀態、階段、結果（`payload`）、秒數、錯誤，以及 `tokens`：每次呼叫的步驟、模型、輸入與輸出
 token（伺服器沒回報時是 `null`）、合計、重試次數、雙方通過／退回／刪除／重複的條數、不合格原因。
+同一把鍵失敗後重跑時，之前各次的次數與 token 累計在 `tokens.earlier`，不會被蓋掉。
 結果裡的 `rule` 是當時的規則結論（狀態、標題、收盤、大盤狀態），之後才能依狀態統計裁判的意見；
 v2 以前的紀錄沒有這一欄，也沒有 `max_verdict` 與 `ceiling_note`，仍可讀取。
-重啟造成的中斷（程序直接結束）不會退額度，只能重新啟動。
+`judging` 階段的 `payload` 暫存雙方論點；失敗時清空。
+程序被強制結束（SIGKILL、主機當機）時不會退額度，只能等 300 秒後重新啟動。
 
 ### 6.5 試跑量成本
 
@@ -323,7 +334,7 @@ DATABASE_URL=... uv run python scripts/playbook_debate_trial.py --as-of 2026-10-
    截斷時要調高。
 3. api 服務設 `PLAYBOOK_DEBATE_ENABLED=true`。關閉時 API 回 503，其他功能不受影響。
 
-改提示詞時把 `PROMPT_VERSION` 加一版，舊結果才不會被沿用。
+改提示詞時把 `PROMPT_VERSION` 加一版，舊結果才會標成 `outdated`、可以重新辯。
 
 ### 6.7 擋不住的
 
