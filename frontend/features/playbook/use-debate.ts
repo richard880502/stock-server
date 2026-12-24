@@ -13,8 +13,11 @@ export const CLOSED_DETAIL = "辯論功能尚未開放";
 
 /** Why a request could not be served; each kind has its own text on screen. */
 export type DebateProblem = {
-  /** "checking": the start got no usable answer, and one read is finding out whether it runs. */
-  kind: "closed" | "quota" | "llm" | "unavailable" | "checking" | "other";
+  /**
+   * "checking": the start got no usable answer, and one read is finding out whether it runs.
+   * "unknown": that read failed too.
+   */
+  kind: "closed" | "quota" | "llm" | "unavailable" | "checking" | "unknown" | "other";
   message: string;
 };
 
@@ -71,11 +74,14 @@ export function problemOf(error: unknown): DebateProblem {
   return { kind: "other", message };
 }
 
-/** Whether `next` is the run a start asked for, not a debate that was already there before it. */
+/**
+ * Whether `next` answers a start: a run in progress (restarting one that is still going gives the
+ * same run back), or a finished one that was not there before.
+ */
 const startedSince = (next: PlaybookDebate | null, before: PlaybookDebate | null): boolean =>
   next !== null &&
-  (next.id !== before?.id || next.started_at !== before.started_at) &&
-  (next.status === "running" || !next.outdated);
+  (next.status === "running" ||
+    ((next.id !== before?.id || next.started_at !== before.started_at) && !next.outdated));
 
 /** One stock's debate: a GET on connect, a POST only on `start`, polling while it runs. */
 export function createDebateStore(
@@ -124,7 +130,13 @@ export function createDebateStore(
       const debate = await calls.get(symbol, request.signal);
       if (mine !== epoch) return;
       onOpen(true);
-      set({ open: true, loaded: true, debate, loadError: null });
+      set({
+        open: true,
+        loaded: true,
+        debate,
+        loadError: null,
+        problem: state.problem?.kind === "unknown" ? null : state.problem,
+      });
       follow(debate);
     } catch (error) {
       if (mine !== epoch) return;
@@ -182,9 +194,21 @@ export function createDebateStore(
           // proxy's 502) can hide a run that was paid for. One read tells; never a second POST.
           const before = state.debate;
           request = new AbortController();
-          const found = await calls.get(symbol, request.signal).catch(() => null);
+          let found: PlaybookDebate | null = null;
+          let answered = true;
+          try {
+            found = await calls.get(symbol, request.signal);
+          } catch {
+            answered = false;
+          }
           if (mine !== epoch) return;
-          set({ debate: found ?? before, loaded: state.loaded || found !== null, problem: startedSince(found, before) ? null : problem });
+          // Only an answer can tell that nothing started.
+          const unsettled: DebateProblem = answered ? problem : { ...problem, kind: "unknown" };
+          set({
+            debate: found ?? before,
+            loaded: state.loaded || found !== null,
+            problem: startedSince(found, before) ? null : unsettled,
+          });
         }
         // Restarting a timed-out run stopped its polling; without this it would look stuck.
         follow(state.debate);

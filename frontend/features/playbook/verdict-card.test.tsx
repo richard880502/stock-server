@@ -35,6 +35,14 @@ describe("VerdictCard", () => {
     expect(out).toContain(verdict.disclaimer);
   });
 
+  it("does not count zero days left on the last day the list is valid", () => {
+    const on = (sessions_left: number) =>
+      html({ ...VERDICTS.enter, entry: { ...VERDICTS.enter.entry, sessions_left } });
+    expect(on(2)).toContain("還剩 2 個交易日");
+    expect(on(0)).toContain("有效到 12/25（最後一個有效日）");
+    expect(on(0)).not.toContain("還剩 0");
+  });
+
   it.each(Object.values(VERDICTS).filter((verdict) => verdict.odds === null))(
     "shows no win rate without odds: $symbol $odds_state",
     (verdict) => {

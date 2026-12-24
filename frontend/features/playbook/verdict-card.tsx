@@ -117,7 +117,8 @@ export function VerdictCard({
         {entry.valid_until && (
           <p className="note">
             有效到 {shortDate(entry.valid_until)}
-            {entry.sessions_left !== null && `，還剩 ${entry.sessions_left} 個交易日`}
+            {entry.sessions_left !== null &&
+              (entry.sessions_left === 0 ? "（最後一個有效日）" : `，還剩 ${entry.sessions_left} 個交易日`)}
           </p>
         )}
       </Section>

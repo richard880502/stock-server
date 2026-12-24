@@ -18,9 +18,11 @@ import {
   claimsTitle,
   INSUFFICIENT,
   NO_CLAIM,
+  NONE_ADOPTED,
   NOT_FINISHED,
   NOT_RULED,
   relabel,
+  RERUN_FAILED,
   RESTART_LABEL,
   RETURNED,
   SEE_CARD,
@@ -28,6 +30,7 @@ import {
   START_LABEL,
   statusText,
   TIMED_OUT,
+  viewLabel,
 } from "./debate-text";
 import {
   DEBATE_DONE,
@@ -112,9 +115,9 @@ describe("DebatePanel", () => {
   });
 
   it("counts every ruling in the fold's title", () => {
-    expect(claimsTitle(DEBATE_V3.result!)).toBe("看全部 4 條論點（空方 1 成立、1 退回；多方 1 成立、1 薄弱）");
+    expect(claimsTitle(DEBATE_V3.result!)).toBe("看全部 4 條論點（空方：1 條成立、1 條退回；多方：1 條成立、1 條薄弱）");
     const none = { claims: [], strongest: null, concede: null, note: null };
-    expect(claimsTitle({ bull: none, bear: result.bear })).toBe("看全部 2 條論點（空方 1 成立、1 退回；多方沒有論點）");
+    expect(claimsTitle({ bull: none, bear: result.bear })).toBe("看全部 2 條論點（空方：1 條成立、1 條退回；多方沒有論點）");
   });
 
   it("folds a returned claim but keeps its reason and failed check to open", () => {
@@ -128,6 +131,18 @@ describe("DebatePanel", () => {
     const empty = { claims: [], strongest: null, concede: null, note: null };
     const out = renderToStaticMarkup(<DebateResultView result={{ ...result, bear: empty }} />);
     expect(out).toContain(NO_CLAIM);
+  });
+
+  it("does not say that nothing passed the check when the judge adopted none of it", () => {
+    const claims = result.bear.claims.map((claim) =>
+      claim.status === "accepted" ? { ...claim, verdict: "rejected" as const } : claim,
+    );
+    const bear = { ...result.bear, claims, strongest: null };
+    const out = renderToStaticMarkup(<DebateResultView result={{ ...result, bear }} />);
+    expect(out).toContain(NONE_ADOPTED);
+    expect(out).not.toContain(NO_CLAIM);
+    const returned = { ...bear, claims: claims.filter((claim) => claim.status === "returned") };
+    expect(renderToStaticMarkup(<DebateResultView result={{ ...result, bear: returned }} />)).toContain(NO_CLAIM);
   });
 
   it("keeps the judge's reason and adds why the program lowered the ruling", () => {
@@ -157,6 +172,21 @@ describe("DebatePanel", () => {
     ["unavailable", INSUFFICIENT],
   ] as const)("shows the server's own words for %s, with nothing added", (kind, message) => {
     expect(html({ problem: { kind, message } })).toContain(`role="alert">${message}</p>`);
+  });
+
+  it("lets the reader try again after a full quota, which may have reset since", () => {
+    const button = (kind: "quota" | "closed") =>
+      html({ problem: { kind, message: "明天再試。" } }).match(/<button[^>]*pbd-start[^>]*>/)?.[0];
+    expect(button("quota")).toBeDefined();
+    expect(button("quota")).not.toContain("disabled");
+    expect(button("closed")).toContain("disabled");
+  });
+
+  it("does not claim that nothing was sent when it cannot know, and offers to look again", () => {
+    const out = html({ problem: { kind: "unknown", message: "Failed to fetch" } });
+    expect(out).toContain("還不確定辯論有沒有開始");
+    expect(out).not.toContain("沒有送出");
+    expect(out).toContain(">再查一次</button>");
   });
 
   it("leaves what happened to the quota to the server's reason", () => {
@@ -210,7 +240,7 @@ describe("the rule conclusion", () => {
 describe("an outdated debate", () => {
   it("says what changed and offers a new one, above the result", () => {
     const out = html({ debate: DEBATE_OUTDATED }, VERDICTS.enter);
-    const order = ["當時的規則結論：", "這是 12/23 的辯論，資料已更新", ...DEBATE_OUTDATED.changes!, RESTART_LABEL, "同意當時的規則結論", "空方最強理由"];
+    const order = ["當時的規則結論：", "這是 12/23 的辯論，之後有更新", ...DEBATE_OUTDATED.changes!, RESTART_LABEL, "同意當時的規則結論", "空方最強理由"];
     // The status line names the view too: look for it from the result on.
     const at = order.map((text) => out.indexOf(text, text.startsWith("同意") ? out.indexOf("裁判附註") : 0));
     expect(at.every((index) => index >= 0)).toBe(true);
@@ -218,6 +248,23 @@ describe("an outdated debate", () => {
     expect(out).not.toContain("再看不用額度");
     // Today's conclusion is only in the list of changes, never shown as the debated one.
     expect(out).not.toContain("可進場</span>");
+  });
+
+  it("stays readable after a new run failed, with the reason", () => {
+    const error = "辯論失敗，額度已退回。";
+    const out = html({ debate: { ...DEBATE_OUTDATED, error } });
+    for (const text of [`${RERUN_FAILED}${error}`, ...DEBATE_OUTDATED.changes!, "空方最強理由", RESTART_LABEL]) {
+      expect(out).toContain(text);
+    }
+    expect(html({ debate: DEBATE_FAILED })).not.toContain(RERUN_FAILED);
+  });
+
+  it("does not say what the judge agreed with when the conclusion was not stored", () => {
+    expect(viewLabel("agree", null, true)).toBe("裁判當時沒有提出異議");
+    expect(viewLabel("agree", "wait", true)).toBe("同意當時的規則結論");
+    const out = html({ debate: { ...DEBATE_OUTDATED_V2, result: { ...result, view: "agree" } } }, VERDICTS.notListed);
+    expect(out).toContain("上次辯論：裁判當時沒有提出異議（");
+    expect(out).not.toContain("同意當時的規則結論");
   });
 
   it("does not put today's conclusion on a debate that stored none", () => {
@@ -244,7 +291,7 @@ describe("while running", () => {
 });
 
 describe("statusText", () => {
-  const text = (patch: Partial<DebateControl>) => statusText(control(patch), null);
+  const text = (patch: Partial<DebateControl>) => statusText(control(patch), patch.debate?.result?.rule?.status ?? null);
   it.each([
     [{ loaded: false }, "讀取辯論結果中…"],
     [{ sending: true }, "送出中…"],
@@ -291,6 +338,33 @@ describe("a quoted headline", () => {
   it("opens the same note as a number", () => {
     const out = renderToStaticMarkup(<DebateResultView result={DEBATE_V3.result!} defaultOpen="B2.text.1" />);
     for (const text of ['role="note"', "示例財經網", "2026-12-22"]) expect(out).toContain(text);
+  });
+});
+
+describe("a text fact", () => {
+  const summary = (text: string) => {
+    const fact = {
+      ...result.facts[0],
+      id: "market.confirm_rule",
+      value: text,
+      text,
+    };
+    return renderToStaticMarkup(
+      <DebateResultView
+        result={{ ...result, summary: [{ text, fact_id: fact.id }, { text: "，目前還差一截。", fact_id: null }], facts: [fact] }}
+      />,
+    );
+  };
+
+  it("that is a whole sentence stays in the text around it", () => {
+    const rule = "站上均線後，要連續 3 日收盤在均線上才轉為可進場";
+    const out = summary(rule);
+    expect(out).toContain(`${rule}<button type="button" class="pbd-source" aria-expanded="false">來源</button>`);
+    expect(out).not.toContain(`>${rule}</button>`);
+  });
+
+  it("that is short stays a button", () => {
+    expect(summary("空手")).toContain('class="pbd-num" aria-expanded="false">空手</button>');
   });
 });
 

@@ -10,7 +10,10 @@ export const NOT_STARTED = "這檔還沒有辯論；開始後通常約 20 秒。
 export const TIMED_OUT = "等了超過 4 分鐘還沒完成，先停止自動更新。";
 export const SLOWER = "比平常久，仍在等模型回覆";
 export const NOT_FINISHED = "這次辯論沒有完成。";
+/** Goes before the reason when the newest run failed and an earlier debate is still shown. */
+export const RERUN_FAILED = "剛才重新辯論沒有完成：";
 export const NO_CLAIM = "這一方提不出通過查核的理由。";
+export const NONE_ADOPTED = "這一方通過查核的論點都沒有被採用，原因在逐條論點裡。";
 export const RETURNED = "引用不符，已退回";
 export const NOT_RULED = "裁判還沒裁定";
 export const INSUFFICIENT = "名單資料還不齊，補齊後再辯比較有用。";
@@ -25,6 +28,8 @@ const VIEW_LABEL: Record<DebateView, string> = {
 export function viewLabel(view: DebateView, status: PlaybookStatus | null, outdated = false): string {
   if (view !== "agree") return VIEW_LABEL[view];
   if (status === "not_listed") return "規則對這檔沒有進場結論";
+  // Older rows did not store the conclusion, and there may have been none to agree with.
+  if (outdated && status === null) return "裁判當時沒有提出異議";
   return outdated ? "同意當時的規則結論" : VIEW_LABEL.agree;
 }
 
@@ -40,6 +45,7 @@ export const PROBLEM_TEXT: Record<DebateProblem["kind"], (message: string) => st
   llm: () => "LLM 尚未設定，目前無法辯論；沒有扣額度。",
   unavailable: (message) => message,
   checking: () => "沒有收到回覆，正在確認辯論有沒有開始…",
+  unknown: () => "沒有收到回覆，還不確定辯論有沒有開始；連線恢復後請按「再查一次」。",
   other: (message) => `沒有送出：${message}`,
 };
 
@@ -72,11 +78,11 @@ function tally(name: SideName, side: DebateSide): string {
   if (side.claims.length === 0) return `${name}沒有論點`;
   const count = (test: (claim: DebateSide["claims"][number]) => boolean, label: string) => {
     const n = side.claims.filter(test).length;
-    return n > 0 ? [`${n} ${label}`] : [];
+    return n > 0 ? [`${n} 條${label}`] : [];
   };
   const accepted = (verdict: RulingVerdict | null) => (claim: DebateSide["claims"][number]) =>
     claim.status === "accepted" && claim.verdict === verdict;
-  return `${name} ${[
+  return `${name}：${[
     ...count(accepted("stands"), RULING_LABEL.stands),
     ...count(accepted("weak"), RULING_LABEL.weak),
     ...count(accepted("rejected"), RULING_LABEL.rejected),

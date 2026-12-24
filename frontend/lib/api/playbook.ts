@@ -466,6 +466,7 @@ export type PlaybookDebate = {
   started_at: string;
   finished_at: string | null;
   seconds: number | null;
+  /** Why it failed; on an outdated debate, why the run after it failed a moment ago. */
   error: string | null;
   result: DebateResult | null;
   /** The debate is about earlier evidence, or an earlier debate format. */

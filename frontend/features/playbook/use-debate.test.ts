@@ -144,7 +144,6 @@ describe("a lost reply to a start", () => {
   });
 
   it.each([
-    ["the read fails too", [DEBATE_FAILED, new Error("斷線")]],
     ["the failed run from before is all there is", [DEBATE_FAILED]],
     ["the outdated debate from before is all there is", [DEBATE_OUTDATED]],
   ])("keeps the reason when %s", async (_name, answers) => {
@@ -153,6 +152,29 @@ describe("a lost reply to a start", () => {
     const before = store.getSnapshot().debate;
     await store.start();
     expect(store.getSnapshot()).toMatchObject({ problem: { kind: "other" }, debate: before });
+  });
+
+  it("does not claim that nothing was sent when the read fails too", async () => {
+    const { store, post } = storeFor([DEBATE_FAILED, new Error("斷線"), DEBATE_RUNNING], lose);
+    await store.connect();
+    await store.start();
+    expect(store.getSnapshot()).toMatchObject({ problem: { kind: "unknown" }, debate: DEBATE_FAILED });
+    await store.refresh();
+    expect(store.getSnapshot()).toMatchObject({ problem: null, debate: { status: "running" } });
+    expect(post).toHaveBeenCalledTimes(1);
+    store.disconnect();
+  });
+
+  it("forgets its doubt once polling an earlier run answers", async () => {
+    const { store, get } = storeFor([DEBATE_RUNNING], lose);
+    await store.connect();
+    await vi.advanceTimersByTimeAsync(POLL_LIMIT_MS + POLL_MS);
+    get.mockRejectedValueOnce(new Error("斷線"));
+    await store.start();
+    expect(store.getSnapshot().problem?.kind).toBe("unknown");
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(store.getSnapshot()).toMatchObject({ problem: null, debate: { status: "running" } });
+    store.disconnect();
   });
 
   it.each([new RateLimitError("額滿"), new ApiError("不齊", 409)])("does not ask after a clear refusal: %s", async (error) => {
@@ -185,7 +207,7 @@ describe("a refused start", () => {
     expect(store.getSnapshot()).toMatchObject({ open: true, sending: false, problem: { kind: "quota" } });
   });
 
-  it("keeps following a timed-out run whose restart was refused", async () => {
+  it("keeps following a timed-out run whose restart got no answer", async () => {
     const { store, get } = storeFor([DEBATE_RUNNING], async () => {
       throw new Error("斷線");
     });
@@ -193,7 +215,7 @@ describe("a refused start", () => {
     await vi.advanceTimersByTimeAsync(POLL_LIMIT_MS + POLL_MS);
     expect(store.getSnapshot().timedOut).toBe(true);
     await store.start();
-    expect(store.getSnapshot()).toMatchObject({ timedOut: false, problem: { kind: "other" } });
+    expect(store.getSnapshot()).toMatchObject({ timedOut: false, problem: null, debate: { status: "running" } });
     get.mockResolvedValue(DEBATE_FAILED);
     await vi.advanceTimersByTimeAsync(POLL_MS);
     expect(store.getSnapshot().debate?.status).toBe("failed");

@@ -21,9 +21,11 @@ import {
   claimsTitle,
   INSUFFICIENT,
   NO_CLAIM,
+  NONE_ADOPTED,
   NOT_RULED,
   PROBLEM_TEXT,
   relabel,
+  RERUN_FAILED,
   RESTART_LABEL,
   RETURNED,
   RULING_LABEL,
@@ -65,6 +67,9 @@ type FactControls = {
 
 const FactContext = createContext<FactControls>({ facts: new Map(), labels: new Map(), openKey: null, toggle: () => {} });
 
+/** A quoted text fact longer than this is a sentence (market.confirm_rule), not a value. */
+const LONG_FACT_CHARS = 12;
+
 /** Text whose numbers are buttons showing where each came from. */
 function Parts({ parts, at }: { parts: TextPart[]; at: string }) {
   const controls = useContext(FactContext);
@@ -73,18 +78,18 @@ function Parts({ parts, at }: { parts: TextPart[]; at: string }) {
     if (!fact) return <span key={index}>{part.fact_id ? part.text : relabel(part.text, controls.labels)}</span>;
     const key = `${at}.${index}`;
     const open = controls.openKey === key;
-    // A button cannot wrap with the sentence around it, so a headline stays plain text.
-    const headline = fact.id.startsWith("news.");
+    // A button cannot wrap with the sentence around it, so a headline or a sentence stays plain text.
+    const prose = fact.id.startsWith("news.") || (typeof fact.value === "string" && part.text.length > LONG_FACT_CHARS);
     return (
       <span key={index}>
-        {headline && part.text}
+        {prose && part.text}
         <button
           type="button"
-          className={headline ? "pbd-source" : "pbd-num"}
+          className={prose ? "pbd-source" : "pbd-num"}
           aria-expanded={open}
           onClick={(event) => controls.toggle(key, event.currentTarget)}
         >
-          {headline ? "來源" : part.text}
+          {prose ? "來源" : part.text}
         </button>
         {open && (
           <span className="pbd-fact" role="note">
@@ -208,6 +213,7 @@ const SIDE_MEANS: Record<SideName, string> = { 空方: "看壞或保留", 多方
 function Strongest({ name, side }: { name: SideName; side: DebateSide }) {
   const title = `${name}最強理由（${SIDE_MEANS[name]}）`;
   const claim = strongestOf(side);
+  const passed = side.claims.some((item) => item.status === "accepted");
   return (
     <section className="pbd-block" aria-label={title}>
       <h4>{title}</h4>
@@ -217,7 +223,7 @@ function Strongest({ name, side }: { name: SideName; side: DebateSide }) {
           <Parts parts={claim.parts} at={`${claim.id}.text`} />
         </p>
       ) : (
-        <p className="note">{side.note ?? NO_CLAIM}</p>
+        <p className="note">{side.note ?? (passed ? NONE_ADOPTED : NO_CLAIM)}</p>
       )}
     </section>
   );
@@ -330,7 +336,7 @@ function Outdated({ debate }: { debate: PlaybookDebate }) {
   const changes = debate.changes ?? [];
   return (
     <div className="pbd-notice">
-      <p>這是 {shortDate(debate.as_of)} 的辯論，資料已更新</p>
+      <p>這是 {shortDate(debate.as_of)} 的辯論，之後有更新</p>
       {changes.length > 0 && (
         <ul className="pb-bullets">
           {changes.map((change) => (
@@ -362,7 +368,8 @@ export function DebatePanel({
   const outdated = result !== null && debate?.outdated === true;
   // Today's conclusion says nothing about an earlier debate; only a stored one does.
   const about: RuleConclusion | null = result?.rule ?? (outdated ? null : rule);
-  const blocked = problem?.kind === "closed" || problem?.kind === "quota";
+  // Not on "quota": the limit resets while the tab stays open, and a refusal costs nothing.
+  const blocked = problem?.kind === "closed";
   const insufficient = rule?.status === "insufficient";
   const canStart = loaded && (!result || outdated) && (!running || timedOut);
   return (
@@ -380,8 +387,9 @@ export function DebatePanel({
         </p>
       )}
       {/* Only the server knows whether the quota came back, so its reason is shown as it is. */}
-      {debate?.status === "failed" && debate.error && (
+      {debate?.error && (debate.status === "failed" || outdated) && (
         <p className="pbd-notice" role="alert">
+          {outdated && RERUN_FAILED}
           {debate.error}
         </p>
       )}
@@ -392,7 +400,7 @@ export function DebatePanel({
         </p>
       )}
       <div className="pb-actions">
-        {((running && timedOut) || (loadError && !running)) && (
+        {((running && timedOut) || (loadError && !running) || problem?.kind === "unknown") && (
           <button type="button" className="button small" onClick={refresh}>
             再查一次
           </button>
