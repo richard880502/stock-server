@@ -16,6 +16,7 @@ import re
 import unicodedata
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
+from typing import Literal
 
 from quant_signal.domain.playbook import (
     CheckResult,
@@ -33,6 +34,7 @@ from quant_signal.domain.playbook import (
 )
 
 Facts = Mapping[str, Fact]
+Side = Literal["bull", "bear"]
 
 _PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z0-9_.]+)\s*\}\}")
 
@@ -255,6 +257,15 @@ _ASKED = re.compile("難道|豈|為何|什麼|怎|哪裡|誰|並非|絕非|不�
 _CITES_RULE = re.compile("規則(?:的做法|條件|要求|規定|會|在|只)[^,。;!?]*$")
 _HEADLINE_TARGET = re.compile(f"[上下]看|喊[到上至]|評等|目標[^{_CLAUSE_END}]{{0,8}}[0-9]")
 
+# "All the numbers are worse": a judge compares a few numbers, and one that is not worse makes
+# the sentence false. Only looked for in rulings. Saying that none was tested is no comparison.
+_SWEEPING = re.compile(
+    f"(?:各項|各個|每項|每一項|所有|全部)的?(?:歷史)?(?:數字|數據|統計|指標|表現)"
+    f"(?![^{_CLAUSE_END}]{{0,8}}(?:未經|未曾|沒有?經?過?(?:回測|測試|驗證)))"
+    f"[^{_CLAUSE_END}]{{0,12}}?(?:都|均|皆|仍|全)"
+    "|(?:全面|處處|樣樣|各方面都)(?:優於|不如|劣於|勝過|落後|領先|高於|低於|較)"
+)
+
 # Simplified characters that would hide a unit, a numeral or a banned word (scan only).
 _FOLD = str.maketrans(
     "个块档张点笔亿万両两倆涨跌赚赔赢稳证标价损险应该当议买卖进场单仓码连阳阴红时达无风绝对铁势"
@@ -269,7 +280,7 @@ _SENTENCE = re.compile(r"[^。！？；!?;\n]*[。！？；!?;\n]|[^。！？；
 _VERDICT_ORDER: dict[str, int] = {"rejected": 0, "weak": 1, "stands": 2}
 CEILING_REASONS: dict[str, str] = {
     "rejected": "只引用回測顯示沒有用的數據，程式判定不採用。",
-    "weak": "只引用新聞或沒有回測驗證過的數據，程式判定最高只能算薄弱。",
+    "weak": "沒有引用支持這一方、又經過回測驗證的數據，程式判定最高只能算薄弱。",
 }
 
 
@@ -465,21 +476,43 @@ def evaluate_check(check: ComparisonDraft, facts: Facts) -> CheckResult | str:
     )
 
 
-def _basis(fact_id: str, facts: Facts) -> str:
+# Quoted beside other facts to compare or date them; by themselves they support nothing.
+_NEUTRAL_FACTS = ("price.close", "rule.", "entry.")
+_RANK = "stock.rank."
+# What the rule card already says of every stock of a list.
+_ON_THE_CARD = ("market.", "odds")
+
+
+def _supports(fact: Fact, facts: Facts, side: Side | None) -> bool:
+    """Whether a graded fact says something for ``side``: a risk flag has to be raised, and a
+    rank counts for the bull inside the list and for the bear outside it."""
+    if fact.grade == "risk_only":
+        return fact.value is True or fact.id == "risk.days_to_ex"
+    if side is not None and fact.id.startswith(_RANK):
+        limit = facts.get(f"rule.top_n.{fact.id.removeprefix(_RANK)}")
+        return limit is not None and (fact.value <= limit.value) == (side == "bull")
+    return True
+
+
+def _basis(fact_id: str, facts: Facts, side: Side | None) -> str:
     """How well founded a quoted fact is. The rule's own inputs and its replayed statistics
     (``in_stats``) are what the win rate was computed with, so they are not "untested" even
     though nobody graded them one by one."""
     if fact_id.startswith("news."):
         return "news"
+    if fact_id.startswith(_NEUTRAL_FACTS):
+        return "neutral"
     fact = facts[fact_id]
+    if not _supports(fact, facts, side):
+        return "untested"
     if fact.grade == "untested" and fact.in_stats:
         return "in_rule"
     return fact.grade
 
 
-def ceiling(fact_ids: Collection[str], facts: Facts) -> RulingVerdict:
-    """The best verdict a claim resting on these facts may get."""
-    grades = {_basis(fact_id, facts) for fact_id in fact_ids}
+def ceiling(fact_ids: Collection[str], facts: Facts, side: Side | None = None) -> RulingVerdict:
+    """The best verdict a claim of ``side`` resting on these facts may get."""
+    grades = {_basis(fact_id, facts, side) for fact_id in fact_ids} - {"neutral"}
     if grades == {"tested_useless"}:
         return "rejected"
     if grades <= {"tested_useless", "news", "untested"}:
@@ -487,12 +520,24 @@ def ceiling(fact_ids: Collection[str], facts: Facts) -> RulingVerdict:
     return "stands"
 
 
-def _claim_ceiling(in_text: list[str], used: list[str], facts: Facts) -> RulingVerdict:
+def _claim_ceiling(
+    in_text: list[str], used: list[str], facts: Facts, side: Side | None
+) -> RulingVerdict:
     """What the sentence itself quotes decides. Checks and the "facts" list are only named
     beside it, so they never lift it; a sentence that quotes nothing gets the lowest of them."""
     if in_text:
-        return ceiling(in_text, facts)
-    return min((ceiling([f], facts) for f in used), key=_VERDICT_ORDER.__getitem__)
+        return ceiling(in_text, facts, side)
+    return min((ceiling([f], facts, side) for f in used), key=_VERDICT_ORDER.__getitem__)
+
+
+def _only_on_the_card(draft: ClaimDraft) -> bool:
+    """Whether a claim rests on the market or the list's record alone and so says nothing of
+    this stock. The close, thresholds and dates beside them do not make it about the stock."""
+    ids = placeholder_ids(draft.text) or [
+        *draft.facts, *(f for check in draft.checks for f in (check.left, check.right) if f)
+    ]
+    ids = [fact_id for fact_id in ids if not fact_id.startswith(_NEUTRAL_FACTS)]
+    return bool(ids) and all(fact_id.startswith(_ON_THE_CARD) for fact_id in ids)
 
 
 def cap(verdict: RulingVerdict, limit: RulingVerdict) -> RulingVerdict:
@@ -513,6 +558,7 @@ class CheckedSide:
     concede_draft: ConcessionDraft | None = None
     strongest: str | None = None  # the model's id of an accepted claim
     dropped: int = 0
+    repeated: int = 0  # further claims on the market or the record alone, left out silently
     reasons: list[str] = field(default_factory=list)
 
     @property
@@ -520,7 +566,9 @@ class CheckedSide:
         return [item for item in self.claims if item.claim.status == "accepted"]
 
 
-def check_claim(draft: ClaimDraft, facts: Facts) -> tuple[CheckedClaim | None, list[str]]:
+def check_claim(
+    draft: ClaimDraft, facts: Facts, side: Side | None = None
+) -> tuple[CheckedClaim | None, list[str]]:
     reasons = scan_text(draft.text, facts)
     reasons += [f"unknown fact id '{f}' in facts" for f in draft.facts if f not in facts]
     results: list[CheckResult] = []
@@ -537,31 +585,48 @@ def check_claim(draft: ClaimDraft, facts: Facts) -> tuple[CheckedClaim | None, l
         reasons.append("claim cites no fact — use a {{fact_id}} placeholder")
     if reasons:
         return None, _unique(reasons)
+    limit = _claim_ceiling(in_text, used, facts, side)
+    accepted = all(result.holds for result in results)
     claim = DebateClaim(
         id=draft.id,
         parts=substitute(draft.text, facts),
         checks=results,
         fact_ids=used,
-        status="accepted" if all(result.holds for result in results) else "returned",
+        status="accepted" if accepted else "returned",
+        max_verdict=limit if accepted else None,
     )
-    return CheckedClaim(draft, claim, _claim_ceiling(in_text, used, facts)), []
+    return CheckedClaim(draft, claim, limit), []
 
 
-def check_side(output: DebaterOutput, facts: Facts) -> CheckedSide:
+def check_side(output: DebaterOutput, facts: Facts, of: Side | None = None) -> CheckedSide:
+    """``of``: whose claims these are. One claim on the market or the record alone is kept (an
+    accepted one before a returned one); further ones go without a reason, so they cost no retry."""
     side = CheckedSide()
     seen: set[str] = set()
+    kept: CheckedClaim | None = None
     for draft in output.claims:
         if draft.id in seen:
             side.dropped += 1
             side.reasons.append(f"claim {draft.id}: duplicate id")
             continue
         seen.add(draft.id)
-        checked, reasons = check_claim(draft, facts)
+        on_the_card = _only_on_the_card(draft)
+        if on_the_card and kept is not None and kept.claim.status == "accepted":
+            side.repeated += 1
+            continue
+        checked, reasons = check_claim(draft, facts, of)
         side.reasons += [f"claim {draft.id}: {reason}" for reason in reasons]
         if checked is None:
             side.dropped += 1
-        else:
-            side.claims.append(checked)
+            continue
+        if on_the_card:
+            if kept is not None:
+                side.repeated += 1
+                if checked.claim.status == "returned":
+                    continue
+                side.claims.remove(kept)
+            kept = checked
+        side.claims.append(checked)
 
     concede = output.concede
     reasons = scan_text(concede.text, facts)
@@ -599,10 +664,21 @@ class CheckedJudge:
     reasons: list[str] = field(default_factory=list)
 
 
-def _sentences(text: str, facts: Facts, claim_ids: Collection[str], where: str, out: list[str]):
-    """``text`` without the sentences that fail; their reasons go to ``out``."""
+def _sentences(
+    text: str,
+    facts: Facts,
+    claim_ids: Collection[str],
+    where: str,
+    out: list[str],
+    *,
+    sweeping: bool = True,
+) -> str:
+    """``text`` without the sentences that fail; their reasons go to ``out``. Without
+    ``sweeping``, a sentence about "all the numbers" goes too, with no reason to retry for."""
     kept = []
     for sentence in _SENTENCE.findall(text):
+        if not sweeping and _SWEEPING.search(_squeeze(_plain(sentence))):
+            continue
         reasons = scan_text(sentence, facts, allowed=claim_ids)
         if reasons:
             out += [f"{where}: {reason}" for reason in reasons]
@@ -621,7 +697,8 @@ def check_judge(
         if ruling.claim not in ids or ruling.claim in result.rulings:
             result.reasons.append(f"rulings: unknown or repeated claim id '{ruling.claim}'")
             continue
-        reason = _sentences(ruling.reason, facts, ids, f"ruling {ruling.claim}", result.reasons)
+        where = f"ruling {ruling.claim}"
+        reason = _sentences(ruling.reason, facts, ids, where, result.reasons, sweeping=False)
         result.rulings[ruling.claim] = CheckedRuling(ruling.verdict, substitute(reason, facts))
     result.reasons += [
         f"rulings: claim {claim_id} has no ruling"

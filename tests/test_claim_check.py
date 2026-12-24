@@ -299,7 +299,7 @@ def test_a_comparison_that_cannot_be_made_fails_the_claim(check):
 def test_the_evidence_grade_limits_the_verdict():
     assert claim_check.ceiling(["flow.trust_streak"], FACTS) == "rejected"
     assert claim_check.ceiling(["news.1"], FACTS) == "weak"
-    assert claim_check.ceiling(["price.close", "flow.trust_streak"], FACTS) == "weak"
+    assert claim_check.ceiling(["price.close", "flow.trust_streak"], FACTS) == "rejected"
     assert claim_check.ceiling(["stock.rank.surprise", "news.1"], FACTS) == "stands"
     assert claim_check.cap("stands", "weak") == "weak"
     assert claim_check.cap("rejected", "weak") == "rejected"

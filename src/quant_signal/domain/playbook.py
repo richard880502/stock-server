@@ -680,7 +680,7 @@ class ConcessionDraft(_Rule):
 
 
 class DebaterOutput(_Rule):
-    claims: list[ClaimDraft] = Field(min_length=2, max_length=4)
+    claims: list[ClaimDraft] = Field(min_length=1, max_length=4)
     strongest: str
     concede: ConcessionDraft
 
@@ -702,7 +702,7 @@ class JudgeOutput(_Rule):
     strongest_bear: str | None = None
     strongest_bull: str | None = None
     summary: str = Field(min_length=1, max_length=800)
-    watch_items: list[WatchItemDraft] = Field(default_factory=list, max_length=4)
+    watch_items: list[WatchItemDraft] = Field(default_factory=list, max_length=3)
 
 
 # What the API answers, after the program's checks.
@@ -731,7 +731,10 @@ class DebateClaim(BaseModel):
     # "returned": a comparison it quoted does not hold; shown, never sent to the judge.
     status: Literal["accepted", "returned"]
     verdict: RulingVerdict | None = None
-    reason: list[TextPart] = Field(default_factory=list)
+    reason: list[TextPart] = Field(default_factory=list)  # the judge's own
+    # The best verdict the program allows for what the claim quotes (accepted claims only).
+    max_verdict: RulingVerdict | None = None
+    ceiling_note: str | None = None  # why the program lowered the judge's verdict
 
 
 class DebateConcession(BaseModel):
@@ -751,6 +754,15 @@ class WatchItem(BaseModel):
     fact_ids: list[str] = Field(default_factory=list)
 
 
+class DebateRule(BaseModel):
+    """The rule verdict the debate was about, as it stood then."""
+
+    status: PlaybookStatus
+    headline: str
+    close: float | None = None
+    market_state: str | None = None
+
+
 class DebateResult(BaseModel):
     """The stored outcome. It never changes the rule verdict."""
 
@@ -760,6 +772,7 @@ class DebateResult(BaseModel):
     bear: DebateSide
     watch_items: list[WatchItem] = Field(default_factory=list)
     facts: list[Fact] = Field(default_factory=list)  # every fact the text refers to
+    rule: DebateRule | None = None  # absent on debates stored before prompt v3
 
 
 class PlaybookDebate(BaseModel):

@@ -198,7 +198,7 @@ TYPESCRIPT_TYPES = (
     "HoldingItem HoldingsResponse PlaybookVerdict TodayMarket TodayEntry TodayList DroppedEntry "
     "RecordLine PlaybookToday RulebookSetupView RulebookView RulesResponse PlaybookTrade "
     "RecordSummary RecordResponse TextPart CheckResult DebateClaim DebateConcession DebateSide "
-    "WatchItem DebateResult PlaybookDebate"
+    "WatchItem DebateRule DebateResult PlaybookDebate"
 ).split()
 
 

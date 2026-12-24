@@ -76,10 +76,10 @@ def built() -> dict:
         (["price.close"], "weak"),
         (["price.close", "price.ma60"], "weak"),
         (["price.close", "trend.ret_60d"], "weak"),
-        (["price.close", "flow.trust_streak"], "weak"),
+        (["price.close", "flow.trust_streak"], "rejected"),  # the close adds nothing
         (["price.close", "odds.win_rate_pct"], "stands"),
         (["market.state"], "stands"),
-        (["rule.top_n.surprise"], "stands"),
+        (["rule.top_n.surprise"], "weak"),  # a threshold alone says nothing of the stock
     ],
 )
 def test_the_close_does_not_turn_an_untested_claim_into_one_that_stands(ids, grade):

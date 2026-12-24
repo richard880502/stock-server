@@ -406,6 +406,10 @@ export type DebateClaim = {
   status: "accepted" | "returned";
   verdict: RulingVerdict | null;
   reason: TextPart[];
+  /** The best verdict the program allows for what the claim quotes. */
+  max_verdict?: RulingVerdict | null;
+  /** Why the program lowered the judge's verdict. */
+  ceiling_note?: string | null;
 };
 
 export type DebateConcession = {
@@ -425,6 +429,14 @@ export type WatchItem = {
   fact_ids: string[];
 };
 
+/** The rule verdict the debate was about, as it stood then. */
+export type DebateRule = {
+  status: PlaybookStatus;
+  headline: string;
+  close?: number | null;
+  market_state?: string | null;
+};
+
 export type DebateResult = {
   view: DebateView;
   summary: TextPart[];
@@ -432,6 +444,8 @@ export type DebateResult = {
   bear: DebateSide;
   watch_items: WatchItem[];
   facts: Fact[];
+  /** Absent on debates stored before prompt v3. */
+  rule?: DebateRule | null;
 };
 
 export type PlaybookDebate = {
