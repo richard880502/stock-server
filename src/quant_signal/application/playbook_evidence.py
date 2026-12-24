@@ -93,6 +93,8 @@ def price_text(price: float) -> str:
 
 
 def number_text(value: float, unit: str = "", decimals: int = 1, *, signed: bool = False) -> str:
+    if round(value, decimals) == 0:
+        value, signed = 0.0, False  # never "-0.0" or "+0.0"
     text = f"{value:+,.{decimals}f}" if signed else f"{value:,.{decimals}f}"
     return text + unit if unit in ("", "%") else f"{text} {unit}"
 

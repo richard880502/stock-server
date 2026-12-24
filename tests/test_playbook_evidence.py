@@ -480,3 +480,13 @@ async def test_no_fact_changes_what_the_rules_say(kwargs, fill, expected):
         assert verdict.status == status
         assert len(by_id(verdict)) == len(verdict.facts)  # no id twice
         PlaybookVerdict.model_validate(verdict.model_dump(mode="json"))
+
+
+def test_a_number_that_rounds_to_zero_has_no_sign():
+    from quant_signal.application.playbook_evidence import number_text
+
+    assert number_text(-0.04, "%", signed=True) == "0.0%"
+    assert number_text(0.04, "%", signed=True) == "0.0%"
+    assert number_text(-0.04, "%") == "0.0%"
+    assert number_text(-0.06, "%", signed=True) == "-0.1%"
+    assert number_text(0.06, "%", signed=True) == "+0.1%"

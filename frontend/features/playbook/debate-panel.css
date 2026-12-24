@@ -86,6 +86,10 @@
   font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
+/* The 來源 button and the punctuation after it stay on one line. */
+.pbd-keep {
+  white-space: nowrap;
+}
 /* Small text, but no smaller to hit than the numbers around it. */
 .pbd-source {
   margin-inline: var(--space-1);

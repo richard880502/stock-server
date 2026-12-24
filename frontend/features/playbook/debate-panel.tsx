@@ -70,27 +70,53 @@ const FactContext = createContext<FactControls>({ facts: new Map(), labels: new 
 /** A quoted text fact longer than this is a sentence (market.confirm_rule), not a value. */
 const LONG_FACT_CHARS = 12;
 
+/** Punctuation that must not start a line by itself after the small 來源 button. */
+const LEADING_PUNCTUATION = /^[。，、；：！？）」』]+/;
+
 /** Text whose numbers are buttons showing where each came from. */
 function Parts({ parts, at }: { parts: TextPart[]; at: string }) {
   const controls = useContext(FactContext);
+  const factOf = (part: TextPart | undefined) => (part?.fact_id ? controls.facts.get(part.fact_id) : undefined);
+  // A button cannot wrap with the sentence around it, so a headline or a sentence stays plain text.
+  const isProse = (part: TextPart | undefined) => {
+    const fact = factOf(part);
+    return !!fact && !!part && (fact.id.startsWith("news.") || (typeof fact.value === "string" && part.text.length > LONG_FACT_CHARS));
+  };
+  // The punctuation that follows a 來源 button is kept on its line, and taken off the next part.
+  const tails = parts.map((part, index) => {
+    const next = parts[index + 1];
+    return isProse(part) && next && !next.fact_id ? (LEADING_PUNCTUATION.exec(next.text)?.[0] ?? "") : "";
+  });
   return parts.map((part, index) => {
-    const fact = part.fact_id ? controls.facts.get(part.fact_id) : undefined;
-    if (!fact) return <span key={index}>{part.fact_id ? part.text : relabel(part.text, controls.labels)}</span>;
+    const fact = factOf(part);
+    if (!fact) {
+      const text = part.fact_id ? part.text : relabel(part.text.slice((tails[index - 1] ?? "").length), controls.labels);
+      return <span key={index}>{text}</span>;
+    }
     const key = `${at}.${index}`;
     const open = controls.openKey === key;
-    // A button cannot wrap with the sentence around it, so a headline or a sentence stays plain text.
-    const prose = fact.id.startsWith("news.") || (typeof fact.value === "string" && part.text.length > LONG_FACT_CHARS);
+    const prose = isProse(part);
+    const button = (
+      <button
+        type="button"
+        className={prose ? "pbd-source" : "pbd-num"}
+        aria-expanded={open}
+        onClick={(event) => controls.toggle(key, event.currentTarget)}
+      >
+        {prose ? "來源" : part.text}
+      </button>
+    );
     return (
       <span key={index}>
         {prose && part.text}
-        <button
-          type="button"
-          className={prose ? "pbd-source" : "pbd-num"}
-          aria-expanded={open}
-          onClick={(event) => controls.toggle(key, event.currentTarget)}
-        >
-          {prose ? "來源" : part.text}
-        </button>
+        {prose ? (
+          <span className="pbd-keep">
+            {button}
+            {tails[index]}
+          </span>
+        ) : (
+          button
+        )}
         {open && (
           <span className="pbd-fact" role="note">
             <strong>{fact.label}</strong>：{fact.text}

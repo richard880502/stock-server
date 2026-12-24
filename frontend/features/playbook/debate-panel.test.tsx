@@ -331,7 +331,7 @@ describe("a quoted headline", () => {
 
   it("stays in the sentence, with a small button for its source", () => {
     const out = html({ debate: DEBATE_V3 });
-    expect(out).toContain(`${headline}<button type="button" class="pbd-source" aria-expanded="false">來源</button>`);
+    expect(out).toContain(`${headline}<span class="pbd-keep"><button type="button" class="pbd-source" aria-expanded="false">來源</button>`);
     expect(out).not.toContain(`>${headline}</button>`);
   });
 
@@ -359,7 +359,11 @@ describe("a text fact", () => {
   it("that is a whole sentence stays in the text around it", () => {
     const rule = "站上均線後，要連續 3 日收盤在均線上才轉為可進場";
     const out = summary(rule);
-    expect(out).toContain(`${rule}<button type="button" class="pbd-source" aria-expanded="false">來源</button>`);
+    // The comma after it stays beside the button, and is not printed twice.
+    expect(out).toContain(
+      `${rule}<span class="pbd-keep"><button type="button" class="pbd-source" aria-expanded="false">來源</button>，</span>`,
+    );
+    expect(out).toContain("<span>目前還差一截。</span>");
     expect(out).not.toContain(`>${rule}</button>`);
   });
 
