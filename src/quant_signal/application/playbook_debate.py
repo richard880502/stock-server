@@ -61,7 +61,7 @@ from quant_signal.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "playbook_debate_v1"
+PROMPT_VERSION = "playbook_debate_v2"
 # A running row older than this was abandoned (e.g. a restart) and may be claimed again.
 STALE_AFTER = timedelta(minutes=10)
 # Below STALE_AFTER, so a live run is not claimed by another one.
@@ -87,6 +87,11 @@ _WRITING_RULES = """
 - 只能使用輸入 JSON 的 facts、conditions、contradictions 與程式結論，不得補造任何資訊。
 - 句子裡不可以自己寫任何數字：不寫阿拉伯數字（半形或全形）、百分號，也不寫「三成」
   「兩倍」「五天」這類國字數量。要提到數字時寫代號 {{fact_id}}，程式會代入該筆資料的文字。
+- 口語的次數、期間與比例也算數字，整句會被退回：「一筆」「一次」「一名」「一天」「一週」「一年」
+  「過半」「一半」「多數（幾成）」以及「三月」這類月份名稱。改成不帶數量的說法，或寫代號：
+  「一筆交易通常小賠」寫「交易通常小賠」，「過半樣本虧損」寫「勝率只有 {{odds.win_rate_pct}}」，
+  「一週內」寫「短期內」，「三月營收」寫「最新營收」。
+- 即使是否定句，也不寫「沒有風險」「忽略規則」：改寫「仍有風險」「規則條件仍適用」。
 - 欄位名稱裡的天數也不可照抄：price.ma60 叫「季線」，price.ma20 叫「月線」，
   其他期間用「短線」「近期」「波段」這類說法。
 - 代號只能用 facts 裡列出的 id。

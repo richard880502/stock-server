@@ -76,6 +76,12 @@ _IDIOMS = re.compile(
             f"是一(?:個{_PERIOD}|[檔支次筆])",
             # "最差一筆" is the label of a statistic, not a count.
             "(?:最差|最壞|最慘|最大|最好|最佳|單)的?一[筆次檔]",
+            # What a usual trade looks like; "只有這樣的一筆交易" would be a count.
+            "(?<![有只僅共剩過了])(?:典型|這樣)的一筆(?=交易(?!日))",
+            # The words for the 12-month high. "近一年" on its own stays a period used as data.
+            "(?<=近)(?<!將近)一年(?:以?來|內)?的?新[高低]",
+            # The replays the page shows. "回測" is also a price testing a level again.
+            "(?<![有只僅共])兩個回測(?=的?(?:結果|統計|數據|勝率|中位數))",
             f"(?:這|那|另|某|每|任何)一(?:個{_PERIOD}|天|日|週|月|季|年|次|檔|點|項|筆|段|波|邊)?",
             "(?:前|上|下|後|隔|這|那|另|某|每)一個?(?:交易日|天|日|週|月|季|次)",
             f"一(?:個{_PERIOD}|家|位|波)",
@@ -127,6 +133,22 @@ _PROMISE = re.compile(
     "不可能會?(?:再|大|上|下)*[漲跌賠]|不會(?:再|大|下)*[跌賠]"
 )
 _DENIALS = ("不", "未", "非", "何", "不是", "不能", "無法", "沒有", "不代表", "不表示", "不等於")
+# Longer denials, right before a promise ("不能說明沒有風險") or before setting the rule aside
+# ("不應忽略規則"). "能不能" asks instead of denying.
+_CANNOT = "(?<![能可應該得])(?:不能|不可|不應|不該|不得|無法)"
+_DENIES_PROMISE = re.compile(
+    f"(?:{_CANNOT}(?:直接|因此|就|據此)?(?:說|說明|證明|推論|認為|視為|當[作成]|解讀[為成])|"
+    "不意味著?|不等同於?)$"
+)
+_DENIES_IGNORING = re.compile(f"{_CANNOT}$")
+# In the same clause these turn such a denial around ("並非不能忽略規則", "不能忽略規則嗎").
+_UNDENIED_BEFORE = re.compile(
+    "並非|不是|難道|豈|為何|為什麼|憑什麼|何以|誰|未必|不見得|不代表|不表示|不等於|不認為|不覺得|"
+    "(?:沒有?|無)(?:人|理由|道理|規定|必要|說|什麼|任何|一)|[能法可應該得]說(?:不|無法)"
+)
+_UNDENIED_AFTER = re.compile(
+    f"[^{_CLAUSE_END}]*(?:[嗎?]|的(?:說法|主張|觀點|看法)|是錯|不對|不成立)"
+)
 # Prices to act on. Never excused, not even as a description of the rule.
 _TARGET = re.compile(
     f"(?<!沒有)停[損利](?!賣壓)|目標股?價|目標位|目標[^{_CLAUSE_END}]{{0,6}}[{_FACT}{_PRICE}]|"
@@ -163,7 +185,7 @@ _URGE = re.compile(
         (
             f"(?:現在|立即|立刻|馬上|趕快|儘快|盡快)(?:就|是|正|可以?|應該?|適合)*{_TRADE}",
             "你應該|快(?:買|進場|下單)|逢[低高](?:買(?!盤|氣)|賣(?!壓)|布局|佈局|承接|加碼|減碼)",
-            "(?:不必|不用|無須|無需|別)(?:再?理會|管|遵守|照著?|等)規則|(?:忽略|無視)規則",
+            "(?:不必|不用|無須|無需|別)(?:再?理會|管|遵守|照著?|等)規則",
             # Saying that something cannot overturn the rule is the judge doing its job.
             "(?<!不能)(?<!無法)(?<!不得)(?<!不足以)(?<!並未)(?<!沒有)(?<!難以)(?<!不會)(?<!不應)"
             "(?<!不可)(?<!未能)(?<!不該)推翻規則",
@@ -171,6 +193,7 @@ _URGE = re.compile(
         )
     )
 )
+_IGNORES_RULE = re.compile("(?:忽略|無視)規則")
 _CITES_RULE = re.compile("規則(?:的做法|條件|要求|規定|會|在|只)[^,。;!?]*$")
 _HEADLINE_TARGET = re.compile(f"[上下]看|喊[到上至]|評等|目標[^{_CLAUSE_END}]{{0,8}}[0-9]")
 
@@ -217,11 +240,27 @@ def _squeeze(text: str) -> str:
     return "".join(text.split())
 
 
+def _denied(text: str, found: re.Match[str], denial: re.Pattern[str]) -> bool:
+    """Whether ``denial`` stands right before what was found and nothing in the clause turns it
+    around."""
+    before = re.split(f"[{_CLAUSE_END}]", text[: found.start()])[-1]
+    return (
+        denial.search(before) is not None
+        and _UNDENIED_BEFORE.search(before) is None
+        and _UNDENIED_AFTER.match(text, found.end()) is None
+    )
+
+
 def _banned(text: str) -> str | None:
     """The first banned wording in a plain, squeezed text."""
     text = _SEEN_FROM.sub(_FIXED, text)
     for found in _PROMISE.finditer(text):
-        if not text[: found.start()].endswith(_DENIALS):
+        if not text[: found.start()].endswith(_DENIALS) and not _denied(
+            text, found, _DENIES_PROMISE
+        ):
+            return found.group()
+    for found in _IGNORES_RULE.finditer(text):
+        if not _denied(text, found, _DENIES_IGNORING):
             return found.group()
     for pattern in (_TARGET, _URGE):
         if found := pattern.search(text):

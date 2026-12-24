@@ -666,7 +666,7 @@ export const DEBATE_RUNNING: PlaybookDebate = {
   status: "running",
   stage: "arguing",
   model: "sample-model",
-  prompt_version: "playbook_debate_v1",
+  prompt_version: "playbook_debate_v2",
   started_at: "2026-12-23T12:00:00Z",
   finished_at: null,
   seconds: null,

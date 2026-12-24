@@ -407,3 +407,114 @@ def test_wording_that_cost_a_retry_on_real_runs_passes(text):
 @pytest.mark.parametrize("text", ["應該推翻規則結論", "足以推翻規則", "三筆交易都賠", "共兩筆虧損"])
 def test_the_same_words_as_a_quantity_or_an_override_are_still_blocked(text):
     assert claim_check.scan_text(text, FACTS)
+
+
+# Written by the production model on 2026-12-24.
+TRIAL_CLAIMS = [
+    "即使遵守規則，歷史勝率也只有{{odds.win_rate_pct}}，中位數為{{odds.median_pct}}，"
+    "最差一筆為{{odds.worst_pct}}，代表典型的一筆交易是小賠，平均報酬較依賴少數大賺的個案。",
+    "即使依規則執行，歷史勝率為 {{odds.win_rate_pct}}，中位數報酬是 {{odds.median_pct}}，"
+    "最差一筆為 {{odds.worst_pct}}，代表典型的一筆交易是小虧，平均獲利要靠少數大賺的交易撐起。",
+    "最新營收相對過去一年高點為 {{revenue.vs_12m_high}}，代表營收規模創下近一年新高，"
+    "而不只是基期偏低造成的年增。",
+]
+TRIAL_FACTS = FACTS | {
+    f: fact(f, -3.0, "-3.0%", "%")
+    for f in ("odds.win_rate_pct", "odds.median_pct", "odds.worst_pct", "revenue.vs_12m_high")
+}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *TRIAL_CLAIMS,
+        "這樣的一筆交易通常小賠",
+        "股價創近一年來新低",
+        "兩個回測的勝率都偏低",
+        "兩個回測結果方向一致",
+        "條件通過不能說明沒有風險",
+        "這不意味著沒有風險",
+        "勝率偏高並非沒有風險",
+        "不能解讀為沒有風險，也不能視為保證",
+        "無法證明一定會漲",
+        "空方的理由再強也不能忽略規則",
+        "不應忽略規則條件，不可無視規則",
+        "不該忽略規則，不得忽略規則，無法忽略規則",
+    ],
+)
+def test_everyday_wording_that_is_no_quantity_or_promise_passes(text):
+    assert claim_check.scan_text(text, TRIAL_FACTS) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Counts and periods beside, or dressed as, the new idioms.
+        "典型的三筆交易都賠",
+        "典型的一筆交易賺三成",
+        "典型的一筆交易抱五天",
+        "典型的一筆虧損",
+        "只有這樣的一筆交易賺錢",
+        "共有典型的一筆交易獲利",
+        "只剩這樣的一筆交易賺錢",
+        "出現過這樣的一筆交易",
+        "只有一筆交易賺錢",
+        "這樣的兩次交易",
+        "十典型的一筆交易",
+        "近一年漲勢明顯",
+        "近一年半新高",
+        "近十一年新高",
+        "近三年新高",
+        "將近一年新高",
+        "近一年新高三次",
+        "近一年新高的八成",
+        "連續一年新高",
+        "兩個回測季線",
+        "出現兩個回測",
+        "兩個回測月",
+        "只有兩個回測結果賺錢",
+        "三個回測結果都賠",
+        "兩個回測的勝率都是四成",
+        "代表過半數的歷史樣本沒有賺錢",
+        "三月營收轉強",
+        "處置一週後才恢復",
+        "一天就反轉",
+        "只贏一名",
+        "三筆",
+        "兩次",
+        "五檔",
+        # Promises behind something that is no denial.
+        "沒有風險",
+        "可說明沒有風險",
+        "不得不說沒有風險",
+        "不能不說明沒有風險",
+        "不能否認沒有風險",
+        "難道不意味著沒有風險",
+        "這不能說明沒有風險嗎？",
+        "並非不能說明沒有風險",
+        "能不能說明沒有風險",
+        "不能說明，沒有風險",
+        "不能說明沒有風險但必漲",
+        "不意味著下跌，保證獲利",
+        # Setting the rule aside.
+        "忽略規則",
+        "可以忽略規則",
+        "不得不忽略規則",
+        "不能不忽略規則",
+        "並非不能忽略規則",
+        "沒有理由不能忽略規則",
+        "沒有什麼不能忽略規則",
+        "沒有一條理由不能忽略規則",
+        "不能說不應忽略規則",
+        "難道不可忽略規則",
+        "可不可忽略規則",
+        "為何不能無視規則",
+        "不能忽略規則嗎？",
+        "不能忽略規則的說法不成立",
+        "不能等，忽略規則",
+        "不應忽略規則，但現在就買進",
+        "不能說明沒有風險，目標價 {{price.close}}",
+    ],
+)
+def test_the_new_wording_opens_no_way_around_the_scan(text):
+    assert claim_check.scan_text(text, TRIAL_FACTS)
