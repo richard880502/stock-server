@@ -298,12 +298,23 @@ v2 以前的紀錄沒有這一欄，也沒有 `max_verdict` 與 `ceiling_note`�
 ### 6.5 試跑量成本
 
 ```bash
-DATABASE_URL=... uv run python scripts/playbook_debate_trial.py 2330,2383
+DATABASE_URL=... uv run python scripts/playbook_debate_trial.py 2330.TW 2383.TW
 DATABASE_URL=... uv run python scripts/playbook_debate_trial.py --from-today 20 --reasons
+DATABASE_URL=... uv run python scripts/playbook_debate_trial.py --as-of 2026-10-30 --dry-run 2412.TW
 ```
 
-需要已設定的 LLM（會實際呼叫、產生費用）。不走 HTTP、不扣額度；資料庫只讀，辯論結果放在
-記憶體。沒有明確設定 `DATABASE_URL` 會拒絕執行。`--reasons` 印出每句不合格的原因。
+需要已設定的 LLM（會實際呼叫、產生費用；`--dry-run` 只準備證據，不呼叫模型）。只依賴安裝好的套件，
+可以單獨複製到別處執行。不走 HTTP、不扣額度；資料庫交易以唯讀開啟，辯論結果放在記憶體，同一檔寫
+兩次就辯兩次。沒有明確設定 `DATABASE_URL` 會拒絕執行。
+
+每場印出：摘要行、雙方評等統計與最強理由、裁判總結、被查核刪掉的每一句（哪一方、第一次或重試）、
+一行 `DETAIL`（完整結果 JSON）。最後是合計與「規則狀態 × 裁判意見」。程式把裁判意見往下限制時，
+摘要行會寫出裁判原本的意見。`--reasons` 另外印出每句不合格的原因。
+
+`--as-of` 重播過去某一天：當天的選股快照用那天收盤前已公布的資料重建，更早的週用已存的快照，歷史成績
+也只用到那天為止的資料重算（所以每個日期要先花幾分鐘準備）。無法還原的部分（事後更正的價格、現在的
+產業分類、後來才訂定的規則等）會印成 `WARNING`。`--false-label wait|enter` 是對照組：故意告訴模型
+錯的規則結論。
 
 ### 6.6 開啟
 
