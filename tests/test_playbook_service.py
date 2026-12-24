@@ -608,7 +608,7 @@ async def test_a_purchase_before_the_stored_prices_has_no_return():
     [
         # Out; one close back above the line: days are missing, not a price move.
         ([15000.0] * 5 + [25000.0], 0, "已在均線上方連續 1 日，再 2 日就轉為可進場"),
-        ([15000.0] * 5, 0, "才到均線"),
+        ([15000.0] * 5, 0, "才到今天的均線"),
         ([15000.0] * 2, 1, "已在均線下方連續 2 日，再 1 日就轉為空手"),
     ],
 )

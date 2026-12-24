@@ -134,7 +134,8 @@ async def test_three_calls_make_a_stored_result_and_nothing_is_refunded():
     assert (quota.charges, quota.refunds) == (1, 0)
     result = found.result
     assert (result.view, [c.id for c in result.bear.claims]) == ("caution", ["S1", "S2"])
-    assert (result.bull.strongest, result.bear.strongest) == ("B1", "S1")
+    # The judge named the claims on the bare close; those on the tested rank are stronger.
+    assert (result.bull.strongest, result.bear.strongest) == ("B2", "S2")
     assert {f.id for f in result.facts} >= {"price.close", "price.ma60", "market.state"}
     assert [p.text for p in result.bull.claims[0].parts][1].endswith("元")
     record = world.repo.playbook_debates[found.id]
