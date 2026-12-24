@@ -1,10 +1,19 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DebateReport } from "@/lib/api/types";
 
 const dashboard = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 vi.mock("@/lib/dashboard-context", () => ({ useDashboard: () => dashboard.current }));
 
+const playbook = vi.hoisted(() => ({ debate: {} as Record<string, unknown> }));
+vi.mock("@/features/playbook/use-debate", async (original) => ({
+  ...(await original<typeof import("@/features/playbook/use-debate")>()),
+  useDebate: () => playbook.debate,
+}));
+
+import { DEBATE_DONE } from "@/features/playbook/fixtures";
+import { AI_NEVER_CHANGES } from "@/features/playbook/debate-panel";
+import { initialDebateState } from "@/features/playbook/use-debate";
 import { AiRail } from "./ai-rail";
 
 const REPORT = {
@@ -54,6 +63,48 @@ function setDashboard(querySymbol: string) {
 
 const html = (symbol: string) =>
   renderToStaticMarkup(<AiRail symbol={symbol} name={null} showSignal={false} variant="page" />);
+
+/** What the hook answers: switched off (or not answered yet), or open with a finished debate. */
+function setDebate(open: boolean) {
+  playbook.debate = {
+    ...initialDebateState(open),
+    loaded: open,
+    debate: open ? DEBATE_DONE : null,
+    start: () => {},
+    refresh: () => {},
+  };
+}
+
+beforeEach(() => setDebate(false));
+
+describe("AiRail while the playbook debate is switched off", () => {
+  it("keeps the older debate button, result and follow-up, with no new panel", () => {
+    setDashboard("2330.TW");
+    const out = html("2330.TW");
+    for (const text of ["重新辯論", "多空辯論裁決", "策略追問"]) expect(out).toContain(text);
+    expect(out).not.toContain(AI_NEVER_CHANGES);
+  });
+});
+
+describe("AiRail with the playbook debate open", () => {
+  it.each(["page", "terminal"] as const)("replaces the older debate on the %s rail", (variant) => {
+    setDashboard("2330.TW");
+    setDebate(true);
+    const out = renderToStaticMarkup(<AiRail symbol="2330.TW" name={null} variant={variant} showSignal={false} />);
+    expect(out).toContain(AI_NEVER_CHANGES);
+    expect(out).toContain("反方最強理由");
+    expect(out).toContain("台積電專屬判讀");
+    expect(out).toContain("產生 AI 判讀");
+    for (const text of ["重新辯論", "台積電專屬裁決", "策略追問"]) expect(out).not.toContain(text);
+  });
+
+  it("still shows a stored debate when no model is configured", () => {
+    setDashboard("2330.TW");
+    dashboard.current.llmStatus = { configured: false, model: null };
+    setDebate(true);
+    expect(html("2330.TW")).toContain("反方最強理由");
+  });
+});
 
 describe("AiRail and the shared LLM state", () => {
   it("shows the results on the rail of the stock they were generated for", () => {

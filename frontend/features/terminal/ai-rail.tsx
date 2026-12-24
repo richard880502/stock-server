@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { SparkIcon } from "@/components/icons";
 import { StanceChip } from "@/components/status-chip";
 import { SyncPendingNotice } from "@/components/sync-pending-notice";
 import { RailProposal } from "@/features/proposals/rail-proposal";
 import { LlmErrorNotice } from "@/features/llm/llm-error";
+import { DebatePanel } from "@/features/playbook/debate-panel";
+import { useDebate } from "@/features/playbook/use-debate";
 import type { DebateReport } from "@/lib/api/types";
 import { useDashboard } from "@/lib/dashboard-context";
 import type { LiveQuote } from "@/lib/live-quotes";
@@ -47,6 +49,11 @@ export function AiRail({
 }) {
   const { query, signalData, llm, llmStatus } = useDashboard();
   const key = aiCacheKey(symbol, query.asOf);
+  // The playbook debate replaces the older one only once its endpoint answers as switched on.
+  const debate = useDebate(symbol);
+  // An older run paid for before that answer keeps its place, so its outcome stays visible.
+  const [oldRunKey, setOldRunKey] = useState<string | null>(null);
+  const newDebate = debate.open && oldRunKey !== key;
   // The dashboard's LLM state belongs to `query.symbol`. On a stock page the rail mounts for the
   // path's symbol one effect before the provider switches the query (and clears that state), so
   // a result for the previous stock must be neither shown nor cached under this one.
@@ -100,7 +107,7 @@ export function AiRail({
   const guideMeta = !streaming ? entry?.guide : undefined;
   const debateLive =
     ownsLlm && (debating || Boolean(debateReport) || Boolean(llm.debateSyncWait) || Boolean(debateError));
-  const report = debateLive ? debateReport : (entry?.debate?.report ?? null);
+  const report = newDebate ? null : debateLive ? debateReport : (entry?.debate?.report ?? null);
   const debateMeta = !debating ? entry?.debate : undefined;
 
   const configured = Boolean(llmStatus?.configured);
@@ -144,15 +151,20 @@ export function AiRail({
                 <SparkIcon size={14} />
                 {streaming ? "產生中…" : guideText ? "重新產生 AI 判讀" : "產生 AI 判讀"}
               </button>
-              <button
-                type="button"
-                className="button small"
-                onClick={() => void llm.runDebate()}
-                disabled={!configured || !signal || debating}
-                title={report ? "會再次呼叫模型" : "多空雙方各自舉證，通常需要數十秒"}
-              >
-                {debating ? "辯論中…" : report ? "重新辯論" : "多空辯論"}
-              </button>
+              {!newDebate && (
+                <button
+                  type="button"
+                  className="button small"
+                  onClick={() => {
+                    setOldRunKey(key);
+                    void llm.runDebate();
+                  }}
+                  disabled={!configured || !signal || debating}
+                  title={report ? "會再次呼叫模型" : "多空雙方各自舉證，通常需要數十秒"}
+                >
+                  {debating ? "辯論中…" : report ? "重新辯論" : "多空辯論"}
+                </button>
+              )}
             </div>
 
             {variant === "page" && <RailProposal key={symbol} symbol={symbol} configured={configured} />}
@@ -186,7 +198,7 @@ export function AiRail({
               </div>
             ) : null}
 
-            {llm.debateSyncWait ? (
+            {newDebate ? null : llm.debateSyncWait ? (
               <SyncPendingNotice wait={llm.debateSyncWait} onCancel={llm.cancelDebateSync} />
             ) : debateError && !debating ? (
               <LlmErrorNotice error={debateError} onRetry={() => void llm.runDebate()} />
@@ -235,7 +247,9 @@ export function AiRail({
               <p className="ai-empty">
                 {variant === "page"
                   ? "AI 會根據左側的量化證據整理操作思路，按下才會呼叫模型。"
-                  : "量化證據已備妥。需要時再產生 AI 判讀或多空辯論。"}
+                  : newDebate
+                    ? "量化證據已備妥。需要時再產生 AI 判讀。"
+                    : "量化證據已備妥。需要時再產生 AI 判讀或多空辯論。"}
               </p>
             )}
           </>
@@ -244,8 +258,34 @@ export function AiRail({
         <p className="ai-note ai-disclaimer">{AI_DISCLAIMER}</p>
       </section>
 
-      {!unconfigured && (variant === "terminal" || Boolean(report) || (entry?.messages.length ?? 0) > 0) && (
-        <AiFollowUp key={key} cacheKey={key} report={report} messages={entry?.messages ?? []} />
+      {newDebate && (
+        <section className="ai-section" aria-labelledby="ai-debate-title">
+          <h3 id="ai-debate-title" className="ai-section-title">
+            多空辯論
+          </h3>
+          <DebatePanel key={symbol} debate={debate} />
+        </section>
+      )}
+
+      {/* Follow-up questions need the older report; with the new debate only past answers stay. */}
+      {newDebate ? (
+        (entry?.messages.length ?? 0) > 0 && (
+          <section className="ai-section" aria-label="舊版追問紀錄">
+            <h3 className="ai-section-title">舊版追問紀錄</h3>
+            <div className="ai-thread">
+              {entry?.messages.map((message, index) => (
+                <div className="ai-message" key={index}>
+                  <p className="ai-question">{message.question}</p>
+                  <p className="ai-answer">{message.answer}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+        )
+      ) : (
+        !unconfigured && (variant === "terminal" || Boolean(report) || (entry?.messages.length ?? 0) > 0) && (
+          <AiFollowUp key={key} cacheKey={key} report={report} messages={entry?.messages ?? []} />
+        )
       )}
     </aside>
   );

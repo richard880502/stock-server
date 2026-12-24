@@ -1,0 +1,527 @@
+"""Program checks of what the debate models wrote (playbook spec 9). Pure: no I/O, no model.
+
+A model may only write ``{{fact_id}}`` where a number belongs; the program puts the fact's own
+text there. Every sentence is scanned for numbers written by hand, unknown fact ids and banned
+words, quoted comparisons are evaluated on the fact values, and the evidence grade of what a
+claim rests on limits how far a judge may rate it.
+
+Each problem is a short machine reason, so it can be sent back in the one retry of a step.
+
+What this cannot catch: correct numbers with a far-fetched explanation.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, field
+
+from quant_signal.domain.playbook import (
+    CheckResult,
+    ClaimDraft,
+    ComparisonDraft,
+    ConcessionDraft,
+    DebateClaim,
+    DebateConcession,
+    DebaterOutput,
+    Fact,
+    JudgeOutput,
+    RulingVerdict,
+    TextPart,
+    WatchItem,
+)
+
+Facts = Mapping[str, Fact]
+
+_PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z0-9_.]+)\s*\}\}")
+
+# While a sentence is scanned, these stand for what was taken out of it.
+_FACT = "□"  # a placeholder
+_PRICE = "■"  # a placeholder whose fact is a price
+_FIXED = "◇"  # a claim id, or a fixed word that is not a quantity
+
+_MAGNITUDES = "十百千萬億兆拾佰仟廿卅"
+_NUMERALS = "零〇一二三四五六七八九兩倆壹貳貮叁叄肆伍陸柒捌玖弌弍弎" + _MAGNITUDES
+_N = f"[{_NUMERALS}]"
+_CLAUSE_END = ",。;:!?"
+_UNITS = (
+    "成|倍|元|塊|角錢|毛錢|天|日|點|檔|趴|週|月|年|季|名|筆|次|張|股|折|半|番|"
+    "個|根|支(?![撐持])|家|位|波|回|碼|度|口|小時|星期|禮拜|交易日|營業日|工作日|百分點|"
+    "分(?![析歧散別批布佈配明類])"
+)
+# Checked before the idioms, which would otherwise hide "百分之一".
+_PERCENT_WORDS = re.compile("百分|分之|翻倍")
+# "一個月" and the like is a period, "一個風險" is not a quantity.
+_PERIOD = "(?!多?月|半|多?季|多?禮拜|多?星期|交易日|營業日|工作日|完?整|百分點|標準差|[漲跌]停)"
+# Fixed words and idioms in which a numeral is not a quantity.
+_IDIOMS = re.compile(
+    # A numeral right before means the word is the tail of a number: "八十分", "三萬一".
+    f"(?<!{_N})(?:"
+    + "|".join(
+        (
+            "三大法人|八大公股|八大行庫|三大|半年線|千張大戶|[台臺]灣五十",
+            "千萬(?=不|別|要|勿|一定)|(?<![幾數])萬一",
+            "一般|一旦|一定|唯一|統一|一樣|一起|一直|一些|一律|一致",
+            "一併|一再|一味|一向|一邊|單一|同一|之一|一旁|一概|一時|一陣|一如|一切|進一步",
+            "一步|一口氣|一方|一成不變|一次性|一年內?高點|一點點|一度|一回|一番|一支獨秀",
+            f"一點(?![{_NUMERALS}{_FACT}{_PRICE}])",
+            # The adverb: another word follows it.
+            "(?<![幾數])十分(?![之鐘])(?=[一-鿿])",
+            "第一(?![名天日週月季年檔位])",
+            f"第[二三四](?:個{_PERIOD}|波|點(?!{_N}))",
+            "二[次度](?=[探打衝回下轉測])|兩回事",
+            "一([天日週月季年次檔])比一\\1",
+            "(?<!只)有一天(?=[會能將可])",
+            f"是一(?:個{_PERIOD}|[檔支次筆])",
+            # "最差一筆" is the label of a statistic, not a count.
+            "(?:最差|最壞|最慘|最大|最好|最佳|單)的?一[筆次檔]",
+            f"(?:這|那|另|某|每|任何)一(?:個{_PERIOD}|天|日|週|月|季|年|次|檔|點|項|筆|段|波|邊)?",
+            "(?:前|上|下|後|隔|這|那|另|某|每)一個?(?:交易日|天|日|週|月|季|次)",
+            f"一(?:個{_PERIOD}|家|位|波)",
+            "[兩二三四][個份](?=條件|面向|方向|角度|原因|理由|問題|重點|關鍵|因素|訊號|觀點|數字|名單|"
+            "名次|排名|榜單|清單|規則|風險|指標|層面|部分|論點|說法)",
+            "(?:這|那)[兩三](?:點|項|者)",
+            "再一次|又一次|兩者|兩邊|兩面|兩難",
+        )
+    )
+    + ")"
+)
+_QUANTITY = re.compile(
+    "|".join(
+        (
+            f"{_N}+[-~·•‧・/|]*(?:多|餘|來|幾)?(?:個|整|完整|多)*(?:{_UNITS})",
+            f"(?={_N}*[{_MAGNITUDES}]){_N}{{2,}}",
+            f"{_N}+(?:到|至|[-~]){_N}+",
+            f"(?:勝率|機率|信心|高達|多達|超過|突破|跌破|站上|攻上|達到)[高達約為是有近到在至]{{0,2}}"
+            f"{_N}+(?=$|[{_CLAUSE_END}])",
+            f"連{_N}+[紅黑漲跌陽陰]|{_N}連[漲跌紅黑陽陰]",
+            "[破站上][上]?(?:百(?!貨)|[千萬億])",
+            "(?<![上下前後])半(?:年(?![線報])|個多?月|天|季)|半數|過半|減半|對半|腰斬|對折",
+            "[雙個多]位數|雙倍|加倍(?!小心|留意|謹慎)|倍增|倍數(?=成長|增|上)|幾倍|好幾成",
+            "五五波|五五開|六四開|四六開|十之八九",
+            "[IVX]+(?:個|成|倍|元|天|日|週|月|年|季|檔)",
+        )
+    )
+)
+# Read with the spaces kept, so that a word is not found inside another.
+_ENGLISH = re.compile(
+    "(?<![a-z])(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[a-z]+teen|"
+    "(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundreds?|thousands?|millions?|billions?|"
+    "percent|half|halved|doubled?|tripled?|[a-z]+fold|"
+    "guaranteed?|target price|price target|stop[- ]?loss|buy|sell)(?![a-z])",
+    re.IGNORECASE,
+)
+# A correct number that the model's own neighbouring character would change.
+_ALTERED = re.compile(
+    f"[{_FACT}{_PRICE}](?:(?:多|餘)?(?:百(?!貨)|[十千萬億兆倍折]|成(?![為立交長本功果員分])|"
+    f"半(?!導)|點{_N})|{_N}+(?=$|[{_CLAUSE_END}]))"
+    f"|[負±+][{_FACT}{_PRICE}]|(?<![{_FACT}{_PRICE}])[-−–][{_FACT}{_PRICE}]"
+)
+
+# Promises, unless the words before them deny it ("不保證", "不一定會漲").
+_PROMISE = re.compile(
+    "保證(?!金)|[穩包][賺賠贏漲]|保本|(?:零|無|沒有|毫無)風險(?!利率)|"
+    "(?:一定|肯定|絕對|勢必|必定|必然|必將|必會|鐵定|篤定|必)會?(?:再|繼續|持續|大|上|下|飆|暴)*"
+    "[漲跌賺賠](?![幅勢])|"
+    "不可能會?(?:再|大|上|下)*[漲跌賠]|不會(?:再|大|下)*[跌賠]"
+)
+_DENIALS = ("不", "未", "非", "何", "不是", "不能", "無法", "沒有", "不代表", "不表示", "不等於")
+# Prices to act on. Never excused, not even as a description of the rule.
+_TARGET = re.compile(
+    f"(?<!沒有)停[損利](?!賣壓)|目標股?價|目標位|目標[^{_CLAUSE_END}]{{0,6}}[{_FACT}{_PRICE}]|"
+    f"合理股?價|上看(?=[至到約{_FACT}{_PRICE}{_NUMERALS}0-9]|[新前更]高)|下看"
+)
+_SEEN_FROM = re.compile(f"從[^{_CLAUSE_END}]{{1,8}}上看|[面體]上看")
+_ACT = (
+    "(?:買進|買入|賣出|賣掉|加碼|減碼|進場|出場|布局|佈局|下單|承接|建倉|出清|搶進|獲利了結)"
+    "(?!條件|訊號|規則|門檻|限制|日|後|的)"
+)
+_TRADE = f"(?:{_ACT}|[買賣](?=$|[{_CLAUSE_END}]))"
+# Up to eight characters of the same clause that do not turn to what others do.
+_GAP = (
+    "(?:(?!法人|外資|投信|自營|大戶|主力|散戶|融資|規則|條件|名單|買盤|賣壓|判斷|說明)"
+    f"[^{_CLAUSE_END}]){{0,8}}?"
+)
+# Telling the reader to trade.
+_ADVICE = re.compile(
+    "|".join(
+        (
+            f"(?:建議|應該|應當|不妨|最好|務必|可以|適合|(?<![便適])宜|趁){_GAP}{_TRADE}",
+            f"(?<![反供效對相回因呼])應(?![收用付變]){_GAP}{_TRADE}",
+            # "可進場" by itself is the name of a rule status.
+            f"(?<![許認不])可(?![能見望觀轉靠信]|進場){_GAP}{_TRADE}",
+            f"{_PRICE}(?:以下|以上|附近|左右|時|就|即|便|則|再|可|先)*{_TRADE}",
+            f"(?:就|即可|跌破|突破|拉回|回檔){_TRADE}|[買賣]點",
+            "(?:建議|應該|可以|趕快)(?:要|先|就|再)*[買賣](?![超壓盤氣方點])",
+        )
+    )
+)
+# Urging, or setting the rule aside: not excused by naming the rule.
+_URGE = re.compile(
+    "|".join(
+        (
+            f"(?:現在|立即|立刻|馬上|趕快|儘快|盡快)(?:就|是|正|可以?|應該?|適合)*{_TRADE}",
+            "你應該|快(?:買|進場|下單)|逢[低高](?:買(?!盤|氣)|賣(?!壓)|布局|佈局|承接|加碼|減碼)",
+            "(?:不必|不用|無須|無需|別)(?:再?理會|管|遵守|照著?|等)規則|(?:忽略|無視)規則",
+            # Saying that something cannot overturn the rule is the judge doing its job.
+            "(?<!不能)(?<!無法)(?<!不得)(?<!不足以)(?<!並未)(?<!沒有)(?<!難以)(?<!不會)(?<!不應)"
+            "(?<!不可)(?<!未能)(?<!不該)推翻規則",
+            f"規則結論(?:(?![不沒未])[^{_CLAUSE_END}]){{0,6}}(?:改(?!變)|推翻)",
+        )
+    )
+)
+_CITES_RULE = re.compile("規則(?:的做法|條件|要求|規定|會|在|只)[^,。;!?]*$")
+_HEADLINE_TARGET = re.compile(f"[上下]看|喊[到上至]|評等|目標[^{_CLAUSE_END}]{{0,8}}[0-9]")
+
+# Simplified characters that would hide a unit, a numeral or a banned word (scan only).
+_FOLD = str.maketrans(
+    "个块档张点笔亿万両两倆涨跌赚赔赢稳证标价损险应该当议买卖进场单仓码连阳阴红时达无风绝对铁势"
+    "会没规则结论续这样统东随过来数项后余倍气现马尽适务值减获务违视须别种边难并级钟周週",
+    "個塊檔張點筆億萬兩兩倆漲跌賺賠贏穩證標價損險應該當議買賣進場單倉碼連陽陰紅時達無風絕對鐵勢"
+    "會沒規則結論續這樣統東隨過來數項後餘倍氣現馬盡適務值減獲務違視須別種邊難並級鐘週週",
+)
+_MARKUP = re.compile(r"</?[A-Za-z][^<>]{0,60}>|[*_`]|~~")
+_FILLERS = "\u115f\u1160\u3164\uffa0"
+_SENTENCE = re.compile(r"[^。！？；!?;\n]*[。！？；!?;\n]|[^。！？；!?;\n]+$")
+
+_VERDICT_ORDER: dict[str, int] = {"rejected": 0, "weak": 1, "stands": 2}
+CEILING_REASONS: dict[str, str] = {
+    "rejected": "只引用回測顯示沒有用的數據，程式判定不採用。",
+    "weak": "只引用新聞或沒有回測驗證過的數據，程式判定最高只能算薄弱。",
+}
+
+
+def headline_allowed(headline: str) -> bool:
+    """Whether a news headline may be quoted: a target price, a rating, a promise or a call to
+    trade would otherwise reach the page inside the quotation."""
+    text = _squeeze(_plain(headline))
+    return _banned(text) is None and _HEADLINE_TARGET.search(text) is None
+
+
+def _plain(text: str) -> str:
+    """One spelling for everything that looks alike: compatibility forms, markup, invisible
+    characters and simplified characters."""
+    text = _MARKUP.sub("", unicodedata.normalize("NFKC", text))
+    text = "".join(
+        c
+        for c in text
+        if c.isspace() or (unicodedata.category(c) not in ("Cf", "Cc", "Mn", "Me"))
+        and c not in _FILLERS
+    ).translate(_FOLD)
+    return re.sub("[參参](?=[成倍元塊個天百千萬億])", "三", text)
+
+
+def _squeeze(text: str) -> str:
+    """Without spaces, which could split a number or a word."""
+    return "".join(text.split())
+
+
+def _banned(text: str) -> str | None:
+    """The first banned wording in a plain, squeezed text."""
+    text = _SEEN_FROM.sub(_FIXED, text)
+    for found in _PROMISE.finditer(text):
+        if not text[: found.start()].endswith(_DENIALS):
+            return found.group()
+    for pattern in (_TARGET, _URGE):
+        if found := pattern.search(text):
+            return found.group()
+    for found in _ADVICE.finditer(text):
+        if _PRICE in found.group() or not _CITES_RULE.search(text[: found.start()]):
+            return found.group()
+    return None
+
+
+def placeholder_ids(text: str) -> list[str]:
+    return _unique(_PLACEHOLDER.findall(text))
+
+
+def _unique(items: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(items))
+
+
+def substitute(text: str, facts: Facts) -> list[TextPart]:
+    """``text`` with each placeholder replaced by the fact's text. Ids must be known."""
+    parts: list[TextPart] = []
+    for index, piece in enumerate(_PLACEHOLDER.split(text)):
+        if index % 2:
+            parts.append(TextPart(text=facts[piece].text, fact_id=piece))
+        elif piece:
+            parts.append(TextPart(text=piece))
+    return parts
+
+
+def scan_text(text: str, facts: Facts, *, allowed: Collection[str] = ()) -> list[str]:
+    """Why a sentence of a model may not be shown; empty when it may.
+
+    ``allowed``: claim ids the sentence may name (a judge refers to "S1")."""
+    reasons = [
+        f"unknown fact id '{fact_id}'" for fact_id in placeholder_ids(text) if fact_id not in facts
+    ]
+
+    def marker(match: re.Match[str]) -> str:
+        fact = facts.get(match.group(1))
+        return _PRICE if fact is not None and fact.unit == "元" else _FACT
+
+    raw = _PLACEHOLDER.sub(marker, text)
+    for name in sorted(allowed, key=len, reverse=True):
+        raw = re.sub(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", _FIXED, raw)
+    spaced = _plain(raw)
+    rest = _squeeze(spaced)
+    if "{" in rest or "}" in rest:
+        reasons.append("malformed placeholder — write exactly {{fact_id}}")
+    digits = re.search(r"[0-9][0-9.,]*", rest)
+    other = next((c for c in raw if unicodedata.category(c).startswith("N")), None)
+    if digits or other:
+        found = digits.group() if digits else other
+        reasons.append(f"raw number '{found}' — use a {{{{fact_id}}}} placeholder")
+    percent = re.search("[%‰٪]", rest) or _PERCENT_WORDS.search(rest)
+    if percent:
+        reasons.append(f"raw percentage '{percent.group()}' — use a {{{{fact_id}}}} placeholder")
+    counted = _IDIOMS.sub(_FIXED, rest)
+    quantity = _QUANTITY.search(counted)
+    if quantity:
+        found = quantity.group()
+        reasons.append(f"written-out number '{found}' — use a {{{{fact_id}}}} placeholder")
+    altered = _ALTERED.search(counted)
+    if altered:
+        found = re.sub(f"[{_FACT}{_PRICE}]", "{{…}}", altered.group())
+        reasons.append(f"'{found}' changes the value of a placeholder — write it alone")
+    english = _ENGLISH.search(spaced)
+    if english:
+        reasons.append(f"English wording '{english.group()}' — write it in Chinese")
+    banned = _banned(rest)
+    if banned:
+        found = re.sub(f"[{_FACT}{_PRICE}]", "{{…}}", banned)
+        reasons.append(f"banned wording '{found}'")
+    return reasons
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def evaluate_check(check: ComparisonDraft, facts: Facts) -> CheckResult | str:
+    """The comparison worked out by the program, or the reason it cannot be."""
+    ids = [check.left] if check.right is None else [check.left, check.right]
+    unknown = [fact_id for fact_id in ids if fact_id not in facts]
+    if unknown:
+        return f"unknown fact id '{unknown[0]}' in checks"
+    left = facts[check.left]
+    if check.op in ("gt", "lt"):
+        right = facts[check.right or ""]
+        if not (_is_number(left.value) and _is_number(right.value)) or left.unit != right.unit:
+            return (
+                f"check '{check.left} {check.op} {check.right}' needs two numeric facts "
+                "with the same unit"
+            )
+        holds = left.value > right.value if check.op == "gt" else left.value < right.value
+        word = "高於" if check.op == "gt" else "低於"
+        sentence = f"{left.label} {left.text} {word} {right.label} {right.text}"
+    elif check.op in ("positive", "negative"):
+        if not _is_number(left.value):
+            return f"check '{check.op}' needs a numeric fact, not '{check.left}'"
+        holds = left.value > 0 if check.op == "positive" else left.value < 0
+        word = "為正" if check.op == "positive" else "為負"
+        sentence = f"{left.label} {left.text} {word}"
+    else:
+        if not isinstance(left.value, bool):
+            return f"check '{check.op}' needs a yes/no fact, not '{check.left}'"
+        holds = left.value is (check.op == "is_true")
+        word = "是" if check.op == "is_true" else "否"
+        sentence = f"{left.label}為「{word}」"
+    return CheckResult(
+        left=check.left,
+        op=check.op,
+        right=check.right,
+        holds=holds,
+        text=f"{sentence}：{'成立' if holds else '不成立'}",
+    )
+
+
+def _basis(fact_id: str, facts: Facts) -> str:
+    """How well founded a quoted fact is. The rule's own inputs and its replayed statistics
+    (``in_stats``) are what the win rate was computed with, so they are not "untested" even
+    though nobody graded them one by one."""
+    if fact_id.startswith("news."):
+        return "news"
+    fact = facts[fact_id]
+    if fact.grade == "untested" and fact.in_stats:
+        return "in_rule"
+    return fact.grade
+
+
+def ceiling(fact_ids: Collection[str], facts: Facts) -> RulingVerdict:
+    """The best verdict a claim resting on these facts may get."""
+    grades = {_basis(fact_id, facts) for fact_id in fact_ids}
+    if grades == {"tested_useless"}:
+        return "rejected"
+    if grades <= {"tested_useless", "news", "untested"}:
+        return "weak"
+    return "stands"
+
+
+def _claim_ceiling(in_text: list[str], used: list[str], facts: Facts) -> RulingVerdict:
+    """What the sentence itself quotes decides. Checks and the "facts" list are only named
+    beside it, so they never lift it; a sentence that quotes nothing gets the lowest of them."""
+    if in_text:
+        return ceiling(in_text, facts)
+    return min((ceiling([f], facts) for f in used), key=_VERDICT_ORDER.__getitem__)
+
+
+def cap(verdict: RulingVerdict, limit: RulingVerdict) -> RulingVerdict:
+    return verdict if _VERDICT_ORDER[verdict] <= _VERDICT_ORDER[limit] else limit
+
+
+@dataclass
+class CheckedClaim:
+    draft: ClaimDraft
+    claim: DebateClaim  # carries the model's id
+    ceiling: RulingVerdict
+
+
+@dataclass
+class CheckedSide:
+    claims: list[CheckedClaim] = field(default_factory=list)  # accepted and returned
+    concede: DebateConcession | None = None
+    concede_draft: ConcessionDraft | None = None
+    strongest: str | None = None  # the model's id of an accepted claim
+    dropped: int = 0
+    reasons: list[str] = field(default_factory=list)
+
+    @property
+    def accepted(self) -> list[CheckedClaim]:
+        return [item for item in self.claims if item.claim.status == "accepted"]
+
+
+def check_claim(draft: ClaimDraft, facts: Facts) -> tuple[CheckedClaim | None, list[str]]:
+    reasons = scan_text(draft.text, facts)
+    reasons += [f"unknown fact id '{f}' in facts" for f in draft.facts if f not in facts]
+    results: list[CheckResult] = []
+    for check in draft.checks:
+        found = evaluate_check(check, facts)
+        if isinstance(found, str):
+            reasons.append(found)
+        else:
+            results.append(found)
+    in_text = placeholder_ids(draft.text)
+    compared = [f for result in results for f in (result.left, result.right) if f]
+    used = _unique(in_text + compared + draft.facts)
+    if not used:
+        reasons.append("claim cites no fact — use a {{fact_id}} placeholder")
+    if reasons:
+        return None, _unique(reasons)
+    claim = DebateClaim(
+        id=draft.id,
+        parts=substitute(draft.text, facts),
+        checks=results,
+        fact_ids=used,
+        status="accepted" if all(result.holds for result in results) else "returned",
+    )
+    return CheckedClaim(draft, claim, _claim_ceiling(in_text, used, facts)), []
+
+
+def check_side(output: DebaterOutput, facts: Facts) -> CheckedSide:
+    side = CheckedSide()
+    seen: set[str] = set()
+    for draft in output.claims:
+        if draft.id in seen:
+            side.dropped += 1
+            side.reasons.append(f"claim {draft.id}: duplicate id")
+            continue
+        seen.add(draft.id)
+        checked, reasons = check_claim(draft, facts)
+        side.reasons += [f"claim {draft.id}: {reason}" for reason in reasons]
+        if checked is None:
+            side.dropped += 1
+        else:
+            side.claims.append(checked)
+
+    concede = output.concede
+    reasons = scan_text(concede.text, facts)
+    if concede.fact not in facts:
+        reasons.append(f"unknown fact id '{concede.fact}'")
+    if reasons:
+        side.reasons += [f"concede: {reason}" for reason in _unique(reasons)]
+    else:
+        side.concede = DebateConcession(
+            fact_id=concede.fact, parts=substitute(concede.text, facts)
+        )
+        side.concede_draft = concede
+
+    if output.strongest not in seen:
+        side.reasons.append(f"strongest: unknown claim id '{output.strongest}'")
+    elif any(item.draft.id == output.strongest for item in side.accepted):
+        side.strongest = output.strongest
+    return side
+
+
+@dataclass
+class CheckedRuling:
+    verdict: RulingVerdict
+    reason: list[TextPart]
+
+
+@dataclass
+class CheckedJudge:
+    view: str
+    rulings: dict[str, CheckedRuling] = field(default_factory=dict)
+    summary: list[TextPart] = field(default_factory=list)  # empty: no sentence passed
+    watch_items: list[WatchItem] = field(default_factory=list)
+    strongest_bull: str | None = None
+    strongest_bear: str | None = None
+    reasons: list[str] = field(default_factory=list)
+
+
+def _sentences(text: str, facts: Facts, claim_ids: Collection[str], where: str, out: list[str]):
+    """``text`` without the sentences that fail; their reasons go to ``out``."""
+    kept = []
+    for sentence in _SENTENCE.findall(text):
+        reasons = scan_text(sentence, facts, allowed=claim_ids)
+        if reasons:
+            out += [f"{where}: {reason}" for reason in reasons]
+        else:
+            kept.append(sentence)
+    return "".join(kept).strip()
+
+
+def check_judge(
+    output: JudgeOutput, facts: Facts, *, bull: Collection[str], bear: Collection[str]
+) -> CheckedJudge:
+    """``bull`` and ``bear``: the ids of the claims the judge was shown."""
+    ids = [*bull, *bear]
+    result = CheckedJudge(view=output.view)
+    for ruling in output.rulings:
+        if ruling.claim not in ids or ruling.claim in result.rulings:
+            result.reasons.append(f"rulings: unknown or repeated claim id '{ruling.claim}'")
+            continue
+        reason = _sentences(ruling.reason, facts, ids, f"ruling {ruling.claim}", result.reasons)
+        result.rulings[ruling.claim] = CheckedRuling(ruling.verdict, substitute(reason, facts))
+    result.reasons += [
+        f"rulings: claim {claim_id} has no ruling"
+        for claim_id in ids
+        if claim_id not in result.rulings
+    ]
+    summary = _sentences(output.summary, facts, ids, "summary", result.reasons)
+    result.summary = substitute(summary, facts)
+    for item in output.watch_items:
+        reasons = scan_text(item.text, facts, allowed=ids)
+        reasons += [f"unknown fact id '{f}'" for f in item.facts if f not in facts]
+        if reasons:
+            result.reasons += [f"watch item: {reason}" for reason in _unique(reasons)]
+            continue
+        result.watch_items.append(
+            WatchItem(
+                parts=substitute(item.text, facts),
+                fact_ids=_unique(placeholder_ids(item.text) + item.facts),
+            )
+        )
+    for name, side in (("strongest_bull", bull), ("strongest_bear", bear)):
+        claim_id = getattr(output, name)
+        if claim_id is None:
+            continue
+        if claim_id in side:
+            setattr(result, name, claim_id)
+        else:
+            result.reasons.append(f"{name}: unknown claim id '{claim_id}'")
+    return result

@@ -1,0 +1,73 @@
+/* 多空辯論. Neutral colours only: red and green mean price direction on this site. */
+
+.pbd,
+.pbd-result,
+.pbd-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pbd p,
+.pbd h4 {
+  margin: 0;
+}
+.pbd-block {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+.pbd-block h4 {
+  font-size: var(--text-sm);
+}
+.pbd-fixed {
+  font-weight: var(--weight-medium);
+}
+.pbd-notice {
+  padding: var(--space-2);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+}
+.pbd-num {
+  padding: 0 2px;
+  border: 0;
+  border-bottom: 1px dashed currentColor;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.pbd-fact {
+  display: block;
+  margin: var(--space-1) 0;
+  padding: var(--space-2);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+.pbd-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-3);
+}
+.pbd-stages li + li::before {
+  content: "→";
+  margin-right: var(--space-2);
+}
+.pbd-stages [aria-current="step"] {
+  color: var(--text);
+  font-weight: var(--weight-semibold, 600);
+}
+.pbd .pbd-start {
+  height: auto;
+  min-height: var(--touch);
+  white-space: normal;
+  text-align: left;
+}
