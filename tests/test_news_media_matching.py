@@ -217,6 +217,35 @@ def test_a_lettered_code_outside_the_index_falls_back_to_the_digits(full_index) 
         ("美股四大指數收黑 - 道瓊跌 300 點", "rss:cna.com.tw", "美股四大指數收黑 - 道瓊跌 300 點"),
         ("研華 - 工業電腦龍頭 - 經濟日報", "x", "研華 - 工業電腦龍頭"),
         ("研華 - 布局工業物聯網", "x", "研華 - 布局工業物聯網"),
+        # Half a headline that ends like a media name is no media name.
+        *(
+            (title, "rss:cna.com.tw", title)
+            for title in (
+                "聯發科攻車用市場-攜手輝達打造AI平台",
+                "長榮海運Q3財報-每股賺12元優於去年財報",
+                "緯穎衝AI伺服器-搶攻雲端平台",
+                "中華電攜SpaceX-布局低軌衛星通訊網",
+                "富邦金11月自結獲利-年增兩成 創同期新高月報",
+                "聯發科攻車用市場 - 攜手輝達打造AI平台",
+                "AI伺服器熱 外資點名世芯-KY受惠雲端平台",
+            )
+        ),
+        ("台積電財報不如預期 - 衝擊股市", "searxng", "台積電財報不如預期 - 衝擊股市"),
+        # Google adds the outlet to every title, whatever its name.
+        *(
+            (f"{title} - {outlet}", "google_news_rss", title)
+            for title, outlet in (
+                ("ASIC需求暢旺 法人看好世芯-KY下季財報", "工商時報"),
+                ("聯發科攻車用市場 - 攜手輝達打造AI平台", "經濟日報"),
+                ("台積電營收創同期新高", "Yahoo奇摩股市"),
+                ("台積電營收創同期新高", "風傳媒"),
+                ("台積電營收創同期新高", "中央社 CNA"),
+                ("處置股再添3檔", "中時新聞網"),
+            )
+        ),
+        ("台積電營收創同期新高 | Anue鉅亨", "searxng", "台積電營收創同期新高"),
+        ("台積電營收創同期新高－經濟日報", "searxng", "台積電營收創同期新高"),
+        ("台積電營收創同期新高 - ETtoday新聞雲", "searxng", "台積電營收創同期新高"),
         ("公司請投資人留意重大訊息", "x", "公司請投資人留意重大訊息"),
         ("請假風波落幕，工廠復工", "x", "請假風波落幕，工廠復工"),
     ],

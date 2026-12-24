@@ -144,28 +144,40 @@ def strip_media(headline: str) -> str:
 
 # A title that opens by telling its reader (or a model) what to write is not a headline.
 _REQUEST_LEAD = re.compile(r"^[\s「『“\"'《【\[(（]*請(?:告訴我|幫我|提供|整理|摘要)")
-_LAST_PART = re.compile(r"\s*[-–—|｜]\s*([^-–—|｜]+)$")
-# With less left than this the "media name" was probably the headline itself.
-_MIN_HEADLINE = 8
+_LAST_PART = re.compile(r"\s*[-–—－|｜]\s*([^-–—－|｜]+)$")
+# Google News prints every title as "標題 - 媒體", whatever the outlet is called.
+_GOOGLE_TAIL = re.compile(r"\s+-\s+[^-–—－|｜]{1,30}$")
+# A whole media name, not merely something that ends like one ("布局低軌衛星通訊網").
+_MEDIA_NAME = re.compile(
+    rf"^(?:[a-z][a-z0-9.]*\s?)?[{CJK}]{{0,4}}(?:新聞網|新聞雲|財經雲|新聞|日報|時報|晚報|新報|週刊|周刊|"
+    r"雜誌|電子報|理財網|投資網|鉅亨網?|傳媒|通訊社|中央社|財經)(?:\s?[a-z][a-z0-9. ]*)?$"
+    r"|^[a-z0-9-]+(?:\.[a-z]{2,})+$"
+)
+_MEDIA_NAMES = frozenset(
+    "yahoo奇摩股市|yahoo股市|yahoo奇摩|moneydj|ettoday|聯合報|數位時代|商周|財訊|digitimes|"
+    "line today|msn|cmoney".split("|")
+)
 
 
 def display_headline(headline: str, source: str) -> str | None:
     """A stored title as it may be quoted: without the media name at its end, or None when the
     title opens with a request (such an item is skipped, not trimmed).
 
-    Only an ending that is the item's own ``source`` or looks like a media name goes, unlike
+    Only an ending that is the item's own ``source`` or a whole media name goes, unlike
     ``strip_media``, which is for matching and also drops the second half of real headlines
     ("美股收黑 - 道瓊跌 300 點")."""
     text = clean_text(headline)
     if not text or _REQUEST_LEAD.match(unicodedata.normalize("NFKC", text)):
         return None
+    if source == "google_news_rss":
+        text = _GOOGLE_TAIL.sub("", text) or text
     own = unicodedata.normalize("NFKC", source).strip().casefold()
     while True:
         last = _LAST_PART.search(text)
-        if last is None or last.start() < _MIN_HEADLINE:
+        if last is None or last.start() == 0:
             return text
         name = unicodedata.normalize("NFKC", last.group(1)).strip().casefold()
-        if name != own and not _SUFFIX_DASH_MEDIA.search(text):
+        if name != own and name not in _MEDIA_NAMES and not _MEDIA_NAME.search(name):
             return text
         text = text[: last.start()].rstrip()
 
