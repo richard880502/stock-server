@@ -132,7 +132,7 @@ describe("DebatePanel", () => {
 
   it("keeps the judge's reason and adds why the program lowered the ruling", () => {
     const out = plain(html({ debate: DEBATE_V3 }));
-    expect(out).toContain("裁判：與多方 1 重複，新聞本身沒有提供數字。程式調整：只引用未經回測的資料，最高算薄弱。");
+    expect(out).toContain("裁判：與多方 1 重複，新聞本身沒有提供數字。程式調整：沒有引用支持這一方、又經過回測驗證的個股數據，程式判定最高只能算薄弱。");
   });
 
   it("offers to look again after it stopped waiting", () => {
@@ -216,7 +216,8 @@ describe("an outdated debate", () => {
     expect(at.every((index) => index >= 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
     expect(out).not.toContain("再看不用額度");
-    expect(out).not.toContain("可進場</");
+    // Today's conclusion is only in the list of changes, never shown as the debated one.
+    expect(out).not.toContain("可進場</span>");
   });
 
   it("does not put today's conclusion on a debate that stored none", () => {

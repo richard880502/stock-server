@@ -131,18 +131,20 @@ const condition = (
 ): Condition => ({ key, label, status, actual_text, required_text, needed_text, in_stats, fact_ids: [] });
 
 const LISTED = condition("listed", "營收驚奇名單", "pass", "第 3 名", "名單日前 20 名");
+const MARKET_RULE =
+  "加權指數收盤連續 3 日站上 60 日均線（季線）才進新股票；連續 3 日跌破就轉為空手，不進新股票。";
 const MARKET_OFF = condition(
   "market",
   "大盤規則",
   "fail",
-  "加權指數 37,300 點，季線之下",
-  "收盤連續 3 日站上季線",
-  "還差 +6.8%，目前連續 0 日",
+  "加權指數 37,300 點，低於 60 日均線 6.4%",
+  MARKET_RULE,
+  "還差 +6.8% 才到今天的均線；均線每天會變，近 5 日下移 430 點",
 );
-const MARKET_ON = condition("market", "大盤規則", "pass", "持股中", "收盤連續 3 日站上季線");
+const MARKET_ON = condition("market", "大盤規則", "pass", "加權指數 41,200 點，高於 60 日均線 3.4%", MARKET_RULE);
 
 const EXITS: Condition[] = [
-  condition("market_off", "大盤轉弱", "fail", "連續跌破 0 日", "收盤連續 3 日跌破季線", "再連 3 日才觸發"),
+  condition("market_off", "大盤轉弱", "fail", "大盤規則持股中", "大盤規則轉為空手。"),
   condition("rank_drop", "掉出名單", "fail", "第 3 名", "檢查日名次大於 60", "還差 57 名"),
 ];
 
@@ -154,13 +156,13 @@ const FACTS: Fact[] = [
     unit: "元",
     text: "300 元",
     as_of: "2026-12-23",
-    source: "證交所日收盤行情",
+    source: "證交所／櫃買中心日收盤行情",
     grade: "untested",
-    in_stats: true,
+    in_stats: false,
   },
   {
     id: "stock.rank.surprise",
-    label: "營收驚奇名次",
+    label: "營收驚奇名單日名次",
     value: 3,
     unit: "名",
     text: "第 3 名",
@@ -171,12 +173,12 @@ const FACTS: Fact[] = [
   },
   {
     id: "market.distance_pct",
-    label: "大盤與季線距離",
+    label: "大盤與均線距離",
     value: -6.4,
     unit: "%",
     text: "-6.4%",
     as_of: "2026-12-23",
-    source: "加權指數收盤",
+    source: "大盤指數收盤",
     grade: "untested",
     in_stats: true,
   },
@@ -269,7 +271,7 @@ const AVOID: PlaybookVerdict = {
   status: "avoid",
   headline: "符合避開條件：處置股",
   status_reason: "規則遇到處置股不進場。",
-  avoid: [{ key: "disposition", label: "處置股", text: "處置期間到 12/31。", fact_ids: [] }],
+  avoid: [{ key: "disposition", label: "處置股", text: "處置股不進場。目前公告到 12/31；結束後要等下一次名單日重新判斷，不是隔天就能進場。", fact_ids: ["risk.disposition", "risk.disposition_until"] }],
 };
 
 const NOT_LISTED: PlaybookVerdict = {
@@ -355,7 +357,7 @@ export const HOLDING_EXIT: HoldingVerdict = {
   status: "exit",
   headline: "大盤轉弱（12/22）",
   conditions: [
-    { ...EXITS[0], status: "pass", actual_text: "連續跌破 3 日", needed_text: "" },
+    { ...EXITS[0], status: "pass", actual_text: "大盤規則空手", needed_text: "" },
     EXITS[1],
   ],
   triggered: [
@@ -434,7 +436,7 @@ export const TODAY: PlaybookToday = {
   market: {
     exposure: 0,
     state_text: "大盤規則：空手，今天不進新股票",
-    change_text: "什麼時候改變：加權指數收盤連續 3 日站上季線（還差 +6.8%）。目前連續 0 日。",
+    change_text: "什麼時候改變：加權指數收盤連續 3 日站上 60 日均線（現在 37,300 點，均線 39,850 點，差 +6.8%）。均線近 5 日下移 430 點。目前還在均線下方，連續日數還沒開始算。",
     summary_text: "這條規則 84 次出場只有 26 次買回更便宜，價值在躲開少數幾次大跌。",
   },
   lists: [
@@ -487,7 +489,7 @@ export const TODAY_ENTER: PlaybookToday = {
   market: {
     exposure: 1,
     state_text: "大盤規則：持股中，可以進場",
-    change_text: "什麼時候改變：加權指數收盤連續 3 日跌破季線。",
+    change_text: "什麼時候改變：加權指數收盤連續 3 日跌破 60 日均線（現在 41,200 點，均線 39,850 點，差 -3.3%）。均線近 5 日上移 120 點。目前還在均線上方，連續日數還沒開始算。",
     summary_text: TODAY.market!.summary_text,
   },
   lists: [
@@ -776,7 +778,7 @@ export const DEBATE_V3: PlaybookDebate = {
           verdict: "weak",
           reason: [{ text: "與B1重複，新聞本身沒有提供數字。", fact_id: null }],
           max_verdict: "weak",
-          ceiling_note: "只引用未經回測的資料，最高算薄弱。",
+          ceiling_note: "沒有引用支持這一方、又經過回測驗證的個股數據，程式判定最高只能算薄弱。",
         },
       ],
       strongest: "B1",
@@ -786,7 +788,7 @@ export const DEBATE_V3: PlaybookDebate = {
     watch_items: [
       {
         parts: [
-          { text: "大盤與季線距離由 ", fact_id: null },
+          { text: "大盤與均線距離由 ", fact_id: null },
           { text: "-6.4%", fact_id: "market.distance_pct" },
           { text: " 轉正，才會開始計算進場條件。", fact_id: null },
         ],
@@ -814,14 +816,14 @@ export const DEBATE_V3: PlaybookDebate = {
 export const DEBATE_OUTDATED: PlaybookDebate = {
   ...DEBATE_V3,
   outdated: true,
-  changes: ["規則結論由「等待」變成「可進場」。", "營收驚奇名次由第 3 名變成第 5 名。"],
+  changes: ["規則結論：等待 → 可進場", "營收驚奇名單日名次：第 3 名 → 第 5 名"],
 };
 
 /** Outdated and stored before the rule conclusion was: nothing says what it was about. */
 export const DEBATE_OUTDATED_V2: PlaybookDebate = {
   ...DEBATE_DONE,
   outdated: true,
-  changes: ["辯論的格式已更新，當天的規則結論沒有存下來。"],
+  changes: ["辯論的格式已更新，重新辯論會用新版。", "那天的規則結論沒有存下來，無法比較結論有沒有變。"],
 };
 
 const unruled = (side: DebateSide): DebateSide => ({
@@ -854,7 +856,7 @@ export const DEBATE_ENTER_CAUTION: PlaybookDebate = {
   ...DEBATE_V3,
   result: {
     ...DEBATE_V3.result!,
-    rule: { status: "enter", headline: "符合進場條件", close: 300, market_state: "持股中" },
+    rule: { status: "enter", headline: "符合進場條件", close: 300, market_state: "可進場" },
     view: "caution",
   },
 };

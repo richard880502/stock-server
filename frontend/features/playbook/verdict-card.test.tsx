@@ -67,7 +67,7 @@ describe("VerdictCard", () => {
 
   it("lists the other group, the years and the range, hiding an incomplete year's numbers", () => {
     const out = html(VERDICTS.wait);
-    expect(out).toContain("如果現在不管大盤硬買");
+    expect(out).toContain("<h4>大盤空手時仍照名單買</h4>");
     expect(out).toContain("43%–51%");
     expect(out).toContain("最差一筆 −41%");
     expect(out).toContain("4 筆，沒有賺與賠兩邊的交易可比");

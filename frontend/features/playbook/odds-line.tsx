@@ -65,10 +65,10 @@ function Details({ odds, ignored }: { odds: Odds; ignored: Odds | null }) {
   const halves = [odds.early, odds.late].filter((slice): slice is OddsSlice => slice !== null);
   return (
     <details className="pb-details">
-      <summary>看更多：不管大盤硬買、逐年、誤差範圍</summary>
+      <summary>看更多：大盤空手時仍照名單買、逐年、誤差範圍</summary>
       {ignored && (
         <div className="pb-odds-group">
-          <h4>如果現在不管大盤硬買</h4>
+          <h4>大盤空手時仍照名單買</h4>
           <Headline odds={ignored} />
           <Sample odds={ignored} />
         </div>
