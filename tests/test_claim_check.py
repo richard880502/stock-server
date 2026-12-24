@@ -1370,6 +1370,7 @@ def quoting(*fact_ids):
 
 
 FAR = quoting("trend.ma60_gap_pct")
+FALLING = ("revenue.surprise", "trend.ret_5d", "price.atr14_pct")
 COUNTING = {"market__days_needed": 1, "market__streak": 2, "market__distance_pct": -2.9}
 
 
@@ -1392,10 +1393,19 @@ COUNTING = {"market__days_needed": 1, "market__streak": 2, "market__distance_pct
         (f"疑點是{EDGE}。", {}, (), False),
         (f"疑點是{EDGE}。", {"stock__rank__chips": 20, "stock__rank__surprise": 2}, (), False),
         # Revenue against the list.
-        (quoting("revenue.vs_12m_high"), {"revenue__vs_12m_high": -9.0}, (), True),
+        (quoting("revenue.vs_12m_high"), {"revenue__vs_12m_high": -9.0}, (), False),
+        (quoting("revenue.yoy"), {"revenue__yoy": -0.04}, (), False),  # shown as 0.0%
         (quoting("revenue.yoy_3m"), {"revenue__yoy_3m": -1.0}, (), True),
         (quoting("revenue.yoy"), {"revenue__yoy": -3.0}, (), True),
         (quoting("revenue.vs_12m_high", "revenue.yoy_3m", "revenue.yoy"), {}, (), False),
+        # The price against the list.
+        (FAR, {"trend__ma60_gap_pct": -11.3}, (), True),
+        (quoting("trend.ret_60d"), {"trend__ret_60d": -24.0}, (), True),
+        (quoting("trend.ret_60d"), {"trend__ret_60d": 24.0}, (), False),
+        # Strong revenue and a falling price: the fall is the doubt.
+        (quoting("trend.ret_5d"), {"trend__ret_5d": -5.9}, FALLING, True),
+        (quoting("revenue.surprise"), {"revenue__surprise": 1.5}, FALLING, False),
+        (quoting("price.atr14_pct"), {}, FALLING, False),
         # Risks, only while they are there.
         (quoting("risk.attention"), {"risk__attention": True}, (), True),
         (quoting("risk.high_pledge"), {"risk__high_pledge": True}, (), True),
@@ -1422,15 +1432,49 @@ def test_a_doubt_about_entering_needs_a_reason_the_facts_bear_out(
         for f, item in facts.items()
     }
     first = "名次{{stock.rank.chips}}領先。"
-    judged, text = judged_summary(first + summary, facts, "enter", clashing=clashing)
-    assert judged.view == "caution" and judged.unfounded == (not founded)
-    assert [r.split(":")[0] for r in judged.reasons] == ([] if founded else ["view"])
-    kept = founded or summary == "雙方各有依據。"
-    assert judged.swept == ([] if kept else [summary])
-    assert ("疑點" in text) == founded
-    for view in ("agree", "disagree"):
-        judged, _ = judged_summary(first + summary, facts, "enter", view=view)
-        assert not judged.unfounded and not judged.reasons and not judged.swept
+    for view in ("caution", "disagree"):
+        judged, text = judged_summary(first + summary, facts, "enter", view, clashing)
+        assert judged.view == view and judged.unfounded == (not founded)
+        assert [r.split(":")[0] for r in judged.reasons] == ([] if founded else ["view"])
+        assert founded or f"'{view}'" in judged.reasons[0]
+        assert judged.swept == ([] if founded else [summary])
+        assert ("疑點" in text) == founded
+    judged, _ = judged_summary(first + summary, facts, "enter", "agree", clashing)
+    assert not judged.unfounded and not judged.reasons and not judged.swept
+
+
+@pytest.mark.parametrize(
+    ("first", "founded"),
+    [
+        ("這檔最突出的是名次{{stock.rank.chips}}，在門檻{{rule.top_n.chips}}以內。", False),
+        ("這檔最突出的是新聞{{news.1}}。", False),
+        (f"決定性的疑點是{EDGE}。", True),
+        ("決定性的疑點是新聞{{news.1}}。", True),
+    ],
+)
+def test_what_stands_out_is_no_doubt_unless_it_is_called_one(first, founded):
+    facts = entering_facts(stock__rank__chips=20, news__1="「第三季營收創高」")
+    for summary in (f"{first}{FAR}", f"\n{first}\n{FAR}"):
+        judged, _ = judged_summary(summary, facts, "enter")
+        assert judged.unfounded == (not founded)
+
+
+def test_a_slip_in_the_wording_of_a_doubt_costs_the_sentence_and_not_the_view():
+    slip = "名次領先。決定性的疑點是股價高於季線{{trend.ma60_gap_pct}}，一週內漲太多。"
+    far = ("trend.ma60_gap_pct",)
+    judged, text = judged_summary(slip, entering_facts(), "enter", clashing=far)
+    assert (judged.unfounded, judged.swept, text) == (False, [], "名次領先。")
+    assert [r.split(":")[0] for r in judged.reasons] == ["summary"]
+    # Without a reason both are told, and the sentence is counted as the doubt it is.
+    judged, text = judged_summary(slip, entering_facts(), "enter")
+    assert judged.unfounded and len(judged.swept) == 1 and text == "名次領先。"
+    assert [r.split(":")[0] for r in judged.reasons] == ["summary", "view"]
+    # An id that does not exist is no reason.
+    judged, _ = judged_summary("名次領先。決定性的疑點是{{news.9}}。", entering_facts(), "enter")
+    assert judged.unfounded
+    # A first sentence the scan rejects does not make the doubt the first one.
+    judged, text = judged_summary("漲了三成。不過股價偏高。", entering_facts(), "enter")
+    assert judged.unfounded and text == ""
 
 
 @pytest.mark.parametrize(
@@ -1439,17 +1483,36 @@ def test_a_doubt_about_entering_needs_a_reason_the_facts_bear_out(
         ("最先需要改變的是股價與季線的距離縮小，追價的疑慮才會減輕。", "名次領先。"),
         ("最先需要改變的是股價與季線的距離縮小。", "名次領先。"),
         ("不過籌碼仍強。", "名次領先。"),
+        ("這個風險要等股價回到季線附近才會降低。", "名次領先。"),
+        ("在那之前追價的震盪風險不會消失。", "名次領先。"),
+        ("若這項落差縮小，看法才會改變。", "名次領先。"),
+        ("後續先看這一點有沒有改善。", "名次領先。"),
         ("最脆弱的地方是本益比{{value.pe_percentile}}。", "名次領先。最脆弱的地方是本益比97.0。"),
     ],
 )
 def test_what_an_unfounded_doubt_leaves_behind_goes_with_it(after, left):
     judged, text = judged_summary(f"名次領先。{FAR}{after}", entering_facts(), "enter")
     assert judged.unfounded and text == left
-    # Without a doubt before it, what has to change first may stay.
-    judged, text = judged_summary(
-        "最脆弱的地方是營收。最先需要改變的是營收。", entering_facts(), "enter"
-    )
-    assert judged.unfounded and text == "最脆弱的地方是營收。最先需要改變的是營收。"
+
+
+@pytest.mark.parametrize(
+    ("summary", "view", "left"),
+    [
+        # A doubt that is not called one.
+        ("名次領先。不過股價高出季線{{trend.ma60_gap_pct}}，漲幅{{trend.ret_5d}}遠大於平常日波動"
+         "{{price.atr14_pct}}。", "caution", "名次領先。"),
+        ("名次領先。股價高於季線{{trend.ma60_gap_pct}}，主要證據指向相反方向。", "disagree",
+         "名次領先。"),
+        ("主要證據指向相反方向。最脆弱的地方是營收。", "disagree", "最脆弱的地方是營收。"),
+        ("營收和股價方向相反。資料和結論對不上。", "disagree", "營收和股價方向相反。"),
+        ("名次領先。最脆弱的地方是營收，對進場條件有保留。", "caution", "名次領先。"),
+        ("名次領先；股價偏高。", "caution", "名次領先。"),
+        ("條件都通過，但有一項保留。這個疑點消失前看法不變。", "caution", ""),
+    ],
+)  # fmt: skip
+def test_nothing_of_an_unfounded_doubt_stands_beside_agree(summary, view, left):
+    judged, text = judged_summary(summary, entering_facts(), "enter", view)
+    assert judged.unfounded and text == left
 
 
 @pytest.mark.parametrize(
@@ -1502,7 +1565,11 @@ def test_the_doubts_the_judge_may_name_are_those_the_program_accepts():
                     "risk.disposition", "risk.attention", "risk.high_pledge", "risk.days_to_ex",
                     "news.*", "stock.rank.*", "stock.rank_now.*", "rule.top_n.*", "fact_ids"):
         assert fact_id in named, fact_id
-    assert "trend." not in named and "price.atr14_pct" in others
+    for fact_id in ("trend.ret_5d", *claim_check._PRICE_AGAINST):
+        assert fact_id in named, fact_id
+    # Being under the record month and the daily range are named as no doubt only.
+    assert "vs_12m_high" not in named and "price.atr14_pct" not in named
+    assert "price.atr14_pct" in others and "營收低於先前高點" in others
     # Every one of its examples of a doubt is one the check keeps.
     for text in re.findall("例：「([^」]*疑點[^」]*)」", JUDGE_PROMPT):
         facts = entering_facts(**COUNTING, stock__rank__chips=20)
@@ -1516,6 +1583,23 @@ def test_the_example_sentences_of_the_judge_prompt_pass_the_scan():
     for text in examples:
         facts = {f: fact(f, 1.0, "1%", "%") for f in claim_check.placeholder_ids(text)}
         assert claim_check.scan_text(text, facts) == [], text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "結論和哪一項資料對不上，需要先釐清。",
+        "最脆弱的地方是本益比位置{{value.pe_percentile}}，處於近一年偏高的一端。",
+        *(
+            f"{opener}營收還沒回到近一年高峰，差{{{{revenue.vs_12m_high}}}}。"
+            for opener in ("最脆弱的地方是", "最脆弱的是", "決定性的疑點是")
+        ),
+    ],
+)
+def test_the_openers_the_judge_is_told_to_use_pass_the_scan(text):
+    facts = {f: fact(f, 1.0, "1%", "%") for f in claim_check.placeholder_ids(text)}
+    assert claim_check.scan_text(text, facts) == []
+    assert claim_check.scan_text("最脆弱的地方是股價將創近一年新高。", facts)
 
 
 @pytest.mark.parametrize(

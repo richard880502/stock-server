@@ -22,6 +22,7 @@ from test_playbook_stats import rulebook, save_index
 
 from quant_signal.application.playbook import PlaybookService
 from quant_signal.domain.models import NewsItem
+from quant_signal.domain.playbook import Contradiction
 from quant_signal.infrastructure.memory import MemoryQuantRepository
 from quant_signal.quant import claim_check
 from quant_signal.settings import Settings
@@ -64,7 +65,27 @@ def details(text):
 # --------------------------------------------------------------------------- the latest day
 
 
-async def test_a_run_prints_every_part_and_the_totals(capsys):
+async def test_a_doubt_that_rests_on_a_headline_alone_is_counted(capsys):
+    world = await make_world()
+    world.repo.news_items[A] = [
+        NewsItem(
+            symbol=A,
+            headline="公司證實遭網攻 後續影響待觀察",
+            url="https://example.com/1",
+            source="中央社",
+            published_at=at(FRIDAY, 9),
+            retrieved_at=at(FRIDAY, 10),
+        )
+    ]
+    ruling = judge(view="caution", summary="名次領先。決定性的疑點是新聞{{news.1}}。")
+    assert await run(world.repo, world.book, at(FRIDAY, 23), Model(ruling=[ruling]), A) == 0
+    out = capsys.readouterr().out
+    assert "    NEWS ONLY: " in out and "entering on news alone: 1/1 (100%)" in out
+
+
+async def test_a_run_prints_every_part_and_the_totals(capsys, monkeypatch):
+    clash = Contradiction(key="any", text="矛盾", fact_ids=["trend.ma60_gap_pct"])
+    monkeypatch.setattr("quant_signal.application.playbook.contradictions", lambda **_: [clash])
     world = await make_world()
     before = stored(world.repo)
     model = Model(
@@ -80,7 +101,7 @@ async def test_a_run_prints_every_part_and_the_totals(capsys):
                     }
                     for c in ("B1", "B2", "S1", "S2")
                 ],
-                summary="雙方各有依據。現在不適合進場。",
+                summary="雙方各有依據，股價離季線{{trend.ma60_gap_pct}}。現在不適合進場。",
             )
         ],
     )
@@ -95,7 +116,7 @@ async def test_a_run_prints_every_part_and_the_totals(capsys):
     assert first["tokens"]["totals"]["calls"] == 5 and second["tokens"]["totals"]["calls"] == 4
     assert f"{A} {FRIDAY}: done rule=enter view=disagree " in out
     assert "bull: stands 1  weak 1  rejected 0  no ruling 0  returned 0  strongest=B2" in out
-    assert "    summary: 雙方各有依據。\n" in out
+    assert "    summary: 雙方各有依據，股價離季線+5.0%。\n" in out
     assert 'DROPPED bear first claim S1: "跌了三成" | written-out number' in out
     assert 'DROPPED judge first ruling B1: "各項數字都很好。" | sweeping (no retry)' in out
     assert 'DROPPED judge retry summary: "現在不適合進場。" | banned wording' in out
@@ -104,6 +125,7 @@ async def test_a_run_prints_every_part_and_the_totals(capsys):
     assert "claims accepted: 8/8 (100%)" in out and "claims dropped: 0/8 (0%)" in out
     assert "sentences dropped: 21  bear first 1  judge first 10  judge retry 10" in out
     assert "view when the rule says enter: agree 0  caution 0  disagree 2" in out
+    assert "NEWS ONLY" not in out and "entering on news alone: 0/2 (0%)" in out
     assert "bull verdicts: stands 2  weak 2" in out
     assert stored(world.repo) == before and world.repo.playbook_debates == {}
     # The checks are the package's own again.

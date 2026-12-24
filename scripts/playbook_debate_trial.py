@@ -282,8 +282,9 @@ def replay_warnings(view: AsOf, designed_on: date) -> list[str]:
 @contextmanager
 def watched_checks() -> Iterator[dict[str, Any]]:
     """Collects, while the debate runs, each sentence its checks dropped (side, step, what, text,
-    reasons) and the views the judge itself gave, before the program limits them."""
-    seen: dict[str, Any] = {"dropped": [], "views": []}
+    reasons), the views the judge itself gave, before the program limits them, and the summaries
+    whose doubt about 可進場 rests on a headline alone, which the program cannot weigh."""
+    seen: dict[str, Any] = {"dropped": [], "views": [], "news_only": []}
     rounds: Counter[str] = Counter()
     check_side, check_judge = claim_check.check_side, claim_check.check_judge
 
@@ -313,6 +314,10 @@ def watched_checks() -> Iterator[dict[str, Any]]:
         seen["views"].append(output.view)
         when = step("judge")
         ids = [*bull, *bear]
+        if options.get("status") == "enter" and output.view != "agree" and not result.unfounded:
+            rest = {f: fact for f, fact in facts.items() if not f.startswith("news.")}
+            if not claim_check.doubts_entering(output.summary, rest, options.get("clashing", ())):
+                seen["news_only"].append("".join(part.text for part in result.summary))
 
         def scan(what: str, text: str) -> None:
             if reasons := claim_check.scan_text(text, facts, allowed=ids):
@@ -366,6 +371,7 @@ class Totals:
         self.views: Counter[tuple[str, str]] = Counter()
         self.verdicts: dict[str, Counter[str]] = {"bull": Counter(), "bear": Counter()}
         self.dropped: Counter[str] = Counter()
+        self.news_only = 0
 
     def show(self, record: Any, status: str, seen: dict[str, Any], *, reasons: bool) -> None:
         """One finished debate: printed, and added to the totals."""
@@ -398,6 +404,9 @@ class Totals:
                 print(f"    {name}: {_tally(found)}  strongest={side['strongest']}")
             print(f"    summary: {_text(payload['summary'])}")
             self.views[status, view] += 1
+            if _text(payload["summary"]) in seen["news_only"]:
+                self.news_only += 1
+                print("    NEWS ONLY: the doubt rests on a headline alone")
         for item in seen["dropped"]:
             print(
                 f"    DROPPED {item['side']} {item['step']} {item['what']}: "
@@ -450,6 +459,8 @@ class Totals:
                 f"{view} {self.views[status, view]}" for view in ("agree", "caution", "disagree")
             )
             print(f"view when the rule says {status}: {found}")
+        doubted = self.views["enter", "caution"] + self.views["enter", "disagree"]
+        print(f"doubts about entering on news alone: {_ratio(self.news_only, doubted)}")
         for name, tally in self.verdicts.items():
             print(f"{name} verdicts: {_tally(tally)}")
 

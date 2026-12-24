@@ -331,6 +331,7 @@ _BEFORE_WINDOW = _NAMES | _PLACES | _ARRIVED | set(
     "最新 近期 單月 另一面是 代表 表示 顯示 說明 反映 意味 意味著 這 這檔 可以看到 "
     "可以看出 等待期間 後續觀察 若 的 自己 自身 本身 規模 表現 差距 距離 和 與 跟 及 、 "
     "相較於 相對 相對於 在 是 為 不在 不是 並不在 並非 只有 屬於 處於 處在 處 位於 落在 "
+    "最脆弱的地方是 最脆弱的是 決定性的疑點是 "
     "落於 落入 守在 來到 達到 接近 貼近 靠近 逼近 距 離 比 較 低於 高於 從 自 以 就 放在".split()
 )
 _AFTER_WINDOW = _NAMES | _PLACES | set(
@@ -452,8 +453,12 @@ _RECORD = ("odds.", "odds_ignored.")
 _LEANS_ON = re.compile(
     "^(?:不過|但是?|然而|只是|可是|即使如此)|這[個項份種]?(?:疑點|疑慮|保留|優勢)"
 )
-# What an unsupported doubt about 可進場 leaves behind besides: what "has to change first".
-_LEANS_ON_A_DOUBT = re.compile(f"{_LEANS_ON.pattern}|(?:最先|首先|優先|先)需?要?(?:改變|釐清)")
+# Said against 可進場 besides: that the evidence points the other way.
+_AGAINST = re.compile(
+    f"{_DOUBT.pattern}|(?:證據|資料)[^{_CLAUSE_END}]{{0,8}}相反|對不上|不支持|不同意|不一致"
+)
+# What the judge is told to open the one sentence with that stands beside 同意 as it is.
+_WEAKEST_POINT = "最脆弱"
 # A rank this close to the end of the list may drop out on the next list day.
 _EDGE = 0.9
 # "只剩幾個交易日": the list is made again every week.
@@ -706,29 +711,43 @@ def doubts_waiting(summary: str, facts: Facts, status: PlaybookStatus) -> bool:
 _UNDER_THE_LINE = (
     "market.days_needed", "market.streak", "market.distance_pct", "market.move_needed_pct"
 )  # fmt: skip
-_REVENUE_AGAINST = ("revenue.vs_12m_high", "revenue.yoy_3m", "revenue.yoy")
+# Below zero, these point against a list that picks strength. Being under the record month is
+# usual for a stock whose revenue is far up on the year, so that is not among them.
+_REVENUE_AGAINST = ("revenue.yoy_3m", "revenue.yoy")
+_PRICE_AGAINST = ("trend.ma60_gap_pct", "trend.ret_60d")
+# Part of a contradiction, but no doubt without its other fact: the strength, and the yardstick.
+_NO_DOUBT_ALONE = ("revenue.surprise", "price.atr14_pct")
 
 
 def doubts_entering(summary: str, facts: Facts, clashing: Collection[str] = ()) -> bool:
     """Whether a summary quotes a reason to doubt 可進場 that the facts bear out. ``clashing``: the
     facts of the contradictions the program found for this stock. That a stock of these lists has
-    risen and stands above its quarter line is no such reason by itself."""
+    risen and stands above its quarter line is no such reason by itself. The first sentence names
+    what stands out, so a rank or a headline there is no doubt unless it is called one."""
 
     def doubtful(fact_id: str) -> bool:
         fact = facts.get(fact_id)
         if fact is None:
             return False
-        if fact_id in clashing or fact_id.startswith("news."):
+        if fact_id in clashing and fact_id not in _NO_DOUBT_ALONE:
             return True
         if fact_id in _UNDER_THE_LINE:
             state = facts.get("market.state")
             return "market.days_needed" in facts and state is not None and state.value == "可進場"
-        if fact_id in _REVENUE_AGAINST:
-            return _is_number(fact.value) and fact.value < 0
+        if fact_id in _REVENUE_AGAINST or fact_id in _PRICE_AGAINST:
+            return _is_number(fact.value) and round(fact.value, 1) < 0  # not shown as 0.0%
         return fact_id.startswith("risk.") and _supports(fact, facts, "bear")
 
+    def told_as_doubt(sentence: str) -> bool:
+        quoted = placeholder_ids(sentence)
+        return any(f.startswith("news.") and f in facts for f in quoted) or _nearly_off_the_list(
+            quoted, facts
+        )
+
     return any(map(doubtful, placeholder_ids(summary))) or any(
-        _nearly_off_the_list(placeholder_ids(s), facts) for s in _SENTENCE.findall(summary)
+        told_as_doubt(sentence)
+        for index, sentence in enumerate(_told(summary))
+        if index or _doubts(sentence)
     )
 
 
@@ -1159,6 +1178,10 @@ def _sentences(
     return "".join(kept).strip()
 
 
+def _told(summary: str) -> list[str]:
+    return [sentence for sentence in _SENTENCE.findall(summary) if sentence.strip()]
+
+
 def _nudges(sentence: str) -> bool:
     return misses_gains(sentence) or rests_on_the_record(sentence)
 
@@ -1167,17 +1190,32 @@ def _doubts(sentence: str) -> bool:
     return _DOUBT.search(_squeeze(_plain(sentence))) is not None
 
 
-def _without(
-    summary: str, unwanted: Callable[[str], bool], leaning: re.Pattern[str] = _LEANS_ON
-) -> tuple[str, list[str]]:
+def _beside_agree(summary: str) -> tuple[str, list[str]]:
+    """What of a summary may stand beside 同意 once its doubt has no reason, and what may not. A
+    doubt need not be called one, so only the first sentence (what stands out) and the weakest
+    point stay: the rest is the doubt or refers to it."""
+    kept: list[str] = []
+    out: list[str] = []
+    for index, sentence in enumerate(_told(summary)):
+        text = _squeeze(_plain(sentence))
+        stands = index == 0 or text.startswith(_WEAKEST_POINT)
+        (kept if stands and not _AGAINST.search(text) else out).append(sentence)
+    return _joined(kept, out)
+
+
+def _without(summary: str, unwanted: Callable[[str], bool]) -> tuple[str, list[str]]:
     """A summary without its unwanted sentences and what leans on them, and those left out."""
     kept: list[str] = []
     out: list[str] = []
     for sentence in _SENTENCE.findall(summary):
-        if unwanted(sentence) or (out and leaning.search(_squeeze(_plain(sentence)))):
+        if unwanted(sentence) or (out and _LEANS_ON.search(_squeeze(_plain(sentence)))):
             out.append(sentence)
         else:
             kept.append(sentence)
+    return _joined(kept, out)
+
+
+def _joined(kept: list[str], out: list[str]) -> tuple[str, list[str]]:
     told = "".join(kept).strip()
     if out and told.endswith(("；", ";")):  # its second half is gone
         told = told[:-1] + "。"
@@ -1195,8 +1233,9 @@ def check_judge(
 ) -> CheckedJudge:
     """``bull`` and ``bear``: the ids of the claims the judge was shown. ``status``: what the rule
     says. On 等待 and 避開 a doubt needs one of the reasons of ``doubts_waiting``, and the summary
-    may not hold the list's record or missed gains against it. On 可進場 "caution" needs one of the
-    reasons of ``doubts_entering`` (``clashing``: the fact ids of the program's contradictions)."""
+    may not hold the list's record or missed gains against it. On 可進場 any view but "agree"
+    needs one of the reasons of ``doubts_entering`` (``clashing``: the fact ids of the program's
+    contradictions)."""
     ids = [*bull, *bear]
     result = CheckedJudge(view=output.view)
     for ruling in output.rulings:
@@ -1228,16 +1267,18 @@ def check_judge(
                 f"view: '{output.view}' on 等待 or 避開 needs one of the listed reasons, quoted "
                 "with its {{fact_id}} in the summary — otherwise choose agree"
             )
-    elif status == "enter" and output.view == "caution":
-        result.unfounded = not doubts_entering(summary, facts, clashing)
+    elif status == "enter" and output.view != "agree":
+        # Decided on what the judge wrote: a slip in the wording costs the sentence, not the view.
+        result.unfounded = not doubts_entering(told, facts, clashing)
         if result.unfounded:
-            summary, doubts = _without(summary, _doubts, _LEANS_ON_A_DOUBT)
+            told, doubts = _beside_agree(told)
             result.swept += doubts
+            summary = _sentences(told, facts, ids, "summary", [])  # its reasons are given above
             result.reasons.append(
-                "view: 'caution' on 可進場 needs one of the listed doubts, quoted with its "
-                "{{fact_id}} in the summary. A recent gain, the distance from the quarter line, "
-                "the P/E percentile or margin balance is none by itself — otherwise choose agree "
-                "and call it the weakest point, not a doubt"
+                f"view: '{output.view}' on 可進場 needs one of the listed doubts, quoted with its "
+                "{{fact_id}} in the summary. Unless contradictions lists it, a recent gain, the "
+                "distance above the quarter line, the P/E percentile or margin balance is none — "
+                "otherwise choose agree and call it the weakest point, not a doubt"
             )
     result.summary = substitute(summary, facts)
     for item in output.watch_items:

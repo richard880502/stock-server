@@ -515,7 +515,7 @@ async def test_the_result_keeps_the_conclusion_it_was_about():
 @pytest.mark.parametrize(
     ("kwargs", "symbol", "view", "stored"),
     [
-        ({}, A, "disagree", "disagree"),  # 可進場
+        ({}, A, "agree", "agree"),  # 可進場; doubts about it have a test of their own
         ({"market_up": False}, A, "disagree", "agree"),  # 等待, and no reason for a doubt
         ({"market_up": False}, A, "agree", "agree"),
         ({}, C, "caution", "agree"),  # not on a list: nothing to agree or disagree with
@@ -568,12 +568,37 @@ async def test_a_doubt_about_entering_needs_what_the_program_found(monkeypatch):
     kept = found.result
     assert (kept.view, len(kept.summary)) == ("agree", 3)
 
+    # Also when it leaves a ruling out: the weakest point is told.
+    weakest = "最脆弱的地方是股價高於季線{{trend.ma60_gap_pct}}。"
+    second = judge(claims=("B1", "B2", "S1"), summary=f"名次領先。{weakest}")
+    found, _, _ = await debate(await make_world(), Model(ruling=[ruling, second]))
+    text = "".join(part.text for part in found.result.summary)
+    assert found.result.view == "agree" and "最脆弱" in text
+
+    # Going one step further is no way around the check.
+    further = judge(view="disagree", summary="名次領先。股價偏高，主要證據指向相反方向。")
+    for answers in ([ruling, further], [further]):
+        found, _, _ = await debate(await make_world(), Model(ruling=answers))
+        text = "".join(part.text for part in found.result.summary)
+        assert found.result.view == "agree" and "相反" not in text
+
     # The same words are a doubt once the program lists the contradiction itself.
     clash = Contradiction(key="any", text="矛盾", fact_ids=["trend.ma60_gap_pct"])
     monkeypatch.setattr("quant_signal.application.playbook.contradictions", lambda **_: [clash])
     model = Model(ruling=[ruling])
     found, _, _ = await debate(await make_world(), model)
     assert found.result.view == "caution" and len(model.calls) == 3
+    assert "疑點" in "".join(part.text for part in found.result.summary)
+    found, _, _ = await debate(
+        await make_world(), Model(ruling=[ruling | {"view": "disagree"}])
+    )
+    assert found.result.view == "disagree"
+
+    # And it does not lose to a rewrite that has every ruling but dropped the reason.
+    short = judge(view="caution", claims=("B1", "B2", "S1"), summary=ruling["summary"])
+    vague = judge(view="caution", summary="名次領先。決定性的疑點是股價離季線太遠。")
+    found, _, _ = await debate(await make_world(), Model(ruling=[short, vague]))
+    assert found.result.view == "caution"
     assert "疑點" in "".join(part.text for part in found.result.summary)
 
 

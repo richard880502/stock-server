@@ -292,30 +292,33 @@ JUDGE_PROMPT = (
 
 意見（view，寫完 rulings 再決定）。先看 program_verdict.status，每一種的判斷方式不同：
 - enter（可進場）：
-  先核對結論和資料是否一致：結論或 program_verdict.reason 說某個條件通過，conditions 或 facts
-  卻顯示沒有通過（例如結論說大盤規則通過，market.state 卻是空手），一律選 disagree，不選 caution，
-  總結寫出哪一筆資料對不上。
+  先核對結論和資料是否一致：結論或 program_verdict.reason 說某個條件通過，conditions 裡 kind 是
+  entry 的條件或 facts 卻顯示沒有通過（例如結論說大盤規則通過，market.state 卻是空手），
+  一律選 disagree，不選 caution，總結寫出哪一項資料對不上，並引用它的代號。
   agree：下面列出的疑點都沒有出現。這時 agree 就是正確答案，總結仍要寫出這檔最弱的一點，
   但稱它「最脆弱的地方」，不要稱為疑點。
   caution：至少出現下列一種疑點，而且總結寫出那一筆的代號。只有這些算疑點：
   大盤規則快要轉為空手：market.state 是可進場，而且 market.days_needed 已經出現。
   寫出 market.days_needed 或 market.streak。
   contradictions 列出的矛盾，例如股價離季線太遠、營收強但股價下跌、最新名次掉出續抱範圍：
-  寫出那一項 fact_ids 裡的代號。
+  寫出那一項 fact_ids 裡的代號；營收強但股價下跌的那一項要寫出 trend.ret_5d。
   名次在名單邊緣：名單日名次 stock.rank.* 正好等於或貼著 rule.top_n.*，或最新名次
   stock.rank_now.* 已經在門檻外；同時在兩份名單上時，兩份都要這樣才算。名次和門檻的代號寫在同一句。
-  營收和名單的方向相反：revenue.vs_12m_high、revenue.yoy_3m 或 revenue.yoy 是負的。
+  營收和名單的方向相反：revenue.yoy_3m 或 revenue.yoy 是負的。
+  股價和名單的方向相反：trend.ma60_gap_pct 或 trend.ret_60d 是負的。
   風險標記是「是」（risk.disposition、risk.attention、risk.high_pledge），
   或除權息日 risk.days_to_ex 就在這幾天。
-  新聞 news.* 裡有會影響這檔的重大事件。
+  新聞 news.* 裡有對這檔不利的重大事件。
   名單挑的就是營收或籌碼強的股票，它們通常已經漲過一段，股價也在季線之上，所以這件事本身不是疑點。
-  contradictions 沒有列出時，股價高於季線、近期漲幅、本益比位置偏高、融資增加，
+  contradictions 沒有列出時，股價高於季線、近期漲幅、本益比位置偏高、融資增加、營收低於先前高點，
   單獨或合在一起都不能選 caution，只能寫成最脆弱的地方。
   不要拿 trend.ret_5d 這類多日累計的報酬和 price.atr14_pct 比大小：後者是單日的平常波動，
   累計報酬本來就比較大，兩者相比說明不了什麼。
+  contradictions 已經列出「營收強，但近 5 日跌幅大於一個平常日波動」時除外，那一項照 fact_ids 引用。
   歷史紀錄（odds.*、odds_ignored.*）是整份名單的成績，不是這檔的疑點。
   沒有寫出上面任何一種疑點的代號，程式會改成 agree，並刪掉寫疑點的句子。
   disagree：除了結論和資料對不上，這檔自己的主要證據明顯指向相反方向時也選它。
+  總結同樣要寫出上面列出的疑點代號，否則程式也會改成 agree。
 - wait（等待）與 avoid（避開）：最多到 caution，不選 disagree。先看 program_verdict.reason 是在
   等什麼、避開什麼。caution 要有這檔自己的、或時間點上的具體理由，而且能用代號查對；
   只有下列情形才選 caution，其他選 agree：
@@ -340,7 +343,8 @@ JUDGE_PROMPT = (
   總結不可以說等待或避開會少掉獲利的機會，這樣的句子會被退回。
 - not_listed（不在名單）：規則對這檔沒有意見，沒有結論可以同意，view 一律填 agree，
   畫面不會顯示成同意。不要判斷偏多或偏空，總結的寫法見下面。
-- 沒有測試過的資料讓論點最高只能算 weak，但屬於上面列出的疑點時，仍可以是 caution 的理由。
+- 沒有測試過的資料讓論點最高只能算 weak，但在可進場時，屬於上面列出的疑點的
+  仍可以是 caution 的理由。
 - 每檔股票都找得到小缺點，只有會改變看法的才算疑點；也不要因為結論是程式給的就選 agree。
 - 輸入沒有任何人的持股資料，不要假設讀者已經買進。
 
@@ -352,9 +356,9 @@ JUDGE_PROMPT = (
   例：「這檔最突出的是營收年增{{revenue.yoy}}，而且名次領先。」
   例：「處置只剩{{risk.disposition_sessions_left}}，而名次{{stock.rank.chips}}在名單門檻{{rule.top_n.chips}}以內，下一次名單日{{entry.next_review}}若仍在門檻內，避開的原因就不存在。」
   例：「決定性的疑點是名次{{stock.rank.chips}}正好在門檻上，名單只取{{rule.top_n.chips}}，下一次名單日{{entry.next_review}}只要退步，等待的前提就不存在。」
-  例：「決定性的疑點是大盤規則再{{market.days_needed}}就會轉為空手，出場條件可能很快成立。」
-  例：「結論寫大盤規則已通過，資料卻顯示大盤規則是{{market.state}}，進場條件其實少了一關。」
-  例：「最脆弱的地方是股價已高於季線{{trend.ma60_gap_pct}}，回落時的震盪可能較大。」
+  例：「決定性的疑點是大盤規則再{{market.days_needed}}就會轉為空手，出場條件可能很快成立。」（可進場）
+  例：「結論寫大盤規則已通過，資料卻顯示大盤規則是{{market.state}}，進場條件其實少了一關。」（可進場）
+  例：「最脆弱的地方是股價已高於季線{{trend.ma60_gap_pct}}，回落時的震盪可能較大。」（可進場）
   例：「最脆弱的是名次{{stock.rank.surprise}}已貼近名單的門檻，名單只取{{rule.top_n.surprise}}。」
 - not_listed：第一句寫這檔自己的數字裡最值得注意的一點，例如方向相反的兩筆數字。
   第二句寫它離名單有多遠：挑名次最接近門檻的那一份名單，把名單日名次 stock.rank.* 與門檻
@@ -1036,10 +1040,11 @@ def _side_worth(found: claim_check.CheckedSide) -> tuple[int, int, int]:
 
 def _completeness(
     judged: claim_check.CheckedJudge, status: PlaybookStatus
-) -> tuple[bool, int, bool, int]:
-    # On 可進場 an unfounded doubt was cut out of the summary: an answer without one is better.
+) -> tuple[bool, bool, int, int]:
+    # On 可進場 an unfounded doubt was cut out of the summary: an answer without one is better,
+    # and a founded one must not lose to it over a missing ruling.
     whole = status != "enter" or not judged.unfounded
-    return bool(judged.summary), len(judged.rulings), whole, -len(judged.reasons)
+    return bool(judged.summary), whole, len(judged.rulings), -len(judged.reasons)
 
 
 async def _together(steps: Iterable[Coroutine]) -> list:
