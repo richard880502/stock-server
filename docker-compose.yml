@@ -141,7 +141,7 @@ services:
       SYNC_LOOKBACK_DAYS: ${SYNC_LOOKBACK_DAYS:-500}
     command: >
       sh -c "alembic upgrade head &&
-             uvicorn quant_signal.adapters.rest.main:app --host 0.0.0.0 --port 8000"
+             uvicorn quant_signal.adapters.rest.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 3"
     depends_on:
       postgres:
         condition: service_healthy

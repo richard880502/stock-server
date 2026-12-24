@@ -1069,6 +1069,8 @@ def run() -> None:
         host=settings.api_host,
         port=settings.api_port,
         log_level=settings.log_level.lower(),
+        # As in the compose files: an open quotes stream must not hold up the shutdown hooks.
+        timeout_graceful_shutdown=3,
     )
 
 

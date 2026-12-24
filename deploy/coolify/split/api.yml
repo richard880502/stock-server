@@ -46,7 +46,7 @@ services:
       PLAYBOOK_DEBATE_ENABLED: ${PLAYBOOK_DEBATE_ENABLED:-false}
       PLAYBOOK_DEBATE_DAILY_CAP: ${PLAYBOOK_DEBATE_DAILY_CAP:-150}
     command: "sh -c \"alembic upgrade head &&\n       uvicorn quant_signal.adapters.rest.main:app\
-      \ --host 0.0.0.0 --port 8000\"\n"
+      \ --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 3\"\n"
     healthcheck:
       test:
       - CMD

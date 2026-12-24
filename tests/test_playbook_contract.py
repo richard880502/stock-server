@@ -6,13 +6,16 @@ from __future__ import annotations
 
 import copy
 import re
+import shlex
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
+from quant_signal.application import playbook_debate
 from quant_signal.domain import playbook as domain
 from quant_signal.domain.playbook import (
     Holding,
@@ -227,6 +230,22 @@ def test_both_compose_files_pass_the_settings_to_the_app(name) -> None:
     assert "PLAYBOOK_ENABLED: ${PLAYBOOK_ENABLED:-true}" in app_env
     assert "PLAYBOOK_DEBATE_ENABLED: ${PLAYBOOK_DEBATE_ENABLED:-false}" in app_env
     assert "PLAYBOOK_DEBATE_DAILY_CAP: ${PLAYBOOK_DEBATE_DAILY_CAP:-150}" in app_env
+
+
+@pytest.mark.parametrize(
+    "path", ["docker-compose.yml", "docker-compose.coolify.yml", "deploy/coolify/split/api.yml"]
+)
+def test_the_api_ends_its_debates_before_it_is_killed(path) -> None:
+    """Without a limit uvicorn waits for open streams before it runs the shutdown hook that
+    refunds running debates, and the container is killed 10 s after it is told to stop."""
+    service = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))["services"]["api"]
+    shell, flag, script = shlex.split(service["command"])
+    assert (shell, flag) == ("sh", "-c")
+    # One line: a line break would end the command before its last option.
+    server = shlex.split(script.split("&&")[1].strip().splitlines()[0])
+    wait = int(server[server.index("--timeout-graceful-shutdown") + 1])
+    assert wait + playbook_debate.STOP_WAIT_SECONDS <= 9
+    assert "stop_grace_period" not in service  # the default, which the limit above relies on
 
 
 @pytest.mark.parametrize("name", ["api", "mcp", "worker", "quotes"])
