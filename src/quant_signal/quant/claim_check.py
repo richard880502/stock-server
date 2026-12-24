@@ -268,6 +268,48 @@ _ADVICE = re.compile(
         )
     )
 )
+# The window of a fact that looks back one year, in the words of its label: "本益比在自己近一年
+# 歷史裡的位置". Only a place inside the window: "近一年漲勢明顯" and "近一年新低" say more than
+# the fact does, and "新高" has its own idiom above.
+_YEAR_WINDOW = re.compile(
+    f"(?:(?<![{_NUMERALS}將附])(?:過去|最近|近)|(?<=[距離於比])|(?<=[回來達]到))"
+    "一年(?:以?來|內|間)?的?(?="
+    "歷史(?:區間|位置|水準|範圍|[高低][點檔峰谷位]|[裡中內](?!的?勝率)|來看)|"
+    "[高低](?:[點檔峰谷位]|水[準位])|(?:偏|較|相對)[高低]|最[高低](?:點|位置|水準)|"
+    "區間|水[準位]|範圍|位置|分位|來看)"
+)
+# Whose window it is. A sentence that names one of them has to quote that one's fact.
+_YEAR_FACTS = {
+    "value.pe_percentile": "本益比|評價|估值",
+    "trend.high_52w_gap_pct": "股價|收盤|走勢",
+    "market.drawdown_pct": "大盤|加權|指數",
+    "revenue.vs_12m_high": "營收",
+}
+_YEAR_SUBJECT = re.compile(
+    "|".join(f"(?P<s{n}>{words})" for n, words in enumerate(_YEAR_FACTS.values()))
+    # Things no fact follows over a year.
+    + "|外資|投信|自營|法人|大戶|主力|持股|籌碼|融資|融券|毛利|獲利|盈餘|殖利率|淨值|"
+    "成交|存貨|股利|配息|(?:報酬|漲幅|跌幅)(?=[仍也已正還都]*(?:處|位於|落|在|來到|創|是|為))"
+)
+_JOINED = re.compile(f"[^{_CLAUSE_END}]{{0,4}}?(?:與|和|及|跟|同|、|以及|連同)")
+# Where something is said to go: the window is no description then.
+_WILL = (
+    "(?:(?<![機大社委協董工商])會(?![計議員])|將(?!近)|即將|可望|有望|可能|預[計期估測料]|有機會|勢必|"
+    "(?<![未不何])必(?![須要])|應該|應可|(?<!不)一定|肯定)"
+)
+_AHEAD = re.compile(
+    f"{_WILL}|[上下]看|看[到至向好]|挑戰|目標|瞄準|劍指|直[指奔]|邁向|蓄勢|等[著到待]|準備|未來|後[續市]|"
+    "明年|下[週月次一]|喊|朝|衝"
+)
+_MOVE_AHEAD = re.compile(
+    f"{_WILL}[^{_CLAUSE_END}]{{0,6}}?(?:漲|跌|回到|回升|重返|收復|站上|反彈|突破|創|攻|衝|噴|翻|走[高低])"
+)
+_SOON = re.compile("時間問題|指日可待|遲早|早晚|不遠|近在眼前|在望|可期|唾手可得")
+_NOT_AHEAD = re.compile(
+    f"(?:{_NOT_MEAN}|不一定|未必|不見得|不保證)[^{_CLAUSE_END}{_NEGATION}]*$"
+)
+# Trading or holding: no part of describing a window.
+_HANDLING = re.compile(f"{_TRADE}|[買賣](?![超壓盤氣])|抱|持有|撿")
 # Urging, or setting the rule aside: not excused by naming the rule.
 _URGE = re.compile(
     "|".join(
@@ -307,6 +349,22 @@ _SWEEPING = re.compile(
     f"[^{_CLAUSE_END}]{{0,6}}?{_WORSE}"
     f"|(?:全面|處處|樣樣|各方面都)[^{_CLAUSE_END}]{{0,2}}?{_WORSE}"
 )
+
+# "籌碼並非全面轉差" says there is another side as well.
+_NOT_ALL = re.compile(
+    "(?:並非|並不是|不是|未必|並未|尚未|還沒有?|(?<!有)沒有|不算|稱不上|談不上|不代表|不等於|不表示|"
+    "不見得|不至於|(?<![無莫除])非|未)(?:是|已|已經)?$"
+)
+_NO_DENIAL = re.compile(f"[{_NEGATION}否豈何誰哪怎]|難道|什麼")
+
+# A judge's nudge against a rule that says 等待 or 避開: what doing nothing may cost.
+_MISSED_GAINS = re.compile(
+    f"錯過|錯失|踏空|少賺|機會成本|(?:等待|等候|觀望|空手|避開)[^{_CLAUSE_END}]{{0,8}}代價"
+)
+_DOUBT = re.compile("疑點|疑慮|疑問|有保留")
+_RECORD = ("odds.", "odds_ignored.")
+# Facts that say the conclusion itself is about to change.
+_TIMING = ("market.days_needed", "market.streak", "risk.disposition_sessions_left")
 
 # Simplified characters that would hide a unit, a numeral or a banned word (scan only).
 _FOLD = str.maketrans(
@@ -354,6 +412,86 @@ def _squeeze(text: str) -> str:
 
 def _clause_before(text: str, end: int) -> str:
     return re.split(f"[{_CLAUSE_END}]", text[:end])[-1]
+
+
+def _clause_after(text: str, start: int) -> str:
+    return re.split(f"[{_CLAUSE_END}]", text[start:])[0]
+
+
+def _looks_ahead(clause: str, pattern: re.Pattern[str]) -> bool:
+    """Whether a clause says where something goes and does not deny it ("不代表會回升")."""
+    for found in pattern.finditer(clause):
+        denial = _NOT_AHEAD.search(clause[: found.start()])
+        if denial is None or _TURNED.search(_NEUTRAL.sub("", clause[: denial.start()])):
+            return True
+    return False
+
+
+def _names_a_quoted_fact(sentence: str, found: re.Match[str], quoted: Collection[str]) -> bool:
+    """Whether the window belongs to a quoted fact: the subject named last before it (with those
+    joined to it), or else the first one after it. A sentence that names none is believed."""
+    ids = list(_YEAR_FACTS)
+
+    def belongs(subject: re.Match[str]) -> bool:
+        return subject.lastgroup is not None and ids[int(subject.lastgroup[1:])] in quoted
+
+    before = list(_YEAR_SUBJECT.finditer(sentence, 0, found.start()))
+    if not before:
+        after = _YEAR_SUBJECT.search(sentence, found.end())
+        return after is None or belongs(after)
+    subjects = [before.pop()]
+    while before and _JOINED.fullmatch(sentence, before[-1].end(), subjects[-1].start()):
+        subjects.append(before.pop())
+    return all(belongs(subject) for subject in subjects)
+
+
+def _without_year_windows(sentence: str, quoted: Collection[str]) -> str:
+    """A plain, squeezed sentence without "近一年" where it only repeats the window of a fact the
+    sentence quotes. Beside a forecast, a trade or another subject it stays a number."""
+    if (
+        not any(fact_id in _YEAR_FACTS for fact_id in quoted)
+        or _HANDLING.search(sentence)
+        or _SOON.search(sentence)
+        or any(_looks_ahead(c, _MOVE_AHEAD) for c in re.split(f"[{_CLAUSE_END}]", sentence))
+    ):
+        return sentence
+
+    def taken_out(found: re.Match[str]) -> str:
+        clause = _clause_before(sentence, found.start()) + _clause_after(sentence, found.start())
+        describes = _names_a_quoted_fact(sentence, found, quoted) and not _looks_ahead(
+            clause, _AHEAD
+        )
+        return _FIXED if describes else found.group()
+
+    return _YEAR_WINDOW.sub(taken_out, sentence)
+
+
+def sweeping(sentence: str) -> bool:
+    """Whether a sentence compares "all the numbers" at once and does not deny it."""
+    text = _squeeze(_plain(sentence))
+    for found in _SWEEPING.finditer(text):
+        clause = _clause_before(text, found.start())
+        denial = _NOT_ALL.search(clause)
+        asks = re.search("[嗎?]", re.split("[,。;!]", text[found.end() :])[0])
+        if denial is None or asks or _NO_DENIAL.search(clause[: denial.start()]):
+            return True
+    return False
+
+
+def misses_gains(sentence: str) -> bool:
+    """Whether a sentence says that waiting may cost gains."""
+    return _MISSED_GAINS.search(_squeeze(_plain(sentence))) is not None
+
+
+def rests_on_the_record(sentence: str) -> bool:
+    """Whether a sentence calls the list's record alone a doubt. It is the same for every stock
+    on the list and on the rule card already."""
+    quoted = placeholder_ids(sentence)
+    return (
+        _DOUBT.search(_squeeze(_plain(sentence))) is not None
+        and bool(quoted)
+        and all(fact_id.startswith(_RECORD) for fact_id in quoted)
+    )
 
 
 def _denied(text: str, found: re.Match[str], denial: _Denial) -> bool:
@@ -438,9 +576,13 @@ def scan_text(text: str, facts: Facts, *, allowed: Collection[str] = ()) -> list
         fact = facts.get(match.group(1))
         return _PRICE if fact is not None and fact.unit == "元" else _FACT
 
-    raw = _PLACEHOLDER.sub(marker, text)
-    for name in sorted(allowed, key=len, reverse=True):
-        raw = re.sub(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", _FIXED, raw)
+    def marked(piece: str) -> str:
+        piece = _PLACEHOLDER.sub(marker, piece)
+        for name in sorted(allowed, key=len, reverse=True):
+            piece = re.sub(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", _FIXED, piece)
+        return piece
+
+    raw = marked(text)
     spaced = _plain(raw)
     rest = _squeeze(spaced)
     if "{" in rest or "}" in rest:
@@ -453,7 +595,14 @@ def scan_text(text: str, facts: Facts, *, allowed: Collection[str] = ()) -> list
     percent = re.search("[%‰٪]", rest) or _PERCENT_WORDS.search(rest)
     if percent:
         reasons.append(f"raw percentage '{percent.group()}' — use a {{{{fact_id}}}} placeholder")
+    # Sentence by sentence: a fact quoted in the next one does not excuse this one.
+    sentences = [
+        (_squeeze(_plain(marked(piece))), placeholder_ids(piece))
+        for piece in _SENTENCE.findall(text)
+    ]
     counted = rest
+    if "".join(sentence for sentence, _ in sentences) == rest:
+        counted = "".join(_without_year_windows(*sentence) for sentence in sentences)
     quoted = placeholder_ids(text)
     for prefix, idiom in _QUOTING_IDIOMS:
         if any(fact_id.startswith(prefix) for fact_id in quoted):
@@ -740,7 +889,9 @@ class CheckedJudge:
     strongest_bull: str | None = None
     strongest_bear: str | None = None
     reasons: list[str] = field(default_factory=list)
-    swept: list[str] = field(default_factory=list)  # sweeping sentences left out of rulings
+    # Left out without a retry: sweeping sentences of rulings, nudges against waiting.
+    swept: list[str] = field(default_factory=list)
+    record_only: bool = False  # the doubt about waiting is the list's record, not this stock
 
 
 def _sentences(
@@ -756,7 +907,7 @@ def _sentences(
     a sentence about "all the numbers" goes there instead, with no reason to retry for."""
     kept = []
     for sentence in _SENTENCE.findall(text):
-        if swept is not None and _SWEEPING.search(_squeeze(_plain(sentence))):
+        if swept is not None and sweeping(sentence):
             swept.append(sentence)
             continue
         reasons = scan_text(sentence, facts, allowed=claim_ids)
@@ -768,9 +919,15 @@ def _sentences(
 
 
 def check_judge(
-    output: JudgeOutput, facts: Facts, *, bull: Collection[str], bear: Collection[str]
+    output: JudgeOutput,
+    facts: Facts,
+    *,
+    bull: Collection[str],
+    bear: Collection[str],
+    waiting: bool = False,
 ) -> CheckedJudge:
-    """``bull`` and ``bear``: the ids of the claims the judge was shown."""
+    """``bull`` and ``bear``: the ids of the claims the judge was shown. ``waiting``: the rule says
+    等待 or 避開, where the summary may not hold the list's record against it."""
     ids = [*bull, *bear]
     result = CheckedJudge(view=output.view)
     for ruling in output.rulings:
@@ -785,7 +942,15 @@ def check_judge(
         for claim_id in ids
         if claim_id not in result.rulings
     ]
-    summary = _sentences(output.summary, facts, ids, "summary", result.reasons)
+    told = output.summary
+    if waiting:
+        nudges = [s for s in _SENTENCE.findall(told) if misses_gains(s) or rests_on_the_record(s)]
+        result.swept += nudges
+        result.record_only = bool(nudges) and not any(
+            fact_id in _TIMING for fact_id in placeholder_ids(told)
+        )
+        told = "".join(s for s in _SENTENCE.findall(told) if s not in nudges)
+    summary = _sentences(told, facts, ids, "summary", result.reasons)
     result.summary = substitute(summary, facts)
     for item in output.watch_items:
         reasons = scan_text(item.text, facts, allowed=ids)

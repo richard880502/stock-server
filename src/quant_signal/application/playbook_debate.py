@@ -170,6 +170,8 @@ _WRITING_RULES = """
   trend.vs_industry_60d 叫「波段報酬與同產業的差」，
   value.pe_percentile 叫「本益比在自己歷史裡的位置」，
   其他期間用「短線」「近期」「波段」這類說法。
+- 「近一年」只能用來說明 value.pe_percentile、trend.high_52w_gap_pct、market.drawdown_pct、
+  revenue.vs_12m_high 這幾筆資料在看多長的歷史，而且同一句要寫出那一筆的代號。
 - 代號只能用 facts 裡列出的 id。
 - 代號代入後已經含有單位和說明，不要再加：rule.top_n.* 會變成「前幾名」，
   stock.rank.* 會變成「第幾名」，market.confirm_rule 會變成一整句話，
@@ -293,26 +295,40 @@ JUDGE_PROMPT = (
   odds_ignored.* 不對應現在是正常的，不算疑點。
   disagree：這檔自己的主要證據明顯指向相反方向。
 - wait（等待）與 avoid（避開）：最多到 caution，不選 disagree。先看 program_verdict.reason 是在
-  等什麼、避開什麼，只有下列情形才選 caution，其他選 agree：
-  在等大盤（market.state 是空手）：指數已經站上均線，只差確認的日數（market.days_needed 已經出現）；
-  或 odds_ignored.* 的每筆平均、超額與後段都大於零，而且這檔自己的證據也強。
-  避開：避開的原因快要結束（例如 risk.disposition_sessions_left 已經很少），而且這檔自己的證據也強。
-  大盤規則可進場時指數跌破均線，支持的是等待；大盤怎麼變都不影響避開；
-  等的是歷史成績或下一次名單日時選 agree。
-  空方的理由支持的就是等待或避開，不能拿來當 caution 的理由。
+  等什麼、避開什麼。caution 要有這檔自己的、或時間點上的具體理由，而且能用代號查對；
+  只有下列情形才選 caution，其他選 agree：
+  在等大盤（market.state 是空手）：指數已經站上均線，只差確認的日數（market.days_needed 已經出現）。
+  避開：避開的原因快要結束，例如 risk.disposition_sessions_left 只剩幾個交易日。
+  這檔自己有一筆數字讓結論本身站不穩，也就是那筆數字稍微一變，等待或避開的原因就不存在。
+  下列都不是 caution 的理由：
+  歷史紀錄（odds.*、odds_ignored.*）是整份名單的成績，對名單上每一檔都一樣，規則卡上也已經有；
+  最多在一條 rulings 裡提到，不可以當成疑點，也不要寫進總結。
+  名次好、營收好、籌碼強是這檔在名單上的原因，不是等待的疑點。
+  空方的理由支持的就是等待或避開。大盤規則可進場時指數跌破均線，支持的是等待；
+  大盤怎麼變都不影響避開；等的是歷史成績或下一次名單日時選 agree。
+  總結不可以說等待或避開會少掉獲利的機會，這樣的句子會被刪掉。
 - not_listed（不在名單）：規則對這檔沒有意見，沒有結論可以同意，view 一律填 agree，
-  畫面不會顯示成同意。summary 改為說明哪一方的論點站得住，以及它靠的是
-  回測過的資料還是沒有測過的資料；不要判斷偏多或偏空。
+  畫面不會顯示成同意。不要判斷偏多或偏空，總結的寫法見下面。
 - 沒有測試過的資料讓論點最高只能算 weak，但仍可以是 caution 的理由。
 - 每檔股票都找得到小缺點，只有會改變看法的才算疑點；也不要因為結論是程式給的就選 agree。
 - 輸入沒有任何人的持股資料，不要假設讀者已經買進。
 
 總結（summary，最多三句）：
-- 第一句：這檔自己最特別的一點。第二句：這檔的證據最脆弱的地方；view 是 caution 或
-  disagree 時，這裡寫出決定性的疑點。第三句：最先需要改變的是什麼，規則卡已經寫過的就省略。
+- enter、wait、avoid：第一句寫這檔自己最特別的一點。第二句寫這檔的證據最脆弱的地方；
+  view 是 caution 或 disagree 時，這裡寫出決定性的疑點。
+  第三句寫最先需要改變的是什麼，規則卡已經寫過的就省略。
 - 不要重述規則結論、大盤狀態或「同意規則結論」，也不要逐條複述 rulings。
   例：「這檔最突出的是營收年增{{revenue.yoy}}，而且名次領先。」
+  例：「處置只剩{{risk.disposition_sessions_left}}，避開的原因快要結束，之後要看下一次名單日的名次。」
   例：「最脆弱的是名次{{stock.rank.surprise}}已貼近名單的門檻，名單只取{{rule.top_n.surprise}}。」
+- not_listed：第一句寫這檔自己的數字裡最值得注意的一點，例如方向相反的兩筆數字。
+  第二句寫它離名單有多遠：挑最接近門檻的那一份名單，把名次 stock.rank.* 與門檻 rule.top_n.*
+  的代號並列，再說這檔的哪一種數字要怎麼改變，名次才有機會進到門檻以內；沒有名次就說沒有名次。
+  空方的名次論點成立、多方的資料沒有單獨回測過，是每一檔不在名單的股票都有的情形，不要寫；
+  只有和這個情形不同時，才說哪一方靠的是回測過的資料。
+  每檔用自己的說法，不要套固定句型，下面的例句只示範代號怎麼放。
+  例：「營收年增{{revenue.yoy}}，波段報酬卻是{{trend.ret_60d}}，成長還沒有反映在走勢上。」
+  例：「兩份名單裡較接近的是強勢籌碼，名次{{stock.rank.chips}}，名單只取{{rule.top_n.chips}}，走勢與籌碼要先明顯轉強。」
 
 接下來留意（watch_items，最多三條，沒有就給 []）：
 - 每一條是一個條件：現在的數值、門檻，以及達到之後規則狀態或這檔的解讀會怎麼變，
@@ -873,7 +889,11 @@ class PlaybookDebateService:
 
         def check(output: JudgeOutput) -> claim_check.CheckedJudge:
             return claim_check.check_judge(
-                output, evidence.facts, bull=ids["bull"], bear=ids["bear"]
+                output,
+                evidence.facts,
+                bull=ids["bull"],
+                bear=ids["bear"],
+                waiting=evidence.rule.status in ("wait", "avoid"),
             )
 
         first = await _attempt(run, "judge", run.judge, JUDGE_PROMPT, payload, JudgeOutput)
@@ -1150,7 +1170,7 @@ def _result(
         used.update(item.fact_ids)
     used.update(part.fact_id for part in parts if part.fact_id)
     return DebateResult(
-        view=_view(judged.view, evidence.rule.status),
+        view=_view("agree" if judged.record_only else judged.view, evidence.rule.status),
         summary=summary,
         bull=bull,
         bear=bear,

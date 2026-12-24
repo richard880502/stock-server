@@ -308,8 +308,8 @@ def watched_checks() -> Iterator[dict[str, Any]]:
                 drop(who, when, what, text, reasons)
         return result
 
-    def judge_checked(output: Any, facts: Any, *, bull: Any, bear: Any) -> Any:
-        result = check_judge(output, facts, bull=bull, bear=bear)
+    def judge_checked(output: Any, facts: Any, *, bull: Any, bear: Any, **options: Any) -> Any:
+        result = check_judge(output, facts, bull=bull, bear=bear, **options)
         seen["views"].append(output.view)
         when = step("judge")
         ids = [*bull, *bear]
@@ -320,14 +320,16 @@ def watched_checks() -> Iterator[dict[str, Any]]:
 
         for ruling in output.rulings:
             for sentence in claim_check._SENTENCE.findall(ruling.reason):
-                plain = claim_check._squeeze(claim_check._plain(sentence))
-                if claim_check._SWEEPING.search(plain):
+                if claim_check.sweeping(sentence):
                     what = f"ruling {ruling.claim}"
                     drop("judge", when, what, sentence.strip(), ["sweeping (no retry)"])
                 else:
                     scan(f"ruling {ruling.claim}", sentence)
         for sentence in claim_check._SENTENCE.findall(output.summary):
-            scan("summary", sentence)
+            if sentence in result.swept:
+                drop("judge", when, "summary", sentence.strip(), ["against waiting (no retry)"])
+            else:
+                scan("summary", sentence)
         for item in output.watch_items:
             scan("watch item", item.text)
         return result

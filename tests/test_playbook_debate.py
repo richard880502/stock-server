@@ -530,6 +530,16 @@ async def test_how_far_the_view_may_go_depends_on_the_conclusion(kwargs, symbol,
     assert (kept["view"], kept["swept"]) == (view, 0) and kept["verdicts"]["B1"] == "stands"
 
 
+async def test_missed_gains_are_no_reason_to_doubt_waiting():
+    world = await make_world(market_up=False)
+    ruling = judge(summary="名次{{stock.rank.surprise}}。決定性的疑點是等待可能錯過漲勢。")
+    found, _, _ = await debate(world, Model(ruling=[ruling]))
+    assert found.result.view == "agree"
+    assert "錯過" not in "".join(part.text for part in found.result.summary)
+    kept = world.repo.playbook_debates[found.id].tokens["judge"]
+    assert (kept["view"], kept["swept"]) == ("caution", 1)
+
+
 async def test_the_judge_is_told_the_ceiling_and_its_reason_survives_the_cap():
     world = await make_world()
     bull = side("B", "收盤 {{price.close}} 高於季線 {{price.ma60}}", "名次 {{stock.rank.surprise}}")

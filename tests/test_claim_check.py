@@ -3,6 +3,7 @@ ceilings and banned words."""
 
 from __future__ import annotations
 
+import inspect
 import re
 from datetime import date
 
@@ -742,6 +743,173 @@ def test_wording_tied_to_a_fact_needs_that_fact(text):
     assert any(r.startswith("written-out") for r in claim_check.scan_text(text, TRIAL_FACTS))
 
 
+# Every sentence the scan dropped in the trial of prompt v3 (2026-12-24) for "一年".
+YEAR_CLAIMS = [
+    "股價近期上漲{{trend.ret_20d}}之後，本益比在自己歷史裡的位置只在{{value.pe_percentile}}，"
+    "以自身近一年的水準看評價仍偏低，但這只是和自己比較，不代表比同業便宜。",
+    "{{revenue.period}}年增率 {{revenue.yoy}} 看似強勁，也高於近期累計營收年增 {{revenue.yoy_3m}}，"
+    "但營收相對先前高點仍是 {{revenue.vs_12m_high}}，代表營收規模還沒回到近一年高峰，"
+    "高年增率不等於營收創高。",
+    "近期股價上漲{{trend.ret_20d}}之後，本益比在自己近一年歷史裡的位置仍只有"
+    "{{value.pe_percentile}}，以自身歷史來看評價仍在偏低的一側。",
+    "波段報酬{{trend.ret_60d}}，與航運同業中位數的差為{{trend.vs_industry_60d}}，表現明顯強於同業，"
+    "而本益比在自己近一年歷史裡的位置是{{value.pe_percentile}}，評價不算偏高；"
+    "相反的是近期報酬只有{{trend.ret_20d}}，漲勢已趨緩。",
+    "本益比在自己歷史裡的位置只有 {{value.pe_percentile}}，處於近一年偏低的一端，"
+    "而最新營收年增仍有 {{revenue.yoy}}，評價沒有跟著營收走高；"
+    "股價距近一年高點 {{trend.high_52w_gap_pct}}，也反映市場態度仍保守。",
+    "本益比在自己歷史裡的位置只有 {{value.pe_percentile}}，評價已落在近一年的低檔，"
+    "同時營收年增仍有 {{revenue.yoy}}；但低檔位置也反映股價波段報酬 {{trend.ret_60d}} 的大幅修正。",
+]
+YEAR_FACTS = TRIAL_FACTS | {
+    f: fact(f, -3.0, "-3.0%", "%")
+    for text in YEAR_CLAIMS
+    for f in [*claim_check.placeholder_ids(text), "market.drawdown_pct", "price.high60"]
+}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *YEAR_CLAIMS,
+        "大盤仍低於近一年高峰，差距{{market.drawdown_pct}}",
+        "股價距一年高峰還有{{trend.high_52w_gap_pct}}",
+        "股價離近一年最高點{{trend.high_52w_gap_pct}}",
+        "以近一年來看，本益比的位置是{{value.pe_percentile}}",
+        "本益比在過去一年區間裡的位置是{{value.pe_percentile}}，不代表股價會回升",
+        "本益比處於近一年低點附近，位置只有{{value.pe_percentile}}",
+        "最新營收與近一年的高峰相比是{{revenue.vs_12m_high}}",
+        "外資賣超未停，股價仍在近一年高檔，差距只有{{trend.high_52w_gap_pct}}",
+        "評價在近一年偏低，位置{{value.pe_percentile}}，未必會回升",
+    ],
+)
+def test_the_window_of_a_quoted_fact_is_no_quantity(text):
+    assert claim_check.scan_text(text, YEAR_FACTS) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "一年內會漲",
+        "一年賺",
+        "抱一年",
+        "抱一年就會回到高峰",
+        "一年新高",
+        "股價創近一年新高",
+        "本益比處於近一年新低",
+        "近一年漲勢明顯",
+        "近一年都在上漲",
+        "近一年獲利高峰",
+        "近一年歷史勝率偏高",
+        "近一年半高峰",
+        "近三年低檔",
+        "近十一年高峰",
+        "將近一年低檔",
+        "連續一年高檔",
+        "整整一年低檔整理",
+        "近一年低檔三次",
+        "近一年高峰的八成",
+        "過去一年很強",
+        # Forecasts and targets.
+        "股價會回到近一年高峰",
+        "股價將回到近一年高峰",
+        "股價可望重返近一年高峰",
+        "股價有機會挑戰近一年高峰",
+        "股價上看近一年高峰",
+        "股價目標是近一年高峰",
+        "股價朝近一年高峰邁進",
+        "股價回到近一年高峰只是時間問題",
+        "股價遲早回到近一年高峰",
+        "難道不代表股價會回到近一年高峰",
+        "不代表股價不會回到近一年高峰",
+        "股價會上漲，重返近一年高峰",
+        "股價處於近一年低檔，將反彈",
+        "股價離近一年高峰不遠",
+        "近一年高峰在望",
+        "下一站是近一年高峰",
+        "近一年歷史裡的勝率偏高",
+        "營收將創近一年高峰",
+        "營收會創近一年高峰",
+        # Trades.
+        "近一年低檔適合布局",
+        "近一年低檔買進",
+        "本益比處於近一年低檔，持有就好",
+        # What no quoted fact measures over a year.
+        "外資持股處於近一年高檔",
+        "融資餘額來到近一年高峰",
+        "毛利率與營收同處近一年高檔",
+        "三大法人買超處於近一年高檔",
+    ],
+)
+def test_other_uses_of_a_year_stay_blocked_beside_every_window_fact(text):
+    beside = "，" + "、".join(f"{{{{{f}}}}}" for f in claim_check._YEAR_FACTS)
+    for sentence in (text, text + beside):
+        reasons = claim_check.scan_text(sentence, YEAR_FACTS)
+        assert any(r.startswith(("banned", "written-out")) for r in reasons), sentence
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "評價已落在近一年的低檔",
+        "評價已落在近一年的低檔，{{price.high60}}",
+        "評價已落在近一年的低檔，{{revenue.vs_12m_high}}",
+        "營收還沒回到近一年高峰，{{value.pe_percentile}}",
+        "股價與營收都在近一年高檔，{{revenue.vs_12m_high}}，股價與營收都在近一年高檔",
+        "營收與股價處於近一年高檔，{{trend.high_52w_gap_pct}}",
+        # The fact is in another sentence.
+        "評價已落在近一年的低檔。本益比的位置是{{value.pe_percentile}}",
+        "本益比的位置是{{value.pe_percentile}}；評價已落在近一年的低檔",
+    ],
+)
+def test_a_year_window_needs_its_own_fact_in_the_same_sentence(text):
+    reasons = claim_check.scan_text(text, YEAR_FACTS)
+    assert [r.split(" — ")[0] for r in reasons] == ["written-out number '一年'"]
+
+
+def test_the_year_windows_are_those_of_real_facts():
+    from quant_signal.application import playbook_evidence as evidence
+
+    source = inspect.getsource(evidence)
+    assert all(f'"{fact_id}"' in source for fact_id in claim_check._YEAR_FACTS)
+
+
+WAITED = "強勢籌碼名單在大盤空手時照買，每筆平均仍有{{odds_ignored.expectancy_pct}}，"
+WAITING_FACTS = FACTS | {
+    f: fact(f, 3.0, "+3.0%", "%")
+    for f in (
+        "odds_ignored.expectancy_pct",
+        "odds_ignored.late_expectancy_pct",
+        "market.days_needed",
+        "trend.ma60_gap_pct",
+    )
+}
+
+
+@pytest.mark.parametrize(
+    ("sentence", "kept", "record_only"),
+    [
+        (f"決定性的疑點是，{WAITED}等待也可能錯過表現。", False, True),
+        (f"決定性的疑點是等待可能有代價：{WAITED}只是優勢已經縮小。", False, True),
+        (f"決定性的疑點是，{WAITED}高於整體。", False, True),
+        ("名次領先，等待可能錯失漲勢。", False, True),
+        ("決定性的疑點是大盤規則只差{{market.days_needed}}就會改變。", True, False),
+        ("大盤規則只差{{market.days_needed}}，等待可能錯過漲勢。", False, False),
+        ("決定性的疑點是股價高於季線{{trend.ma60_gap_pct}}。", True, False),
+        ("最脆弱的是名單紀錄的後段只有{{odds_ignored.late_expectancy_pct}}。", True, False),
+    ],
+)
+def test_the_record_of_the_list_is_no_doubt_about_waiting(sentence, kept, record_only):
+    output = JudgeOutput(view="caution", rulings=[], summary=f"名次領先。{sentence}")
+    judged = claim_check.check_judge(output, WAITING_FACTS, bull=[], bear=[], waiting=True)
+    text = "".join(part.text for part in judged.summary)
+    assert (text != "名次領先。", judged.record_only) == (kept, record_only)
+    assert judged.reasons == [] and judged.swept == ([] if kept else [sentence])
+    # On a day the rule says 可進場 nothing changes.
+    judged = claim_check.check_judge(output, WAITING_FACTS, bull=[], bear=[])
+    assert not judged.record_only and not judged.swept
+
+
 @pytest.mark.parametrize(
     "text",
     # Real counts, periods and trading words: the prompt offers other wording instead.
@@ -811,6 +979,25 @@ def test_the_example_sentences_of_the_judge_prompt_pass_the_scan():
         ("各項指標仍分歧，沒有一致方向。", True),
         ("多方引用的各項數字都屬實，但都沒有單獨回測過。", True),
         ("各項數字並非都比較差。", True),
+        # The trial of 2026-12-24.
+        ("另一面是融資餘額近期變化為{{trend.ret_5d}}，籌碼並非全面轉差。", True),
+        ("籌碼不是全面轉弱。", True),
+        ("營收與籌碼未必全面偏弱。", True),
+        ("籌碼並未全面轉弱。", True),
+        ("走勢尚未全面轉強。", True),
+        ("這並不是全面落後。", True),
+        ("並非所有數字都比較差。", True),
+        ("籌碼沒有全面轉差。", True),
+        ("籌碼全面轉差。", False),
+        ("籌碼無非全面轉差。", False),
+        ("籌碼莫非全面轉差。", False),
+        ("無法否認並非全面轉差。", False),
+        ("難道不是全面轉差。", False),
+        ("這不是全面轉差嗎？", False),
+        ("籌碼有沒有全面轉差。", False),
+        ("籌碼並非全面轉差而是全面落後。", False),
+        ("並非只有籌碼全面轉差。", False),
+        ("籌碼並非改善，全面轉差。", False),
     ],
 )
 def test_a_ruling_may_not_speak_of_all_the_numbers(sentence, kept):
@@ -821,7 +1008,8 @@ def test_a_ruling_may_not_speak_of_all_the_numbers(sentence, kept):
     )
     judged = claim_check.check_judge(output, FACTS, bull=["B1"], bear=[])
     text = "".join(part.text for part in judged.rulings["B1"].reason)
-    assert text == (f"{sentence}只能當參考。" if kept else "只能當參考。")
+    sentence_shown = sentence.replace("{{trend.ret_5d}}", FACTS["trend.ret_5d"].text)
+    assert text == (f"{sentence_shown}只能當參考。" if kept else "只能當參考。")
     assert judged.reasons == []  # nothing to retry for
     assert judged.swept == ([] if kept else [sentence])
 
