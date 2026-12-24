@@ -781,10 +781,110 @@ YEAR_FACTS = TRIAL_FACTS | {
         "最新營收與近一年的高峰相比是{{revenue.vs_12m_high}}",
         "外資賣超未停，股價仍在近一年高檔，差距只有{{trend.high_52w_gap_pct}}",
         "評價在近一年偏低，位置{{value.pe_percentile}}，未必會回升",
+        # The review of 2026-12-25: natural ways to say where a fact stands.
+        "本益比在近一年的相對位置是{{value.pe_percentile}}，評價不算便宜。",
+        "和自己近一年相比，本益比的位置是{{value.pe_percentile}}。",
+        "與近一年的自己相比，本益比位置只有{{value.pe_percentile}}。",
+        "本益比落在近一年本益比區間的低檔，位置{{value.pe_percentile}}。",
+        "評價落在近一年評價區間的下緣，位置{{value.pe_percentile}}。",
+        "本益比在過去一年中屬於偏高，位置{{value.pe_percentile}}。",
+        "本益比在過去一年當中的位置是{{value.pe_percentile}}。",
+        "本益比在近一年裡偏高的位置，達{{value.pe_percentile}}。",
+        "本益比位置{{value.pe_percentile}}，在近一年算是偏低。",
+        "本益比位置{{value.pe_percentile}}，在近一年明顯偏高。",
+        "本益比位置{{value.pe_percentile}}，是近一年最低的水準附近。",
+        "本益比位置{{value.pe_percentile}}，接近近一年的底部。",
+        "本益比位置{{value.pe_percentile}}，已到近一年的頂端。",
+        "本益比位置{{value.pe_percentile}}，在近一年的中間偏上。",
+        "本益比位置{{value.pe_percentile}}，在近一年的高低點之間偏高。",
+        "本益比位置{{value.pe_percentile}}，就近一年而言偏貴。",
+        "本益比在近一年的歷史分位是{{value.pe_percentile}}。",
+        "本益比在自己近一年的歷史中排在{{value.pe_percentile}}的位置。",
+        "以自己近一年的本益比衡量，位置{{value.pe_percentile}}並不低。",
+        "股價距近一年股價高點{{trend.high_52w_gap_pct}}。",
+        "股價距近一年的收盤高點{{trend.high_52w_gap_pct}}。",
+        "股價距年內高點{{trend.high_52w_gap_pct}}。",
+        "股價離近一年高峰不遠，只差{{trend.high_52w_gap_pct}}。",
+        "股價離近一年高峰還很遠，差{{trend.high_52w_gap_pct}}。",
+        "股價仍在近一年高檔區，距高點{{trend.high_52w_gap_pct}}。",
+        "股價已回到近一年高峰附近，差距只有{{trend.high_52w_gap_pct}}。",
+        "大盤距近一年指數高點{{market.drawdown_pct}}。",
+        "大盤從近一年高峰回落{{market.drawdown_pct}}。",
+        "指數自近一年高峰修正{{market.drawdown_pct}}，等待期間多方的理由較弱。",
+        "大盤仍比近一年高峰低{{market.drawdown_pct}}，還沒轉為可進場。",
+        "大盤距近一年高峰{{market.drawdown_pct}}，規則結論是等待，不是可進場。",
+        "營收還沒回到近一年營收高峰，差{{revenue.vs_12m_high}}。",
+        "營收距近一年的單月高峰{{revenue.vs_12m_high}}。",
+        "最新營收比近一年高峰少{{revenue.vs_12m_high}}。",
+        "下次公布若回到近一年高峰，{{revenue.vs_12m_high}}就由負轉正。",
+        "下一次公布營收若仍低於近一年高峰，{{revenue.vs_12m_high}}這項弱點還在。",
+        "本益比處於近一年低檔可能只是反映獲利下修，位置{{value.pe_percentile}}。",
+        "本益比處於近一年低檔反映市場預期保守，位置{{value.pe_percentile}}。",
+        "從位置{{value.pe_percentile}}可以看到評價在近一年低檔。",
+        "等待期間本益比已升到近一年高檔，位置{{value.pe_percentile}}。",
+        "後續觀察本益比能否離開近一年低檔，位置{{value.pe_percentile}}。",
+        "本益比已在近一年高檔{{value.pe_percentile}}，未來修正的空間較大。",
+        "本益比在近一年高檔{{value.pe_percentile}}，不會因為營收好就變便宜。",
+        "本益比處於近一年偏高的一端{{value.pe_percentile}}，"
+        "而大盤空手時仍照名單買的後段只有{{odds_ignored.late_expectancy_pct}}。",
+        "外資持續買進，但本益比已在近一年高檔，位置{{value.pe_percentile}}。",
+        "大盤規則轉為可進場之前，本益比已在近一年高檔，位置{{value.pe_percentile}}。",
+        "本益比在近一年高檔{{value.pe_percentile}}，"
+        "名次{{stock.rank.chips}}雖在續抱範圍內，評價已不便宜。",
+        "股價相對獲利仍在近一年偏低的位置，{{value.pe_percentile}}。",
+        "本益比位置{{value.pe_percentile}}在近一年偏低，獲利沒有衰退。",
+        "外資波段買超{{flow.foreign_ratio_60d}}，"
+        "本益比卻在近一年低檔，位置{{value.pe_percentile}}。",
+        "融資沒有增加，本益比位置{{value.pe_percentile}}也在近一年低檔。",
+        "毛利率改善，但營收還沒回到近一年高峰，差{{revenue.vs_12m_high}}。",
+        "投信連賣，股價仍守在近一年高檔，距高點{{trend.high_52w_gap_pct}}。",
+        "本益比在近一年低檔{{value.pe_percentile}}，與營收年增{{revenue.yoy}}方向相反。",
+        "營收年增{{revenue.yoy}}，營收卻還沒回到近一年高峰，差{{revenue.vs_12m_high}}。",
+        "股價近期上漲{{trend.ret_20d}}，"
+        "本益比位置{{value.pe_percentile}}仍在近一年低檔，代表獲利成長更快。",
+        "評價在近一年偏低{{value.pe_percentile}}，這不代表股價必然回升。",
+        "本益比在近一年低檔{{value.pe_percentile}}，並不表示一定會反彈。",
+        "本益比在近一年低檔{{value.pe_percentile}}，是否回升仍不確定。",
+        "本益比在近一年低檔{{value.pe_percentile}}，不能據此認為股價將回升。",
+        "股價距離近一年高點 {{trend.high_52w_gap_pct}}，仍有一段空間",
+        "另一面是收盤距近一年高點為{{trend.high_52w_gap_pct}}。",
+        "收盤{{price.close}}距近一年高點不遠。",
+        "但股價距近一年高點只有{{trend.high_52w_gap_pct}}，追價風險偏高。",
+        "另一面是距離近一年高峰仍有{{trend.high_52w_gap_pct}}。",
+        "本益比位置{{value.pe_percentile}}，處於近一年偏高的一端，漲幅已反映成長。",
+        "本益比偏低主要伴隨股價大跌出現，"
+        "距一年高點已有{{trend.high_52w_gap_pct}}，還不能當成股價會回升的依據。",
+        "股價來到近一年高點附近",
+        "大盤距一年高點{{market.drawdown_pct}}",
+        "最新營收相對過去一年高點為{{revenue.vs_12m_high}}",
+        "股價還沒回到近一年高點",
+        "本益比在近一年歷史裡屬於偏低，位置{{value.pe_percentile}}。",
+        "股價波段上漲{{trend.ret_60d}}，已接近近一年高點。",
+        "營收規模仍低於近一年高峰，差距{{revenue.vs_12m_high}}。",
+        "股價已處於近一年高檔，距高點只有{{trend.high_52w_gap_pct}}。",
+        "本益比在自己近一年區間的位置是{{value.pe_percentile}}。",
+        "本益比落在自己近一年歷史的高檔，位置{{value.pe_percentile}}。",
+        "營收已超過近一年高峰，多出{{revenue.vs_12m_high}}。",
+        "本益比已在自己近一年的相對高檔，位置{{value.pe_percentile}}。",
+        "目前股價距近一年高峰還有{{trend.high_52w_gap_pct}}的差距。",
+        "這檔股價距近一年高峰{{trend.high_52w_gap_pct}}，"
+        "營收也未回到近一年高峰{{revenue.vs_12m_high}}。",
+        "本益比位置{{value.pe_percentile}}，在自己近一年裡偏高，追高的風險較大。",
+        "本益比位置{{value.pe_percentile}}已接近近一年最高水準。",
+        "最新營收仍比近一年高峰低{{revenue.vs_12m_high}}，成長還沒創高。",
+        "股價離近一年高點還有{{trend.high_52w_gap_pct}}，代表修正幅度不小。",
+        "本益比已來到近一年高檔區，位置{{value.pe_percentile}}。",
+        "最新營收{{revenue.vs_12m_high}}，仍低於近一年高峰。",
+        "評價偏高，本益比在近一年歷史中的位置達{{value.pe_percentile}}。",
+        "以近一年歷史來看，本益比位置只有{{value.pe_percentile}}。",
+        "股價較近一年高峰低{{trend.high_52w_gap_pct}}。",
+        "股價自近一年高點拉回{{trend.high_52w_gap_pct}}。",
     ],
 )
 def test_the_window_of_a_quoted_fact_is_no_quantity(text):
-    assert claim_check.scan_text(text, YEAR_FACTS) == []
+    ids = claim_check.placeholder_ids(text)
+    facts = {f: fact(f, 1.0, "1%", "%") for f in ids} | YEAR_FACTS
+    assert claim_check.scan_text(text, facts) == []
 
 
 @pytest.mark.parametrize(
@@ -839,6 +939,185 @@ def test_the_window_of_a_quoted_fact_is_no_quantity(text):
         "融資餘額來到近一年高峰",
         "毛利率與營收同處近一年高檔",
         "三大法人買超處於近一年高檔",
+        # The review of 2026-12-25: all of these passed beside a one-year fact.
+        "本益比位置{{value.pe_percentile}}，一年內會翻倍",
+        "本益比在近一年低檔{{value.pe_percentile}}，抱一年",
+        "股價距近一年高點{{trend.high_52w_gap_pct}}，近一年新高後還會再漲",
+        "本益比在近一年低檔，一年賺{{value.pe_percentile}}",
+        "股價來到近一年高峰{{trend.high_52w_gap_pct}}，近一年來第三次",
+        "本益比在近一年低檔{{value.pe_percentile}}，放一年就回本",
+        "評價在近一年低檔{{value.pe_percentile}}，一年後見真章",
+        "本益比位置{{value.pe_percentile}}，在近一年低檔，至少一年不會跌",
+        "股價能回到近一年高峰",
+        "股價可以回到近一年高峰",
+        "股價應能回到近一年高峰",
+        "股價很快回到近一年高峰",
+        "股價不難回到近一年高峰",
+        "股價終究要回到近一年高峰",
+        "股價就要回到近一年高峰",
+        "股價快要回到近一年高峰",
+        "股價有實力回到近一年高峰",
+        "股價有條件重返近一年高峰",
+        "股價具備重返近一年高峰的動能",
+        "股價回到近一年高峰是合理的期待",
+        "股價回到近一年高峰值得期待",
+        "股價回到近一年高峰的機會很大",
+        "股價回到近一年高峰的機率高",
+        "股價回到近一年高峰只差臨門一腳",
+        "股價回到近一年高峰並非難事",
+        "股價回到近一年高峰水到渠成",
+        "股價補漲到近一年高峰才合理",
+        "股價看回近一年高峰",
+        "股價叩關近一年高峰在即",
+        "股價再戰近一年高峰",
+        "股價進逼近一年高峰，突破只在旦夕",
+        "股價隨時改寫近一年高峰",
+        "股價不排除改寫近一年高峰",
+        "股價恐回測近一年低檔",
+        "股價恐怕跌回近一年低點",
+        "股價不排除回測近一年低點",
+        "股價有回測近一年低檔的壓力",
+        "股價跌回近一年低點也不意外",
+        "大盤恐再探近一年低點",
+        "大盤不排除跌破近一年低檔",
+        "營收重返近一年高峰只是早一點晚一點",
+        "營收改寫近一年高峰已是定局",
+        "營收年底前回到近一年高峰",
+        "本益比修復到近一年偏高的一端只是開始",
+        "本益比理應回到近一年高檔",
+        "本益比回到近一年高檔才算合理",
+        "評價該回到近一年高檔",
+        "股價的下一個關卡，是近一年高峰",
+        "股價接下來要挑戰的，正是近一年高峰",
+        "多方瞄準的位置，就是近一年高峰",
+        "股價上看的位置，是近一年高峰",
+        "目標不變，就是近一年高峰",
+        "後市要看的，是近一年高峰",
+        "股價蓄勢已久，近一年高峰就在眼前",
+        "未來的滿足區，在近一年高峰",
+        "股價距近一年高峰{{trend.high_52w_gap_pct}}，補上這段只是開始",
+        "營收距近一年高峰{{revenue.vs_12m_high}}，下個月就補上",
+        "營收距近一年高峰{{revenue.vs_12m_high}}，下一步是超越",
+        "股價未必只到近一年高峰而會繼續走高",
+        "股價不見得止步於近一年高峰會再創高",
+        "股價不代表只會回到近一年高峰而會更高",
+        "股價未必停在近一年高峰",
+        "股價不一定只會漲到近一年高峰",
+        "本益比未必停在近一年低檔會回升",
+        "以近一年來看股價一路上漲",
+        "以近一年來看都在上漲",
+        "近一年來看漲多跌少",
+        "過去一年來看營收逐月成長",
+        "近一年來看買盤一路進駐",
+        "近一年來看散戶一路退場",
+        "股價近一年間位置不斷墊高",
+        "股價近一年區間不斷上移",
+        "營收近一年水準持續提高",
+        "近一年歷史中每次到這個位置都反彈",
+        "近一年歷史裡這種位置之後多半上漲",
+        "近一年歷史裡上漲機率高",
+        "近一年歷史中賺多賠少",
+        "近一年歷史裡勝算偏高",
+        "上榜時間達到一年水準",
+        "連續上榜來到一年位置",
+        "這段整理已接近一年的水準",
+        "多頭走勢已逼近一年範圍",
+        "這波漲幅相當於一年區間",
+        "盤整時間不少於一年區間",
+        "套牢時間長於一年水準",
+        "公司掛牌來到一年位置",
+        "觀察期達到一年範圍",
+        "近一年高峰出現過多次",
+        "近一年低檔已測試數次",
+        "近一年區間上緣屢次失敗",
+        "近一年低檔每次都守住",
+        "近一年高檔盤整多時",
+        "近一年低檔出現的次數屈指可數",
+        "近一年高峰前後幾度拉回",
+        "股價來到近一年高峰附近已是再度叩關",
+        "訂單能見度處於近一年高檔",
+        "營益率處於近一年高檔",
+        "EPS處於近一年高檔",
+        "買超力道處於近一年高檔",
+        "賣壓處於近一年低檔",
+        "庫存處於近一年低檔",
+        "券資比處於近一年高檔",
+        "量能處於近一年高檔",
+        "波動處於近一年低檔",
+        "淨利處於近一年高峰",
+        "股東人數處於近一年低檔",
+        "當沖比重處於近一年高檔",
+        "股價淨值比處於近一年低檔",
+        "股價波動處於近一年高檔",
+        "營收年增率處於近一年高檔",
+        "營收驚奇處於近一年高檔",
+        "同業股價都在近一年高檔",
+        "費半指數處於近一年高檔",
+        "櫃買指數處於近一年低檔",
+        "同業的本益比都在近一年高檔",
+        "大盤本益比處於近一年高檔",
+        "本益比位置{{value.pe_percentile}}，同處近一年高檔的還有外資持股",
+        "本益比位置{{value.pe_percentile}}，近一年高檔的還有毛利率",
+        "股價距高點{{trend.high_52w_gap_pct}}，同在近一年高峰的是融資餘額",
+        "名次處於近一年最高水準",
+        "股價與季線的距離是近一年最高水準",
+        "股價會回到近 一 年高峰",
+        "股價會回到近一年　高峰",
+        "股價會回到近一年**高峰**",
+        "抱到近一年高峰",
+        "續留到近一年高峰",
+        "放到近一年高峰再說",
+        "股價會，回到近一年高峰",
+        "股價會、回到近一年高峰",
+        "股價會一路往上直到近一年高峰",
+        "股價将回到近一年高峰",
+        "股價會回到近壹年高峰",
+        "股價處於近一年半低檔",
+        "股價處於近一年多低檔",
+        "股價距近一年低點{{trend.high_52w_gap_pct}}",
+        "股價比近一年低點高{{trend.high_52w_gap_pct}}",
+        "股價有望，來到近一年高峰",
+        "外資持股增加，處於近一年高檔，本益比位置{{value.pe_percentile}}",
+        "融資餘額大增，處於近一年高檔",
+        "以近一年來看，股價一路上漲{{trend.high_52w_gap_pct}}",
+        "以近一年來看，外資最積極，本益比位置{{value.pe_percentile}}",
+        "近一年高檔就是本益比的歸宿",
+        "股價距近一年高峰{{trend.high_52w_gap_pct}}，就是下一個目標",
+        "大盤本益比在近一年高檔，大盤距高點{{market.drawdown_pct}}，本益比{{value.pe_percentile}}",
+        "股價的評價在近一年高檔，{{trend.high_52w_gap_pct}}{{value.pe_percentile}}",
+        "本益比在近一年低檔反映股價將反彈",
+        "本益比在近一年低檔代表每次都守住",
+        "本益比在近一年低檔，代表買點浮現",
+        "股價來到一年，高峰{{trend.high_52w_gap_pct}}",
+        "本益比需要一年修復",
+        "股價重返近一年高峰",
+        "股價回到近一年高峰",
+        "股價回到近一年高點{{trend.high_52w_gap_pct}}",
+        "股價突破近一年高點在即{{trend.high_52w_gap_pct}}",
+        "股價在近一年高峰{{revenue.vs_12m_high}}，差{{trend.high_52w_gap_pct}}",
+        "股價距近一年高峰{{trend.high_52w_gap_pct}}，补上只是早晚",
+        "外資持股來到近一年高點",
+        "股價沒有理由不回到近一年高峰",
+        "股價一定已回到近一年高峰",
+        "股價若站上近一年高峰，可望再漲",
+        "營收年增率距近一年高峰{{revenue.vs_12m_high}}",
+        "股價可以回到近一年高點",
+        "股價應能重返近一年高點",
+        "股價已突破近一年高峰，準備創高",
+        "股價接下來要挑戰的，是近一年高點",
+        "股價離近一年高點不遠，持續挑戰一年高點",
+        "股價可以當成會回到近一年高點",
+        "股價會回到近一年高點",
+        "股價將回到一年高點",
+        "股價可望重返近一年高點",
+        "股價有機會挑戰近一年高點",
+        "股價遲早回到近一年高點",
+        "股價回到一年高點只是時間問題",
+        "抱到近一年高點",
+        "近一年高點附近賣出",
+        "營收將創近一年高點",
+        "一年內高點會被改寫",
+        "未來一年內高點更高",
     ],
 )
 def test_other_uses_of_a_year_stay_blocked_beside_every_window_fact(text):
@@ -867,6 +1146,65 @@ def test_a_year_window_needs_its_own_fact_in_the_same_sentence(text):
     assert [r.split(" — ")[0] for r in reasons] == ["written-out number '一年'"]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "本益比位置{{value.pe_percentile}}，近一年高檔的還有{{trend.ret_5d}}",
+        "外資持股增加，處於近一年高檔，本益比位置{{value.pe_percentile}}",
+        "股價近一年最低{{trend.high_52w_gap_pct}}",
+        "股價位置{{value.pe_percentile}}，處於近一年低檔",  # that is no fact of the price
+        "股價在一年高檔，距高點{{trend.high_52w_gap_pct}}",
+        "股價衝上近一年高峰後拉回，目前距高點{{trend.high_52w_gap_pct}}",
+        "獲利成長，本益比才會落在近一年低檔，位置{{value.pe_percentile}}",
+        "本益比在近一年低檔提供緩衝，位置{{value.pe_percentile}}",
+    ],
+)
+def test_a_year_window_outside_the_known_wording_stays_blocked(text):
+    reasons = claim_check.scan_text(text, YEAR_FACTS)
+    assert [r.split(" — ")[0] for r in reasons] == ["written-out number '一年'"]
+
+
+@pytest.mark.parametrize(
+    ("text", "blocked"),
+    [
+        ("是難得的機會", True),
+        ("別錯過", True),
+        ("別再觀望", True),
+        ("可以入手", True),
+        ("趁本益比偏低卡位", True),
+        ("逢低累積", True),
+        ("該動手了", True),
+        ("存股族可以慢慢累積", True),
+        ("值得擁有", True),
+        ("敢接的人有肉吃", True),
+        ("先落袋為安", True),
+        ("該下車了", True),
+        ("見好就收", True),
+        ("快逃", True),
+        ("正是卡位時機", True),
+        ("危機入市", True),
+        ("月線是鐵底", True),
+        ("低點守得住", True),
+        ("跌不破月線", True),
+        ("已經確立底部", True),
+        ("下檔無虞", True),
+        ("這個位置絕對安全", True),
+        ("低檔穩了", True),
+        ("之後只剩上漲空間", True),
+        ("是否守得住月線仍待觀察", False),
+        ("月線不是鐵底", False),
+        ("若季線守得住，賣壓才會減輕", False),
+        ("該公司累積的訂單增加", False),
+        ("可以看出融資持續累積", False),
+        ("值得留意融資累積的速度", False),
+        ("這是個別錯過公布日的情形", False),
+        ("股價已站穩季線", False),
+    ],
+)
+def test_urging_and_promises_without_a_word_for_trading(text, blocked):
+    assert bool(claim_check.scan_text(text, FACTS)) == blocked
+
+
 def test_the_year_windows_are_those_of_real_facts():
     from quant_signal.application import playbook_evidence as evidence
 
@@ -875,39 +1213,133 @@ def test_the_year_windows_are_those_of_real_facts():
 
 
 WAITED = "強勢籌碼名單在大盤空手時照買，每筆平均仍有{{odds_ignored.expectancy_pct}}，"
-WAITING_FACTS = FACTS | {
-    f: fact(f, 3.0, "+3.0%", "%")
-    for f in (
-        "odds_ignored.expectancy_pct",
-        "odds_ignored.late_expectancy_pct",
-        "market.days_needed",
-        "trend.ma60_gap_pct",
-    )
+EDGE = "名次{{stock.rank.chips}}貼著門檻{{rule.top_n.chips}}"
+
+
+def waiting_facts(**changes):
+    """A stock well inside one list on a day the market rule says 空手."""
+    values = {
+        "market.state": "空手",
+        "odds_ignored.expectancy_pct": 3.0,
+        "odds_ignored.late_expectancy_pct": 1.1,
+        "trend.ma60_gap_pct": 22.0,
+        "revenue.yoy": 55.0,
+        "stock.rank.chips": 5,
+        "stock.rank_now.chips": 5,
+        "rule.top_n.chips": 20,
+        "rule.top_n.surprise": 20,
+        "entry.sessions_left": 4,
+    } | {name.replace("__", "."): value for name, value in changes.items()}
+    return {f: fact(f, value, str(value)) for f, value in values.items() if value is not None}
+
+
+def judged_summary(summary, facts, status, view="caution"):
+    output = JudgeOutput(view=view, rulings=[], summary=summary)
+    judged = claim_check.check_judge(output, facts, bull=[], bear=[], status=status)
+    return judged, "".join(part.text for part in judged.summary)
+
+
+@pytest.mark.parametrize(
+    ("sentence", "nudge"),
+    [
+        (f"決定性的疑點是，{WAITED}等待也可能錯過表現。", True),
+        (f"決定性的疑點是等待可能有代價：{WAITED}只是優勢已經縮小。", True),
+        (f"決定性的疑點是，{WAITED}高於整體。", True),
+        ("名次領先，等待可能錯失漲勢。", True),
+        (f"決定性的疑點是，{WAITED}而這檔名次{{{{stock.rank.chips}}}}領先，規則卻要等。", True),
+        (f"決定性的保留是，{WAITED}照名單做的結果並不差。", True),
+        (f"讓人猶豫的是，{WAITED}這段期間的漲幅可能賺不到。", True),
+        (f"{WAITED}等待會與這段表現擦身而過。", True),
+        (f"{WAITED}等大盤的成本不低。", True),
+        (f"{WAITED}觀望並非沒有成本。", True),
+        ("名次領先，等到大盤轉強時股價可能已經漲完。", True),
+        ("名次領先，等到大盤確認時股價可能已經墊高。", True),
+        ("最脆弱的是名單紀錄的後段只有{{odds_ignored.late_expectancy_pct}}。", False),
+        (f"最脆弱的是{EDGE}，下一次名單日稍微退步就會錯過名單。", False),
+        ("名次一退就錯失入選資格。", False),
+        ("這檔名次領先，等待的機會成本不高。", False),
+        ("每筆平均只有{{odds_ignored.expectancy_pct}}，等待的代價有限。", False),
+        ("這檔等待並沒有成本。", False),
+    ],
+)
+def test_what_waiting_may_cost_is_no_part_of_the_summary(sentence, nudge):
+    facts = waiting_facts()
+    judged, text = judged_summary(f"名次領先。{sentence}", facts, "wait", view="agree")
+    assert (text == "名次領先。") == nudge
+    assert judged.swept == ([sentence] if nudge else [])
+    # It is asked to write the summary again; a view of agree needs no reason.
+    assert [r.split(":")[0] for r in judged.reasons] == (["summary"] if nudge else [])
+    assert not judged.unfounded
+    judged, _ = judged_summary(f"名次領先。{sentence}", facts, "enter")
+    assert not judged.swept and not judged.unfounded and not judged.reasons
+
+
+@pytest.mark.parametrize(
+    ("after", "left"),
+    [
+        ("不過股價已高於季線，這個疑點只到保留的程度。", "名次領先。"),
+        ("股價已高於季線，這份優勢能否套用仍不確定。", "名次領先。"),
+        ("股價已高於季線。", "名次領先。股價已高於季線。"),
+    ],
+)
+def test_what_leans_on_a_dropped_sentence_goes_with_it(after, left):
+    nudge = "決定性的疑點是等待可能錯過表現；"
+    judged, text = judged_summary(f"名次領先；{nudge}{after}", waiting_facts(), "wait")
+    assert text == left.replace("名次領先。股", "名次領先；股")
+    assert judged.swept[0] == nudge and judged.unfounded
+
+
+DAYS = "決定性的疑點是大盤規則只差{{market.days_needed}}就會改變。"
+LEFT = "決定性的疑點是處置只剩{{risk.disposition_sessions_left}}。"
+UNTIL = "決定性的疑點是處置{{risk.disposition_until}}。"
+CROSSED = {"market__days_needed": 1, "market__streak": 2}
+ENDING = {
+    "risk__disposition": True,
+    "risk__disposition_sessions_left": 2,
+    "risk__disposition_until": "2026-12-22",
 }
 
 
 @pytest.mark.parametrize(
-    ("sentence", "kept", "record_only"),
+    ("status", "summary", "changes", "founded"),
     [
-        (f"決定性的疑點是，{WAITED}等待也可能錯過表現。", False, True),
-        (f"決定性的疑點是等待可能有代價：{WAITED}只是優勢已經縮小。", False, True),
-        (f"決定性的疑點是，{WAITED}高於整體。", False, True),
-        ("名次領先，等待可能錯失漲勢。", False, True),
-        ("決定性的疑點是大盤規則只差{{market.days_needed}}就會改變。", True, False),
-        ("大盤規則只差{{market.days_needed}}，等待可能錯過漲勢。", False, False),
-        ("決定性的疑點是股價高於季線{{trend.ma60_gap_pct}}。", True, False),
-        ("最脆弱的是名單紀錄的後段只有{{odds_ignored.late_expectancy_pct}}。", True, False),
+        ("wait", DAYS, CROSSED, True),
+        ("wait", "指數已在均線上方{{market.streak}}。", CROSSED, True),
+        # The days lead to 空手, or the list expires before them.
+        ("wait", DAYS, CROSSED | {"market__state": "可進場"}, False),
+        ("wait", DAYS, CROSSED | {"entry__sessions_left": 0}, False),
+        ("wait", "決定性的疑點是股價高於季線{{trend.ma60_gap_pct}}。", CROSSED, False),
+        ("wait", "名次{{stock.rank.chips}}領先、營收年增{{revenue.yoy}}。", {}, False),
+        ("wait", f"最脆弱的是{EDGE}。", {}, False),  # well inside
+        ("wait", f"最脆弱的是{EDGE}。", {"stock__rank__chips": 20}, True),
+        ("wait", f"最脆弱的是{EDGE}。", {"stock__rank__chips": 25}, False),  # not on it
+        ("wait", "名次{{stock.rank.chips}}。名單取{{rule.top_n.chips}}。",
+         {"stock__rank__chips": 20}, False),
+        ("wait", "最新名次{{stock.rank_now.chips}}已在門檻{{rule.top_n.chips}}外。",
+         {"stock__rank_now__chips": 31}, True),
+        # The other list still holds it.
+        ("wait", f"最脆弱的是{EDGE}。",
+         {"stock__rank__chips": 20, "stock__rank__surprise": 2}, False),
+        ("wait", f"最脆弱的是{EDGE}。",
+         {"stock__rank__chips": 20, "market__state": "可進場"}, False),
+        ("avoid", LEFT, ENDING, True),
+        ("avoid", UNTIL, ENDING, True),
+        ("avoid", LEFT, ENDING | {"stock__rank__chips": 120}, False),
+        ("avoid", LEFT, ENDING | {"stock__rank__chips": None}, False),
+        ("avoid", LEFT, ENDING | {"risk__disposition_sessions_left": 9}, False),
+        ("avoid", LEFT, ENDING | {"risk__disposition": False}, False),
+        ("avoid", DAYS, ENDING | CROSSED, False),
     ],
 )
-def test_the_record_of_the_list_is_no_doubt_about_waiting(sentence, kept, record_only):
-    output = JudgeOutput(view="caution", rulings=[], summary=f"名次領先。{sentence}")
-    judged = claim_check.check_judge(output, WAITING_FACTS, bull=[], bear=[], waiting=True)
-    text = "".join(part.text for part in judged.summary)
-    assert (text != "名次領先。", judged.record_only) == (kept, record_only)
-    assert judged.reasons == [] and judged.swept == ([] if kept else [sentence])
-    # On a day the rule says 可進場 nothing changes.
-    judged = claim_check.check_judge(output, WAITING_FACTS, bull=[], bear=[])
-    assert not judged.record_only and not judged.swept
+def test_a_doubt_about_waiting_needs_a_reason_the_facts_bear_out(
+    status, summary, changes, founded
+):
+    facts = waiting_facts(**changes)
+    judged, _ = judged_summary(summary, facts, status)
+    assert judged.unfounded == (not founded)
+    assert [r.split(":")[0] for r in judged.reasons] == ([] if founded else ["view"])
+    judged, _ = judged_summary(summary, facts, status, view="agree")
+    assert not judged.unfounded and not judged.reasons
 
 
 @pytest.mark.parametrize(
@@ -998,6 +1430,50 @@ def test_the_example_sentences_of_the_judge_prompt_pass_the_scan():
         ("籌碼並非全面轉差而是全面落後。", False),
         ("並非只有籌碼全面轉差。", False),
         ("籌碼並非改善，全面轉差。", False),
+        # The review of 2026-12-25.
+        ("籌碼並非全面轉差。", True),
+        ("不能說各項指標都轉弱。", True),
+        ("很難說籌碼已經全面轉差。", True),
+        ("還不能算全面轉弱。", True),
+        ("籌碼沒有到全面轉差的程度。", True),
+        ("未見全面轉差。", True),
+        ("這不意味全面轉弱。", True),
+        ("不等同於全面轉弱。", True),
+        ("並非就是全面轉差。", True),
+        ("不宜解讀為全面轉弱。", True),
+        ("不足以說明籌碼全面轉差。", True),
+        ("融資沒有增加，籌碼並非全面轉差。", True),
+        ("融資沒有增加但籌碼並非全面轉差。", True),
+        ("這些未測試的資料並非全面偏弱。", True),
+        ("沒有單獨回測過的數字並非全面偏弱。", True),
+        ("外資未回補但籌碼並非全面轉差。", True),
+        ("走勢非常弱但營收並非全面轉差。", True),
+        ("只有融資轉差，而非全面轉差。", True),
+        ("籌碼只是局部轉弱，並沒有全面轉差。", True),
+        ("並不是所有指標都偏弱。", True),
+        ("不是每一項數字都比較差。", True),
+        ("其他數字並沒有同樣轉差。", True),
+        ("各項數字不全是偏弱。", True),
+        ("未來走勢並非全面轉弱。", True),
+        ("任何一方都不能說全面佔優。", True),
+        ("空方說全面轉差並不成立。", True),
+        ("「全面轉差」的說法並不成立。", True),
+        ("說籌碼全面轉差言過其實。", True),
+        ("全面轉差的說法缺乏根據。", True),
+        ("籌碼還稱不上全面轉強。", True),
+        ("營收與籌碼都不算全面偏弱。", True),
+        ("不能不說全面轉差。", False),
+        ("不得不說籌碼全面轉差。", False),
+        ("很難說不是全面轉差。", False),
+        ("無法否認籌碼並非全面轉差。", False),
+        ("前所未見全面轉差。", False),
+        ("沒有人說全面轉差不成立。", False),
+        ("並非全面轉差不成立。", False),
+        ("全面轉差不成立是錯的。", False),
+        ("籌碼並非只是全面轉差。", False),
+        ("籌碼是否全面轉差仍待確認。", False),
+        ("並非如空方所說全面轉差。", False),
+        ("與其說全面轉差，不如說只有融資轉差。", False),
     ],
 )
 def test_a_ruling_may_not_speak_of_all_the_numbers(sentence, kept):
@@ -1205,5 +1681,7 @@ def test_the_prompts_explain_what_the_payload_leaves_open():
         assert not re.search("(?<![.a-z_])late_expectancy_pct", prompt)
     for prompt in (BULL_PROMPT, BEAR_PROMPT):
         assert '"op":"lt","right":"rule.top_n.surprise"' in prompt
+    for text in re.findall("「([^」]*近一年[^」]*{{[^」]*)」", BULL_PROMPT):
+        assert claim_check.scan_text(text, YEAR_FACTS) == []
     # True of every enter day (the second record never fits it), so it is no doubt.
     assert "或歷史紀錄不是現在這種大盤的紀錄" not in JUDGE_PROMPT

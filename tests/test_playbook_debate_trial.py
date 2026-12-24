@@ -117,7 +117,7 @@ async def test_a_failed_debate_is_counted_and_a_limited_view_is_named(capsys):
     model = Model(ruling=[judge(view="disagree")])
     assert await run(world.repo, world.book, at(FRIDAY, 23), model, A) == 0
     out = capsys.readouterr().out
-    assert "rule=wait view=caution (the judge said disagree)" in out
+    assert "rule=wait view=agree (the judge said disagree)" in out
     model = Model(ruling=[{"view": "yes"}])
     assert await run(world.repo, world.book, at(FRIDAY, 23), model, A) == 0
     out = capsys.readouterr().out

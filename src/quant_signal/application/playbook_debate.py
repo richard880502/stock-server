@@ -153,7 +153,8 @@ _WRITING_RULES = """
 - 口語的次數、期間與比例也算數字，整句會被退回。請照下面改寫：
   「一筆交易通常小賠」寫「交易通常小賠」，「一筆交易的結果」寫「單筆交易的結果」，
   「過半樣本虧損」寫「虧損的樣本較多」，「兩個回測」寫「歷史回測」，「算了兩次」寫「屬於重複計算」，
-  「一天的走勢」寫「單日走勢」，「一週內」寫「短期內」，「創一年新高」寫「來到近一年高點」，
+  「一天的走勢」寫「單日走勢」，「一週內」寫「短期內」，「創一年新高」寫「來到近一年高點」
+  並引用對應的代號，
   「三個月營收年增」寫「近期累計營收年增」，「三月營收」寫「最新營收」，「第一名」寫「名次領先」。
   「好幾倍」寫「遠大於」，「名列前十」寫「名次在名單門檻以內」。資料名稱「最差一筆」可以照寫。
 - 下列字詞放在否定句裡也可能被退回，一律改寫：
@@ -171,7 +172,11 @@ _WRITING_RULES = """
   value.pe_percentile 叫「本益比在自己歷史裡的位置」，
   其他期間用「短線」「近期」「波段」這類說法。
 - 「近一年」只能用來說明 value.pe_percentile、trend.high_52w_gap_pct、market.drawdown_pct、
-  revenue.vs_12m_high 這幾筆資料在看多長的歷史，而且同一句要寫出那一筆的代號。
+  revenue.vs_12m_high 這幾筆資料在看多長的歷史。同一句要寫出那一筆的代號，講哪一項
+  （本益比、股價、大盤、營收）就引用哪一項；52 週、12 個月也都寫成近一年。
+  那個子句只說位置，不加別的項目、原因、次數或判斷，例如「股價距近一年高峰還有{{trend.high_52w_gap_pct}}」
+  「本益比位置{{value.pe_percentile}}，處於近一年偏低的一端」「營收還沒回到近一年高峰，差{{revenue.vs_12m_high}}」。
+  不要寫「近一年新高」「近一年漲了多少」「近一年都在上漲」，同一句也不要談之後會不會到那個位置。
 - 代號只能用 facts 裡列出的 id。
 - 代號代入後已經含有單位和說明，不要再加：rule.top_n.* 會變成「前幾名」，
   stock.rank.* 會變成「第幾名」，market.confirm_rule 會變成一整句話，
@@ -298,18 +303,27 @@ JUDGE_PROMPT = (
   等什麼、避開什麼。caution 要有這檔自己的、或時間點上的具體理由，而且能用代號查對；
   只有下列情形才選 caution，其他選 agree：
   在等大盤（market.state 是空手）：指數已經站上均線，只差確認的日數（market.days_needed 已經出現）。
-  避開：避開的原因快要結束，例如 risk.disposition_sessions_left 只剩幾個交易日。
-  這檔自己有一筆數字讓結論本身站不穩，也就是那筆數字稍微一變，等待或避開的原因就不存在。
+  contradictions 有 list_expires_first 時不算，選 agree。
+  在等大盤，而這檔在名單邊緣：名單日名次 stock.rank.* 正好等於或貼著 rule.top_n.*，
+  或最新名次 stock.rank_now.* 已經在門檻外；同時在兩份名單上時，兩份都要這樣才算。
+  下一次名單日稍微退步，這檔就不在名單上，等待也就沒有對象。
+  這是對「這檔還在名單上」的保留，不是進場的理由。
+  避開：處置快要結束（risk.disposition_sessions_left 只剩幾個交易日），
+  而且這檔在某一份名單的門檻以內（有 stock.rank.*，而且在 rule.top_n.* 以內）。
+  沒有名次或名次在門檻外時選 agree。
+  選 caution 時，總結要寫出那個理由的代號；名次要和門檻的代號寫在同一句。
+  沒有寫出來，程式會改成 agree。
   下列都不是 caution 的理由：
-  歷史紀錄（odds.*、odds_ignored.*）是整份名單的成績，對名單上每一檔都一樣，規則卡上也已經有；
-  最多在一條 rulings 裡提到，不可以當成疑點，也不要寫進總結。
+  歷史紀錄（odds.*、odds_ignored.*）是整份名單的成績，對名單上每一檔都一樣，規則卡上也已經有。
+  只在裁定以歷史紀錄為主的論點時談它；不可以當成對等待或避開的疑點，總結也不要用它來質疑等待。
   名次好、營收好、籌碼強是這檔在名單上的原因，不是等待的疑點。
-  空方的理由支持的就是等待或避開。大盤規則可進場時指數跌破均線，支持的是等待；
+  融資擁擠且弱勢的門檻沒有代號，不能用它選 caution。
+  空方的其他理由支持的就是等待或避開。大盤規則可進場時指數跌破均線，支持的是等待；
   大盤怎麼變都不影響避開；等的是歷史成績或下一次名單日時選 agree。
-  總結不可以說等待或避開會少掉獲利的機會，這樣的句子會被刪掉。
+  總結不可以說等待或避開會少掉獲利的機會，這樣的句子會被退回。
 - not_listed（不在名單）：規則對這檔沒有意見，沒有結論可以同意，view 一律填 agree，
   畫面不會顯示成同意。不要判斷偏多或偏空，總結的寫法見下面。
-- 沒有測試過的資料讓論點最高只能算 weak，但仍可以是 caution 的理由。
+- 沒有測試過的資料讓論點最高只能算 weak，但在可進場時仍可以是 caution 的理由。
 - 每檔股票都找得到小缺點，只有會改變看法的才算疑點；也不要因為結論是程式給的就選 agree。
 - 輸入沒有任何人的持股資料，不要假設讀者已經買進。
 
@@ -319,16 +333,19 @@ JUDGE_PROMPT = (
   第三句寫最先需要改變的是什麼，規則卡已經寫過的就省略。
 - 不要重述規則結論、大盤狀態或「同意規則結論」，也不要逐條複述 rulings。
   例：「這檔最突出的是營收年增{{revenue.yoy}}，而且名次領先。」
-  例：「處置只剩{{risk.disposition_sessions_left}}，避開的原因快要結束，之後要看下一次名單日的名次。」
+  例：「處置只剩{{risk.disposition_sessions_left}}，而名次{{stock.rank.chips}}在名單門檻{{rule.top_n.chips}}以內，下一次名單日{{entry.next_review}}若仍在門檻內，避開的原因就不存在。」
+  例：「決定性的疑點是名次{{stock.rank.chips}}正好在門檻上，名單只取{{rule.top_n.chips}}，下一次名單日{{entry.next_review}}只要退步，等待的前提就不存在。」
   例：「最脆弱的是名次{{stock.rank.surprise}}已貼近名單的門檻，名單只取{{rule.top_n.surprise}}。」
 - not_listed：第一句寫這檔自己的數字裡最值得注意的一點，例如方向相反的兩筆數字。
-  第二句寫它離名單有多遠：挑最接近門檻的那一份名單，把名次 stock.rank.* 與門檻 rule.top_n.*
-  的代號並列，再說這檔的哪一種數字要怎麼改變，名次才有機會進到門檻以內；沒有名次就說沒有名次。
+  第二句寫它離名單有多遠：挑名次最接近門檻的那一份名單，把名單日名次 stock.rank.* 與門檻
+  rule.top_n.* 的代號並列（最新名次 stock.rank_now.* 不同時可以補一句），再說要到下一次名單日
+  entry.next_review 名次進到門檻以內，規則才會有結論；沒有名次就說沒有名次。
+  名單怎麼排序不在輸入裡，不要猜名次是哪一種數字造成的。
   空方的名次論點成立、多方的資料沒有單獨回測過，是每一檔不在名單的股票都有的情形，不要寫；
   只有和這個情形不同時，才說哪一方靠的是回測過的資料。
   每檔用自己的說法，不要套固定句型，下面的例句只示範代號怎麼放。
   例：「營收年增{{revenue.yoy}}，波段報酬卻是{{trend.ret_60d}}，成長還沒有反映在走勢上。」
-  例：「兩份名單裡較接近的是強勢籌碼，名次{{stock.rank.chips}}，名單只取{{rule.top_n.chips}}，走勢與籌碼要先明顯轉強。」
+  例：「較接近的是強勢籌碼名單，名次{{stock.rank.chips}}，名單只取{{rule.top_n.chips}}，要到下一次名單日{{entry.next_review}}名次進到門檻以內，規則才會有結論。」
 
 接下來留意（watch_items，最多三條，沒有就給 []）：
 - 每一條是一個條件：現在的數值、門檻，以及達到之後規則狀態或這檔的解讀會怎麼變，
@@ -893,7 +910,7 @@ class PlaybookDebateService:
                 evidence.facts,
                 bull=ids["bull"],
                 bear=ids["bear"],
-                waiting=evidence.rule.status in ("wait", "avoid"),
+                status=evidence.rule.status,
             )
 
         first = await _attempt(run, "judge", run.judge, JUDGE_PROMPT, payload, JudgeOutput)
@@ -1170,7 +1187,7 @@ def _result(
         used.update(item.fact_ids)
     used.update(part.fact_id for part in parts if part.fact_id)
     return DebateResult(
-        view=_view("agree" if judged.record_only else judged.view, evidence.rule.status),
+        view=_view("agree" if judged.unfounded else judged.view, evidence.rule.status),
         summary=summary,
         bull=bull,
         bear=bear,

@@ -516,7 +516,7 @@ async def test_the_result_keeps_the_conclusion_it_was_about():
     ("kwargs", "symbol", "view", "stored"),
     [
         ({}, A, "disagree", "disagree"),  # 可進場
-        ({"market_up": False}, A, "disagree", "caution"),  # 等待
+        ({"market_up": False}, A, "disagree", "agree"),  # 等待, and no reason for a doubt
         ({"market_up": False}, A, "agree", "agree"),
         ({}, C, "caution", "agree"),  # not on a list: nothing to agree or disagree with
     ],
@@ -538,6 +538,12 @@ async def test_missed_gains_are_no_reason_to_doubt_waiting():
     assert "錯過" not in "".join(part.text for part in found.result.summary)
     kept = world.repo.playbook_debates[found.id].tokens["judge"]
     assert (kept["view"], kept["swept"]) == ("caution", 1)
+    # The judge gets one chance to write it without the nudge.
+    model = Model(ruling=[ruling, judge(view="agree", summary="名次{{stock.rank.surprise}}。")])
+    found, _, _ = await debate(await make_world(market_up=False), model)
+    told = [payload for role, payload in model.calls if role == "judge"][1]["rejected_reasons"]
+    assert [reason.split(":")[0] for reason in told] == ["summary", "view"]
+    assert found.result.view == "agree"
 
 
 async def test_the_judge_is_told_the_ceiling_and_its_reason_survives_the_cap():
@@ -596,7 +602,7 @@ async def test_the_payload_names_only_facts_it_sends_and_whose_record_it_is():
 
 async def test_the_payload_is_compact_and_says_what_the_records_are():
     world = await make_world(market_up=False)
-    model = Model(bear=[side("S", "跌三成"), side("S")])
+    model = Model(bear=[side("S", "跌三成"), side("S")], ruling=[judge(view="agree")])
     await debate(world, model)
     payloads = [payload for _, payload in model.calls]
     assert len(payloads) == 4 and all(isinstance(p, CompactPayload) for p in payloads)
