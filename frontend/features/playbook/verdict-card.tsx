@@ -9,7 +9,7 @@ import { HoldingForm } from "./holding-form";
 import { LevelsList } from "./levels-list";
 import { OddsLine } from "./odds-line";
 import { HoldingTag, StatusTag } from "./status-tag";
-import { usePlaybookStock } from "./use-playbook";
+import type { usePlaybookStock } from "./use-playbook";
 import "./playbook.css";
 
 export const RELOAD_FAILED = "已儲存，但最新結果讀取失敗，這張卡片還是舊的內容。";
@@ -162,9 +162,15 @@ export function VerdictCard({
   );
 }
 
-/** The card with its own data: it does not wait for, or depend on, the quant signal. */
-export function PlaybookStockCard({ symbol, pastDate = false }: { symbol: string; pastDate?: boolean }) {
-  const { data, error, loading, reload } = usePlaybookStock(symbol);
+/** The card in every state of its own request, which does not wait for the quant signal. */
+export function PlaybookStockCard({
+  stock,
+  pastDate = false,
+}: {
+  stock: ReturnType<typeof usePlaybookStock>;
+  pastDate?: boolean;
+}) {
+  const { data, error, loading, reload } = stock;
   if (data) {
     return (
       <VerdictCard

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, RateLimitError } from "@/lib/api/errors";
 import type { PlaybookDebate } from "@/lib/api/playbook";
-import { DEBATE_DONE, DEBATE_FAILED, DEBATE_RUNNING } from "./fixtures";
-import { CLOSED_DETAIL, createDebateStore, POLL_LIMIT_MS, POLL_MS, problemOf } from "./use-debate";
+import { DEBATE_DONE, DEBATE_FAILED, DEBATE_OUTDATED, DEBATE_RUNNING } from "./fixtures";
+import { CLOSED_DETAIL, createDebateStore, POLL_LIMIT_MS, POLL_MS, problemOf, SLOW_MS } from "./use-debate";
 
 /** A store whose GET answers `answers` in turn, repeating the last one. */
 function storeFor(answers: (PlaybookDebate | null | Error)[], start = async () => DEBATE_RUNNING) {
@@ -38,7 +38,7 @@ describe("opening", () => {
 });
 
 describe("polling", () => {
-  it("reads every 3 seconds until done, then stops", async () => {
+  it("reads every 1.5 seconds until done, then stops", async () => {
     const { store, get } = storeFor([DEBATE_RUNNING, DEBATE_RUNNING, DEBATE_DONE]);
     await store.connect();
     await vi.advanceTimersByTimeAsync(POLL_MS * 2);
@@ -76,7 +76,7 @@ describe("polling", () => {
     store.disconnect();
   });
 
-  it("gives up after about ten minutes, and can look again", async () => {
+  it("gives up after about four minutes, and can look again", async () => {
     const { store, get } = storeFor([DEBATE_RUNNING]);
     await store.connect();
     await vi.advanceTimersByTimeAsync(POLL_LIMIT_MS + POLL_MS);
@@ -87,6 +87,81 @@ describe("polling", () => {
     await store.refresh();
     expect(store.getSnapshot().timedOut).toBe(false);
     store.disconnect();
+  });
+});
+
+describe("a slow run", () => {
+  it("is told apart after 45 seconds, and forgotten when it ends", async () => {
+    const running = { ...DEBATE_RUNNING, started_at: new Date().toISOString() };
+    const { store, get } = storeFor([running]);
+    await store.connect();
+    await vi.advanceTimersByTimeAsync(SLOW_MS - POLL_MS);
+    expect(store.getSnapshot().slow).toBe(false);
+    await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+    expect(store.getSnapshot().slow).toBe(true);
+    get.mockResolvedValue({ ...DEBATE_DONE, started_at: running.started_at });
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(store.getSnapshot()).toMatchObject({ slow: false, debate: { status: "done" } });
+  });
+});
+
+describe("a lost reply to a start", () => {
+  const lose = async (): Promise<never> => {
+    throw new Error("Failed to fetch");
+  };
+
+  it("follows the run it finds, with one read and no second start", async () => {
+    const { store, get, post } = storeFor([null, DEBATE_RUNNING, DEBATE_DONE], lose);
+    await store.connect();
+    await store.start();
+    expect(store.getSnapshot()).toMatchObject({ problem: null, sending: false, debate: { status: "running" } });
+    expect(get).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(store.getSnapshot().debate?.status).toBe("done");
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("also asks after a proxy's 502, and takes a debate that already finished", async () => {
+    const { store } = storeFor([null, DEBATE_DONE], async () => {
+      throw new ApiError("服務回應異常（HTTP 502）", 502);
+    });
+    await store.connect();
+    await store.start();
+    expect(store.getSnapshot()).toMatchObject({ problem: null, debate: { status: "done" } });
+  });
+
+  it("says it is checking until the read answers", async () => {
+    const { store, get } = storeFor([null], lose);
+    await store.connect();
+    let answer: (debate: null) => void = () => {};
+    get.mockReturnValueOnce(new Promise<null>((resolve) => (answer = resolve)));
+    const started = store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().problem?.kind).toBe("checking");
+    answer(null);
+    await started;
+    expect(store.getSnapshot().problem).toEqual({ kind: "other", message: "Failed to fetch" });
+  });
+
+  it.each([
+    ["the read fails too", [DEBATE_FAILED, new Error("斷線")]],
+    ["the failed run from before is all there is", [DEBATE_FAILED]],
+    ["the outdated debate from before is all there is", [DEBATE_OUTDATED]],
+  ])("keeps the reason when %s", async (_name, answers) => {
+    const { store } = storeFor(answers as (PlaybookDebate | Error)[], lose);
+    await store.connect();
+    const before = store.getSnapshot().debate;
+    await store.start();
+    expect(store.getSnapshot()).toMatchObject({ problem: { kind: "other" }, debate: before });
+  });
+
+  it.each([new RateLimitError("額滿"), new ApiError("不齊", 409)])("does not ask after a clear refusal: %s", async (error) => {
+    const { store, get } = storeFor([null], async () => {
+      throw error;
+    });
+    await store.connect();
+    await store.start();
+    expect(get).toHaveBeenCalledTimes(1);
   });
 });
 

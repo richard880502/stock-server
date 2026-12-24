@@ -5,6 +5,7 @@
  */
 import type {
   Condition,
+  DebateSide,
   Fact,
   HoldingVerdict,
   HoldingsResponse,
@@ -675,6 +676,7 @@ export const DEBATE_RUNNING: PlaybookDebate = {
   disclaimer: DISCLAIMER,
 };
 
+/** A debate stored before v3: no rule, no ceilings, and none of the newer top-level fields. */
 export const DEBATE_DONE: PlaybookDebate = {
   ...DEBATE_RUNNING,
   status: "done",
@@ -739,6 +741,121 @@ export const DEBATE_DONE: PlaybookDebate = {
     },
     watch_items: [{ parts: [{ text: "留意大盤是否站回季線。", fact_id: null }], fact_ids: ["market.distance_pct"] }],
     facts: [FACTS[1], FACTS[2]],
+  },
+};
+
+/** A finished v3 debate that agrees: the usual, short case. Also has what v2 rows never had. */
+export const DEBATE_V3: PlaybookDebate = {
+  ...DEBATE_DONE,
+  prompt_version: "playbook_debate_v3",
+  outdated: false,
+  changes: [],
+  preview: null,
+  result: {
+    ...DEBATE_DONE.result!,
+    rule: { status: "wait", headline: "這檔在名單內，大盤還沒轉強", close: 300, market_state: "空手" },
+    view: "agree",
+    summary: [
+      { text: "營收驚奇排", fact_id: null },
+      { text: "第 3 名", fact_id: "stock.rank.surprise" },
+      { text: "，但 B2 的新聞還沒有數字支持。", fact_id: null },
+    ],
+    bull: {
+      claims: [
+        ...DEBATE_DONE.result!.bull.claims.map((claim) => ({ ...claim, max_verdict: "stands" as const, ceiling_note: null })),
+        {
+          id: "B2",
+          parts: [
+            { text: "近期新聞", fact_id: null },
+            { text: "「示例電子新廠下月量產，法人看好明年出貨成長」", fact_id: "news.1" },
+            { text: "，與營收方向一致。", fact_id: null },
+          ],
+          checks: [],
+          fact_ids: ["news.1"],
+          status: "accepted",
+          verdict: "weak",
+          reason: [{ text: "與B1重複，新聞本身沒有提供數字。", fact_id: null }],
+          max_verdict: "weak",
+          ceiling_note: "只引用未經回測的資料，最高算薄弱。",
+        },
+      ],
+      strongest: "B1",
+      concede: DEBATE_DONE.result!.bull.concede,
+      note: null,
+    },
+    watch_items: [
+      {
+        parts: [
+          { text: "大盤與季線距離由 ", fact_id: null },
+          { text: "-6.4%", fact_id: "market.distance_pct" },
+          { text: " 轉正，才會開始計算進場條件。", fact_id: null },
+        ],
+        fact_ids: ["market.distance_pct"],
+      },
+    ],
+    facts: [
+      ...DEBATE_DONE.result!.facts,
+      {
+        id: "news.1",
+        label: "新聞標題",
+        value: "示例電子新廠下月量產，法人看好明年出貨成長",
+        unit: "",
+        text: "「示例電子新廠下月量產，法人看好明年出貨成長」",
+        as_of: "2026-12-22",
+        source: "示例財經網",
+        grade: "untested",
+        in_stats: false,
+      },
+    ],
+  },
+};
+
+/** An earlier debate that is still readable after the evidence moved on. */
+export const DEBATE_OUTDATED: PlaybookDebate = {
+  ...DEBATE_V3,
+  outdated: true,
+  changes: ["規則結論由「等待」變成「可進場」。", "營收驚奇名次由第 3 名變成第 5 名。"],
+};
+
+/** Outdated and stored before the rule conclusion was: nothing says what it was about. */
+export const DEBATE_OUTDATED_V2: PlaybookDebate = {
+  ...DEBATE_DONE,
+  outdated: true,
+  changes: ["辯論的格式已更新，當天的規則結論沒有存下來。"],
+};
+
+const unruled = (side: DebateSide): DebateSide => ({
+  ...side,
+  claims: side.claims.map((claim) => ({ ...claim, verdict: null, reason: claim.status === "returned" ? claim.reason : [] })),
+});
+
+export const DEBATE_PREVIEW: PlaybookDebate = {
+  ...DEBATE_RUNNING,
+  prompt_version: "playbook_debate_v3",
+  stage: "judging",
+  preview: {
+    bull: unruled(DEBATE_V3.result!.bull),
+    bear: unruled(DEBATE_V3.result!.bear),
+    facts: DEBATE_V3.result!.facts,
+  },
+};
+
+/** The rules have no entry conclusion on this stock, so there is nothing to agree with. */
+export const DEBATE_NOT_LISTED: PlaybookDebate = {
+  ...DEBATE_V3,
+  symbol: "2330.TW",
+  result: {
+    ...DEBATE_V3.result!,
+    rule: { status: "not_listed", headline: "不在名單", close: 300, market_state: "空手" },
+  },
+};
+
+export const DEBATE_ENTER_CAUTION: PlaybookDebate = {
+  ...DEBATE_V3,
+  result: {
+    ...DEBATE_V3.result!,
+    rule: { status: "enter", headline: "符合進場條件", close: 300, market_state: "持股中" },
+    view: "caution",
   },
 };
 

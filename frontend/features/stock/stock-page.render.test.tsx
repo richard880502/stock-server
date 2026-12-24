@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { VERDICTS } from "@/features/playbook/fixtures";
+import { DEBATE_V3, VERDICTS } from "@/features/playbook/fixtures";
+import { initialDebateState } from "@/features/playbook/use-debate";
 import type { Signal } from "@/lib/api/types";
 
 const dashboard = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
@@ -13,12 +14,20 @@ vi.mock("./use-stock-overview", () => ({ useStockOverview: () => ({ data: null, 
 vi.mock("@/features/playbook/use-playbook", () => ({
   usePlaybookStock: () => ({ data: VERDICTS.wait, error: null, loading: false, reload: () => {} }),
 }));
+const debates = vi.hoisted(() => ({ current: {} as Record<string, unknown>, asked: [] as unknown[] }));
+vi.mock("@/features/playbook/use-debate", async (original) => ({
+  ...(await original<typeof import("@/features/playbook/use-debate")>()),
+  useDebate: (symbol: string) => {
+    debates.asked.push(symbol);
+    return debates.current;
+  },
+}));
 vi.mock("./price-chart-card", () => ({ PriceChartCard: () => <div data-testid="chart" /> }));
 vi.mock("./profile/profile-section", () => ({ StockProfileSection: () => <div data-testid="profile" /> }));
 vi.mock("./quick-stock-panel", () => ({ QuickStockPanel: () => <div data-testid="quick-panel" /> }));
 vi.mock("@/features/terminal/ai-rail", () => ({
-  AiRail: (props: { showSignal?: boolean; variant?: string }) => (
-    <aside data-testid="ai-rail" data-show-signal={String(props.showSignal)} data-variant={props.variant} />
+  AiRail: (props: { showSignal?: boolean; variant?: string; debate?: unknown }) => (
+    <aside data-testid="ai-rail" data-show-signal={String(props.showSignal)} data-variant={props.variant} data-has-debate={String(props.debate === debates.current)} />
   ),
 }));
 vi.mock("@/components/as-of-control", () => ({ AsOfControl: () => <div data-testid="asof" /> }));
@@ -60,6 +69,29 @@ function setDashboard(over: { symbol?: string; signal?: Signal | null; loading?:
 }
 
 const html = (symbol: string | null) => renderToStaticMarkup(<StockPage symbol={symbol} />);
+
+beforeEach(() => {
+  debates.current = { ...initialDebateState(false), start: () => {}, refresh: () => {} };
+  debates.asked = [];
+});
+
+describe("the debate on the stock page", () => {
+  it("sits right under the rule card, one instance shared with the rail", () => {
+    setDashboard({});
+    debates.current = { ...debates.current, open: true, loaded: true, debate: DEBATE_V3 };
+    const out = html("2330.TW");
+    const at = ['aria-label="進出場"', 'aria-label="多空辯論"', "hero-action", 'data-testid="ai-rail"'].map((text) => out.indexOf(text));
+    expect(at[0]).toBeGreaterThan(0);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(debates.asked).toEqual(["2330.TW"]);
+    expect(out).toContain('data-has-debate="true"');
+  });
+
+  it("is absent while the feature is off", () => {
+    setDashboard({});
+    expect(html("2330.TW")).not.toContain('aria-label="多空辯論"');
+  });
+});
 
 describe("StockPage states", () => {
   beforeEach(() => setDashboard({}));

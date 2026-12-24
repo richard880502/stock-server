@@ -4,13 +4,17 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { ApiError, RateLimitError } from "@/lib/api/errors";
 import { getPlaybookDebate, type PlaybookDebate, startPlaybookDebate } from "@/lib/api/playbook";
 
-export const POLL_MS = 3_000;
-export const POLL_LIMIT_MS = 10 * 60_000;
+export const POLL_MS = 1_500;
+/** The server ends a run after 240 s. */
+export const POLL_LIMIT_MS = 250_000;
+/** Runs take about 20 s; from here on the panel says that this one is slower. */
+export const SLOW_MS = 45_000;
 export const CLOSED_DETAIL = "辯論功能尚未開放";
 
 /** Why a request could not be served; each kind has its own text on screen. */
 export type DebateProblem = {
-  kind: "closed" | "quota" | "llm" | "unavailable" | "other";
+  /** "checking": the start got no usable answer, and one read is finding out whether it runs. */
+  kind: "closed" | "quota" | "llm" | "unavailable" | "checking" | "other";
   message: string;
 };
 
@@ -28,6 +32,8 @@ export type DebateState = {
   loadError: string | null;
   /** Polling gave up on a run that did not finish in time. */
   timedOut: boolean;
+  /** The run is taking clearly longer than usual. */
+  slow: boolean;
 };
 
 export type DebateApi = {
@@ -48,6 +54,7 @@ export const initialDebateState = (open: boolean): DebateState => ({
   problem: null,
   loadError: null,
   timedOut: false,
+  slow: false,
 });
 
 const isClosed = (error: unknown) =>
@@ -63,6 +70,12 @@ export function problemOf(error: unknown): DebateProblem {
   }
   return { kind: "other", message };
 }
+
+/** Whether `next` is the run a start asked for, not a debate that was already there before it. */
+const startedSince = (next: PlaybookDebate | null, before: PlaybookDebate | null): boolean =>
+  next !== null &&
+  (next.id !== before?.id || next.started_at !== before.started_at) &&
+  (next.status === "running" || !next.outdated);
 
 /** One stock's debate: a GET on connect, a POST only on `start`, polling while it runs. */
 export function createDebateStore(
@@ -92,9 +105,11 @@ export function createDebateStore(
   const follow = (debate: PlaybookDebate | null) => {
     if (debate?.status !== "running") {
       pollSince = null;
+      set({ slow: false });
       return;
     }
     pollSince ??= Date.now();
+    set({ slow: Date.now() - Date.parse(debate.started_at) >= SLOW_MS });
     if (Date.now() - pollSince >= POLL_LIMIT_MS) {
       set({ timedOut: true });
       return;
@@ -151,7 +166,7 @@ export function createDebateStore(
       halt();
       pollSince = null;
       const mine = epoch;
-      set({ sending: true, problem: null, loadError: null, timedOut: false });
+      set({ sending: true, problem: null, loadError: null, timedOut: false, slow: false });
       try {
         const debate = await calls.start(symbol);
         if (mine !== epoch) return;
@@ -159,7 +174,18 @@ export function createDebateStore(
         follow(debate);
       } catch (error) {
         if (mine !== epoch) return;
-        set({ sending: false, problem: problemOf(error) });
+        const problem = problemOf(error);
+        const lost = problem.kind === "other";
+        set({ sending: false, problem: lost ? { ...problem, kind: "checking" } : problem });
+        if (lost) {
+          // The server charges and starts the run before it answers, so a lost reply (or a
+          // proxy's 502) can hide a run that was paid for. One read tells; never a second POST.
+          const before = state.debate;
+          request = new AbortController();
+          const found = await calls.get(symbol, request.signal).catch(() => null);
+          if (mine !== epoch) return;
+          set({ debate: found ?? before, loaded: state.loaded || found !== null, problem: startedSince(found, before) ? null : problem });
+        }
         // Restarting a timed-out run stopped its polling; without this it would look stuck.
         follow(state.debate);
       }
@@ -175,16 +201,20 @@ const rememberOpen = (open: boolean) => {
 
 export type DebateControl = DebateState & { start: () => void; refresh: () => void };
 
-/** The debate on one stock, shared by the rail and the watchlist drawer. */
-export function useDebate(symbol: string): DebateControl {
+/**
+ * The debate on one stock, shared by the stock page, the rail and the watchlist drawer. Use one
+ * per stock and page and pass it on; a null symbol (someone else already has it) asks nothing.
+ */
+export function useDebate(symbol: string | null): DebateControl {
   const store = useMemo(
-    () => createDebateStore(symbol, api, { knownOpen: endpointOpen, onOpen: rememberOpen }),
+    () => createDebateStore(symbol ?? "", api, { knownOpen: endpointOpen, onOpen: rememberOpen }),
     [symbol],
   );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   useEffect(() => {
+    if (symbol === null) return;
     void store.connect();
     return store.disconnect;
-  }, [store]);
+  }, [store, symbol]);
   return { ...state, start: () => void store.start(), refresh: () => void store.refresh() };
 }
