@@ -229,5 +229,9 @@ def previous_snapshot(snapshots: list[SnapshotRecord], before: date) -> Snapshot
     return older[-1] if older else None
 
 
-def owned(account: PaperAccountRecord | None, user_id: UUID) -> bool:
-    return account is not None and not account.archived and account.user_id == user_id
+def readable(account: PaperAccountRecord | None, user_id: UUID, *, site_accounts: bool) -> bool:
+    """Whether ``user_id`` may see the account: their own, and with ``site_accounts`` the
+    site's too. Seeing is not changing: see ``PaperService._own``."""
+    if account is None or account.archived:
+        return False
+    return account.user_id == user_id or (site_accounts and account.is_site_account)

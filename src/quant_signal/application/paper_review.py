@@ -21,7 +21,7 @@ from uuid import UUID
 
 from quant_signal.application.data_sync import TpexDataSyncService, TwseDataSyncService
 from quant_signal.application.paper_actions import load_book
-from quant_signal.application.paper_market import account_start_date, owned
+from quant_signal.application.paper_market import account_start_date, readable
 from quant_signal.application.paper_trading import PaperInvalid, PaperNotFound
 from quant_signal.domain.etf import is_etf_symbol
 from quant_signal.domain.models import Bar, SignalSnapshot
@@ -147,8 +147,10 @@ class PaperReviewService:
         *,
         clock: Callable[[], datetime] | None = None,
         thresholds: Thresholds = rules.DEFAULT_THRESHOLDS,
+        site_accounts: bool = False,
     ) -> None:
         self.repo = repo
+        self.site_accounts = site_accounts
         self.clock = clock or (lambda: datetime.now(UTC))
         self.th = thresholds
         self.engine = QuantSignalEngine()
@@ -157,7 +159,7 @@ class PaperReviewService:
         self, user_id: UUID, account_id: UUID, as_of: date | None = None
     ) -> HoldingsReview:
         account = await self.repo.get_paper_account(account_id)
-        if not owned(account, user_id):
+        if not readable(account, user_id, site_accounts=self.site_accounts):
             raise PaperNotFound("找不到這個模擬帳戶")
         assert account is not None
         now = self.clock()

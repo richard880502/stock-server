@@ -342,9 +342,9 @@ async def test_open_position_symbols_sums_signed_shares_in_the_current_epoch() -
     await service.place_order(user, acct, req(lots=2))
     repo.quotes_latest["1101.TW"] = quote("1101.TW", 100, at(FRI, 10, 0, 5))
     await PaperJobs().tick(repo, at(FRI, 10, 0, 6))
-    assert await repo.list_open_position_symbols() == ["1101.TW"]
+    assert await repo.list_open_position_symbols() == {"1101.TW": True}
     await service.reset_account(user, acct)  # the old epoch no longer counts
-    assert await repo.list_open_position_symbols() == []
+    assert await repo.list_open_position_symbols() == {}
 
 
 async def test_idle_tick_with_no_orders_and_no_positions_is_cheap() -> None:

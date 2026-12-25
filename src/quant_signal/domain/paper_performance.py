@@ -68,7 +68,7 @@ class ClosedTradeOut(BaseModel):
     dividends: int
     pnl: int
     pnl_pct: float | None
-    origin: Literal["ai", "manual", "mixed"]
+    origin: Literal["ai", "manual", "playbook", "mixed"]
 
 
 class TradeStatsOut(BaseModel):
@@ -102,6 +102,7 @@ class OriginStats(BaseModel):
     the trade, the user on every order, or a mix (bought on a proposal, sold by hand...)."""
 
     ai: TradeStatsOut
+    playbook: TradeStatsOut  # placed by the site (規則追蹤帳戶)
     manual: TradeStatsOut
     mixed: TradeStatsOut
 

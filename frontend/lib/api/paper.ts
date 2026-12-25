@@ -13,9 +13,17 @@ export type OrderUnit = "lot" | "odd";
 export type OrderStatus = "working" | "filled" | "cancelled" | "expired" | "rejected";
 export type PriceSource = "tick" | "snapshot" | "minute_bar" | "open";
 
+/** Which rulebook a site-owned (規則追蹤) account mirrors, and in which mode. */
+export type FollowMode = "rule" | "ignore_gate";
+export type AccountFollow = { rulebook_id: string; mode: FollowMode; label: string };
+
 export type AccountSummary = {
   id: string;
   name: string;
+  /** Null for the user's own accounts; absent on an API older than 規則追蹤. */
+  follow?: AccountFollow | null;
+  /** Site accounts are read-only; absent on an older API. */
+  read_only?: boolean;
   initial_cash: number;
   cash: number;
   available_cash: number;
@@ -120,7 +128,7 @@ export type Order = {
   /** Total shares (lots x 1000 for board lots); absent on an older API. */
   shares?: number;
   status: OrderStatus;
-  source: "manual" | "ai";
+  source: "manual" | "ai" | "playbook";
   session_date: string;
   created_at: string;
   updated_at: string;

@@ -5,6 +5,39 @@ unless stated otherwise.
 
 ## Paper trading (模擬交易)
 
+### Site accounts (規則追蹤帳戶)
+
+With `PLAYBOOK_PAPER_ENABLED` on, `GET /api/v1/paper/accounts` lists the site's accounts after
+the caller's own, and every signed-in user may use every paper `GET` on them. Every other
+method on them answers 403 `規則追蹤帳戶只能查看`. They do not count against `max_accounts`.
+With the switch off they are not listed and answer 404.
+
+New fields:
+
+- Account objects: `follow` (`null` for one's own, else `{rulebook_id, mode, label}` with
+  `mode` `rule` or `ignore_gate`) and `read_only` (boolean).
+- Orders: `source` may be `playbook`.
+- Performance report: a closed trade's `origin` may be `playbook`, and `by_origin` has a
+  `playbook` entry.
+
+### `GET /api/v1/playbook/paper`
+
+Totals of the site accounts, at the same access level as `GET /api/v1/playbook/record`; 503
+when the playbook is off. Money is integer NT$, percentages are percent.
+
+```
+{ enabled, slot_pct, initial_cash, notes: [string],
+  accounts: [ { id, name, mode, label, started_at, equity, cash, cash_pct,
+                total_return_pct, benchmark_return_pct | null, positions, working_orders,
+                last_fill_at | null, buys_filled, sells_filled, skipped: {reason: count} } ] }
+```
+
+`enabled` is true when both `PLAYBOOK_PAPER_ENABLED` and `PAPER_TRADING_ENABLED` are on.
+`accounts` is empty when it is false, or before the first run has created them. The answer is
+kept for 60 seconds. `started_at` is a Taipei date; `benchmark_return_pct`
+is TAIEX since then. `buys_filled` / `sells_filled` count filled orders (a board-lot and an
+odd-lot order of one trade are two). Skip reasons are described in `docs/playbook.md`.
+
 ### `GET /api/v1/paper/accounts/{account_id}/performance`
 
 Performance report of one paper account (績效報表). Owner only: signed in with a Google

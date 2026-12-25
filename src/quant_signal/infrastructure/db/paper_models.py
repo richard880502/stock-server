@@ -41,6 +41,13 @@ class PaperAccountRow(Base):
             unique=True,
             postgresql_where=text("NOT archived"),
         ),
+        # One live site account per follow key.
+        Index(
+            "uq_paper_accounts_follow",
+            "follow",
+            unique=True,
+            postgresql_where=text("follow IS NOT NULL AND archived = false"),
+        ),
         CheckConstraint(
             "commission_discount >= 0.1 AND commission_discount <= 1", name="ck_paper_discount"
         ),
@@ -66,6 +73,8 @@ class PaperAccountRow(Base):
     # Bumped by every reset; fills, orders and the ledger of older epochs stay readable
     # but no longer count toward cash or positions.
     epoch: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    # "<rulebook_id>:<mode>" of a site-owned account; NULL for a user's account.
+    follow: Mapped[str | None] = mapped_column(String(48))
 
 
 class PaperOrderRow(Base):
@@ -73,6 +82,15 @@ class PaperOrderRow(Base):
     __table_args__ = (
         Index("ix_paper_orders_account_created", "account_id", "created_at"),
         Index("ix_paper_orders_working", "status", postgresql_where=text("status = 'working'")),
+        # The playbook mirror's note is the key of what the order is for: never two of one.
+        Index(
+            "uq_paper_orders_playbook_note",
+            "account_id",
+            "epoch",
+            "note",
+            unique=True,
+            postgresql_where=text("source = 'playbook'"),
+        ),
         CheckConstraint("unit IN ('lot','odd')", name="ck_paper_orders_unit"),
         # A board-lot order is whole lots; an odd-lot order (盤中零股) is 1..999 shares of
         # limit type with no lots.
@@ -321,3 +339,52 @@ class PaperProposalRow(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reject_reason: Mapped[str | None] = mapped_column(Text)
     payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
+class PaperPlaybookOrderRow(Base):
+    """What the playbook mirror ordered (or skipped) for one trade (migration 0042)."""
+
+    __tablename__ = "paper_playbook_orders"
+    __table_args__ = (
+        # The idempotency key: a repeated or concurrent run cannot place an order twice.
+        UniqueConstraint(
+            "account_id",
+            "epoch",
+            "trade_id",
+            "side",
+            "attempt",
+            "unit",
+            name="uq_paper_playbook_orders_key",
+        ),
+        UniqueConstraint("order_id", name="uq_paper_playbook_orders_order"),
+        Index("ix_paper_playbook_orders_account", "account_id", "epoch"),
+        CheckConstraint("side IN ('buy','sell')", name="ck_paper_playbook_orders_side"),
+        CheckConstraint("unit IN ('lot','odd')", name="ck_paper_playbook_orders_unit"),
+        CheckConstraint(
+            "status IN ('placing','placed','skipped')", name="ck_paper_playbook_orders_status"
+        ),
+        CheckConstraint(
+            "shares > 0 OR (status = 'skipped' AND shares = 0)",
+            name="ck_paper_playbook_orders_shares",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    account_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("paper_accounts.id", ondelete="CASCADE"), nullable=False
+    )
+    epoch: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    trade_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("playbook_trades.id", ondelete="CASCADE"), nullable=False
+    )
+    side: Mapped[str] = mapped_column(String(4), nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit: Mapped[str] = mapped_column(String(4), nullable=False)
+    shares: Mapped[int] = mapped_column(Integer, nullable=False)
+    session_date: Mapped[date] = mapped_column(Date, nullable=False)
+    order_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("paper_orders.id", ondelete="SET NULL")
+    )
+    status: Mapped[str] = mapped_column(String(8), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

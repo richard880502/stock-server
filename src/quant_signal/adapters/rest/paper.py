@@ -1,6 +1,7 @@
 """REST routes for paper trading (模擬交易), mounted at ``/api/v1/paper``.
 
-Signed-in users only (API keys get 403) and every account is private to its owner.
+Signed-in users only (API keys get 403) and every account is private to its owner, except
+the site's 規則追蹤帳戶: every user may read them and nobody may change them (403).
 This is a simulation: no route here, or anything it calls, places a real order.
 """
 
@@ -21,6 +22,7 @@ from quant_signal.application.paper_trading import (
     PaperConflict,
     PaperInvalid,
     PaperNotFound,
+    PaperReadOnly,
     PaperService,
     paper_rules,
 )
@@ -66,6 +68,10 @@ def install_paper(app: FastAPI, settings: Settings, get_repository: Callable) ->
     async def _invalid(_: Request, exc: PaperInvalid) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
 
+    @app.exception_handler(PaperReadOnly)
+    async def _read_only(_: Request, exc: PaperReadOnly) -> JSONResponse:
+        return JSONResponse(status_code=403, content={"detail": str(exc)})
+
     router = APIRouter(prefix="/api/v1/paper", dependencies=[Depends(require_principal)])
 
     async def service(
@@ -77,6 +83,7 @@ def install_paper(app: FastAPI, settings: Settings, get_repository: Callable) ->
             slippage_ticks=live.paper_slippage_ticks,
             max_accounts=live.paper_max_accounts,
             odd_min_commission=live.paper_odd_lot_min_commission,
+            site_accounts=live.playbook_paper_enabled,
         )
 
     User = Annotated[Principal, Depends(require_principal)]

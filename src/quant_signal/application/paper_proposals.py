@@ -526,7 +526,7 @@ class PaperProposalService:
         limit: int = 50,
         offset: int = 0,
     ) -> ProposalList:
-        account = await self.paper._own(user_id, account_id)
+        account = await self.paper._readable(user_id, account_id)
         now = self.paper.clock()
         await self.repo.expire_paper_proposals(account.id, now=now)  # type: ignore[attr-defined]
         if status is not None and status not in LIST_STATUSES:
@@ -543,25 +543,26 @@ class PaperProposalService:
             has_more=offset + len(records) < total,
         )
 
-    async def _own_proposal(
-        self, user_id: UUID, account_id: UUID, proposal_id: UUID
-    ) -> tuple[PaperAccountRecord, ProposalRecord, datetime]:
-        account = await self.paper._own(user_id, account_id)
+    async def _proposal_of(
+        self, account: PaperAccountRecord, user_id: UUID, proposal_id: UUID
+    ) -> tuple[ProposalRecord, datetime]:
         now = self.paper.clock()
         await self.repo.expire_paper_proposals(account.id, now=now)  # type: ignore[attr-defined]
         record = await self.repo.get_paper_proposal(proposal_id)  # type: ignore[attr-defined]
         if record is None or record.account_id != account.id or record.user_id != user_id:
             raise PaperNotFound("找不到這個提案")
-        return account, record, now
+        return record, now
 
     async def get(self, user_id: UUID, account_id: UUID, proposal_id: UUID) -> Proposal:
-        account, record, now = await self._own_proposal(user_id, account_id, proposal_id)
+        account = await self.paper._readable(user_id, account_id)
+        record, now = await self._proposal_of(account, user_id, proposal_id)
         return self._model(record, account.epoch, now)
 
     async def reject(
         self, user_id: UUID, account_id: UUID, proposal_id: UUID, reason: str | None
     ) -> Proposal:
-        account, record, now = await self._own_proposal(user_id, account_id, proposal_id)
+        account = await self.paper._own(user_id, account_id)
+        record, now = await self._proposal_of(account, user_id, proposal_id)
         reason = (reason or "").strip() or None
         if record.status != "pending" or record.epoch != account.epoch:
             raise PaperConflict(_NOT_PENDING.get(record.status, "此提案已結束，無法拒絕"))

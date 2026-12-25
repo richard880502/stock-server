@@ -24,6 +24,7 @@ import {
   Resource,
   TRADE_STATE_LABEL,
 } from "./playbook-page";
+import { PaperRecord } from "./paper-record";
 import { RULEBOOK_STATUS_LABEL, sortRulebooks, useRulebooks } from "./rules-tab";
 
 /** The key carries the whole query, so a changed filter never shows the previous answer. */
@@ -308,6 +309,7 @@ export function RecordTab({ state, onChange }: { state: PageState; onChange: (ne
   const rules = useRulebooks();
   return (
     <>
+      <PaperRecord />
       {/* Outside the answer: choosing a filter or a page must not take the control, its focus
           or the scroll position away while the next answer loads. */}
       <RecordFilters state={state} rules={rules.data} onChange={onChange} />

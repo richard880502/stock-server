@@ -13,12 +13,14 @@ export const ORIGIN_LABEL: Record<TradeOrigin, string> = {
   ai: "AI 提案",
   manual: "自己下單",
   mixed: "混合",
+  playbook: "規則",
 };
 
 export const ORIGIN_NOTE: Record<TradeOrigin, string> = {
   ai: "買進與賣出都是接受 AI 提案的單",
   manual: "買進與賣出都是自己下的單",
   mixed: "例如依 AI 提案買進、自己決定賣出",
+  playbook: "買進與賣出都是站上規則自動下的單",
 };
 
 /** "+2.35%" / "−1.20%"; null as an em dash. */

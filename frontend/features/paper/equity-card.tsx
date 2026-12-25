@@ -26,12 +26,15 @@ export function EquityCard({
   stale,
   range,
   onRange,
+  readOnly = false,
 }: {
   points: EquityPoint[] | null;
   loading: boolean;
   stale: boolean;
   range: EquityRange;
   onRange: (range: EquityRange) => void;
+  /** A site account: the curve is not "yours". */
+  readOnly?: boolean;
 }) {
   const series = useMemo(() => rebaseBenchmark(points ?? []), [points]);
   const count = series.equity.length;
@@ -41,7 +44,7 @@ export function EquityCard({
     return (
       <section className="card paper-equity paper-equity-compact" aria-label="權益曲線">
         <h2 className="card-title">權益曲線</h2>
-        <p className="paper-equity-note">明天起這裡會畫出你的權益曲線</p>
+        <p className="paper-equity-note">明天起這裡會畫出{readOnly ? "" : "你的"}權益曲線</p>
       </section>
     );
   }

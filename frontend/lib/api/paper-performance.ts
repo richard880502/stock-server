@@ -6,7 +6,7 @@ import { apiUrl, fetchJson } from "./client";
 type Init = Pick<RequestInit, "signal">;
 
 export type PerformanceWindow = "all" | "1m" | "3m" | "ytd";
-export type TradeOrigin = "ai" | "manual" | "mixed";
+export type TradeOrigin = "ai" | "manual" | "mixed" | "playbook";
 
 export type PerformancePoint = {
   date: string;
@@ -107,7 +107,8 @@ export type PerformanceReport = {
   };
   points: PerformancePoint[];
   trades: TradeStats;
-  by_origin: { ai: TradeStats; manual: TradeStats; mixed: TradeStats };
+  /** `playbook` (規則) is absent on an API older than 規則追蹤. */
+  by_origin: { ai: TradeStats; manual: TradeStats; mixed: TradeStats; playbook?: TradeStats };
   histogram: HistogramBucket[];
   recent_trades: ClosedTrade[];
   insights: { code: string; text: string }[];

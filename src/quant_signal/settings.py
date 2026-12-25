@@ -326,6 +326,14 @@ class Settings(BaseSettings):
     # Debates started per Taipei day by everyone together: a failed one gives its user the use
     # back but may still have cost money, so the per-user quota alone does not limit the bill.
     playbook_debate_daily_cap: int = Field(default=150, ge=0)
+    # 規則追蹤帳戶: the playbook's live signals mirrored into two site-owned paper accounts.
+    # Read by the ingest service (the mirror job) and by the api (listing and read access).
+    playbook_paper_enabled: bool = True
+    playbook_paper_initial_cash: int = Field(default=1_000_000, ge=100_000)
+    # Each trade gets this share of the account's equity.
+    # 40 names (two lists of 20) at 2.25% leave room for the 10% every buy reserves above the
+    # last close, so a whole new list fits on its first day.
+    playbook_paper_slot_pct: float = Field(default=2.25, gt=0, le=20)
 
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

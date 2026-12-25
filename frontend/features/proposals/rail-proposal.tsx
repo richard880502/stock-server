@@ -8,6 +8,7 @@ import { usePolled } from "@/features/paper/use-paper-data";
 import { LlmErrorNotice } from "@/features/llm/llm-error";
 import type { LlmError } from "@/features/llm/use-llm-analysis";
 import { ApiError } from "@/lib/api/errors";
+import { ownAccounts } from "@/features/paper/paper-math";
 import { listAccounts } from "@/lib/api/paper";
 import { createProposal, listProposals, type Proposal } from "@/lib/api/proposals";
 import { readStorage } from "@/lib/safe-storage";
@@ -141,7 +142,7 @@ export function useRailProposal(symbol: string, configured: boolean): RailPropos
     phase,
     symbol,
     accountName: account?.name ?? null,
-    accountCount: list?.length ?? 0,
+    accountCount: ownAccounts(list ?? []).length,
     proposal,
     creating: retry.busy,
     wait: retry.wait,

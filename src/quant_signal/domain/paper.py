@@ -18,7 +18,13 @@ from quant_signal.domain.tw_trading import BOARD_LOT, ODD_LOT_MAX_SHARES
 Side = Literal["buy", "sell"]
 OrderType = Literal["market", "limit"]
 OrderStatus = Literal["working", "filled", "cancelled", "expired", "rejected"]
-OrderSource = Literal["manual", "ai"]
+# "playbook": placed by the site for a 規則追蹤帳戶 (application/playbook_paper.py).
+OrderSource = Literal["manual", "ai", "playbook"]
+# Which playbook books a site account mirrors: "rule" the live book, "ignore_gate" also the
+# blocked one.
+FollowMode = Literal["rule", "ignore_gate"]
+FOLLOW_LABELS: dict[str, str] = {"rule": "照大盤規則", "ignore_gate": "不看大盤（對照）"}
+PlaybookOrderStatus = Literal["placing", "placed", "skipped"]
 # "lot": whole board lots (1 lot = 1,000 shares); "odd": 盤中零股, 1..999 shares, limit only.
 OrderUnit = Literal["lot", "odd"]
 PriceSource = Literal["tick", "snapshot", "minute_bar", "open"]
@@ -64,6 +70,29 @@ def _check_discount(value: Decimal | None) -> Decimal | None:
 # --- stored records ----------------------------------------------------------------
 
 
+def follow_key(rulebook_id: str, mode: FollowMode) -> str:
+    """The ``paper_accounts.follow`` value of a site account."""
+    return f"{rulebook_id}:{mode}"
+
+
+class AccountFollow(BaseModel):
+    """What a site-owned account mirrors."""
+
+    rulebook_id: str
+    mode: FollowMode
+    label: str
+
+    @classmethod
+    def parse(cls, key: str | None) -> AccountFollow | None:
+        """``None`` for an ordinary account (no or unreadable key)."""
+        if not key:
+            return None
+        rulebook_id, _, mode = key.rpartition(":")
+        if not rulebook_id or mode not in FOLLOW_LABELS:
+            return None
+        return cls(rulebook_id=rulebook_id, mode=mode, label=FOLLOW_LABELS[mode])
+
+
 class PaperAccountRecord(BaseModel):
     id: UUID = Field(default_factory=uuid4)
     user_id: UUID
@@ -75,6 +104,13 @@ class PaperAccountRecord(BaseModel):
     reset_at: datetime | None = None
     archived: bool = False
     epoch: int = 0
+    # None for a user's own account; see ``follow_key``. A set value marks a site account,
+    # which everyone may read and nobody may change.
+    follow: str | None = None
+
+    @property
+    def is_site_account(self) -> bool:
+        return self.follow is not None
 
 
 class PaperOrderRecord(BaseModel):
@@ -154,6 +190,24 @@ class SnapshotRecord(BaseModel):
     equity: int
     realized_pnl_cum: int
     benchmark_close: float | None = None
+
+
+class PaperPlaybookOrderRecord(BaseModel):
+    """One paper order (or skip) the mirror made for one playbook trade."""
+
+    id: UUID = Field(default_factory=uuid4)
+    account_id: UUID
+    epoch: int = 0
+    trade_id: UUID
+    side: Side
+    attempt: int  # 1-based
+    unit: OrderUnit
+    shares: int  # 0 on a skipped row
+    session_date: date  # the session the order is for
+    order_id: UUID | None = None
+    status: PlaybookOrderStatus
+    reason: str | None = None  # a skip code, or the order's reject reason
+    created_at: datetime
 
 
 # --- requests ----------------------------------------------------------------------
@@ -387,6 +441,9 @@ class Position(BaseModel):
 class AccountSummary(BaseModel):
     id: UUID
     name: str
+    # Set on a site account (規則追蹤帳戶), which is ``read_only`` for everyone.
+    follow: AccountFollow | None = None
+    read_only: bool = False
     initial_cash: int
     cash: int
     available_cash: int

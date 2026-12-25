@@ -33,7 +33,7 @@ from quant_signal.quant.paper_calendar import local_date
 
 Window = Literal["all", "1m", "3m", "ytd"]
 WINDOWS: tuple[str, ...] = ("all", "1m", "3m", "ytd")
-Origin = Literal["ai", "manual", "mixed"]
+Origin = Literal["ai", "manual", "playbook", "mixed"]
 
 MIN_TRADES = 5  # fewer closed trades than this: statistics are shown but not interpreted
 MIN_DAYS = 20  # fewer equity days than this: the benchmark comparison is not interpreted
@@ -77,7 +77,7 @@ class ClosedTrade:
     dividends: int  # cash dividends received during the cycle
     pnl: int  # trading_pnl + dividends
     pnl_pct: float | None  # pnl / cost x 100
-    origin: Origin  # "ai" / "manual" when every order of the cycle was, else "mixed"
+    origin: Origin  # the source every order of the cycle had, else "mixed"
 
 
 @dataclass
@@ -115,7 +115,7 @@ def trade_history(
 
     ``realized`` is the book's realised P&L per sell fill (``Book.realized_by_fill``, from
     ``application/paper_actions.realized_by_fill``: this module never replays fills itself).
-    ``fills`` carry ``order_id``; ``sources`` maps an order id to ``"ai"`` or ``"manual"``
+    ``fills`` carry ``order_id``; ``sources`` maps an order id to its source
     (an unknown order counts as manual).
     """
     fills, actions = list(fills), list(actions)
@@ -151,9 +151,8 @@ def trade_history(
 
 def _finish(symbol: str, cycle: _Cycle, closed_on: date) -> ClosedTrade:
     pnl = cycle.trading_pnl + cycle.dividends
-    origin: Origin = (
-        "ai" if cycle.sources == {"ai"} else "manual" if cycle.sources == {"manual"} else "mixed"
-    )
+    only = next(iter(cycle.sources)) if len(cycle.sources) == 1 else None
+    origin: Origin = only if only in ("ai", "manual", "playbook") else "mixed"
     return ClosedTrade(
         symbol=symbol,
         opened_on=cycle.opened_on,

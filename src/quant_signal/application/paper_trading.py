@@ -29,6 +29,7 @@ from quant_signal.application.paper_market import (
     market_of,
     previous_snapshot,
     price_info,
+    readable,
 )
 from quant_signal.application.paper_ports import PaperRepository
 from quant_signal.application.paper_transfers import (
@@ -39,10 +40,12 @@ from quant_signal.application.paper_transfers import (
     twr_return_pct,
 )
 from quant_signal.domain.paper import (
+    FOLLOW_LABELS,
     MAX_ACCOUNTS,
     MAX_LOTS_PER_ORDER,
     AccountCreate,
     AccountDetail,
+    AccountFollow,
     AccountPatch,
     AccountSummary,
     Benchmark,
@@ -54,6 +57,7 @@ from quant_signal.domain.paper import (
     OrderList,
     OrderPreview,
     OrderRequest,
+    OrderSource,
     OrderUnit,
     PaperAccountRecord,
     PaperFillRecord,
@@ -116,6 +120,26 @@ class PaperConflict(PaperError):
 
 class PaperInvalid(PaperError):
     pass
+
+
+class PaperReadOnly(PaperError):
+    """A change to a 規則追蹤帳戶, which only the site itself may make."""
+
+    def __init__(self) -> None:
+        super().__init__("規則追蹤帳戶只能查看")
+
+
+async def site_paper_accounts(repo: PaperRepository) -> list[PaperAccountRecord]:
+    """The 規則追蹤帳戶 in the order they are shown: per rulebook, 照大盤規則 first."""
+    modes = list(FOLLOW_LABELS)
+
+    def shown(account: PaperAccountRecord) -> tuple[str, int]:
+        follow = AccountFollow.parse(account.follow)
+        if follow is None:  # an unreadable key: last
+            return ("", len(modes))
+        return (follow.rulebook_id, modes.index(follow.mode))
+
+    return sorted(await repo.list_site_paper_accounts(), key=shown)
 
 
 def _utc(moment: datetime | None) -> datetime | None:
@@ -271,8 +295,10 @@ class PaperService:
         max_accounts: int = MAX_ACCOUNTS,
         clock: Callable[[], datetime] | None = None,
         odd_min_commission: int = DEFAULT_ODD_LOT_MIN_COMMISSION,
+        site_accounts: bool = False,
     ) -> None:
         self.repo = repo
+        self.site_accounts = site_accounts  # every user may see the 規則追蹤帳戶
         self.slippage_ticks = slippage_ticks
         self.max_accounts = max_accounts
         self.odd_min_commission = odd_min_commission
@@ -280,10 +306,20 @@ class PaperService:
 
     # --- accounts ------------------------------------------------------------------
 
-    async def _own(self, user_id: UUID, account_id: UUID) -> PaperAccountRecord:
+    async def _readable(self, user_id: UUID, account_id: UUID) -> PaperAccountRecord:
+        """The account, for looking at it. Never use this to change anything."""
         account = await self.repo.get_paper_account(account_id)
-        if account is None or account.archived or account.user_id != user_id:
+        if not readable(account, user_id, site_accounts=self.site_accounts):
             raise PaperNotFound("找不到這個模擬帳戶")
+        assert account is not None
+        return account
+
+    async def _own(self, user_id: UUID, account_id: UUID) -> PaperAccountRecord:
+        """The account, for changing it: everything that writes goes through here. A site
+        account belongs to a user nobody can sign in as, so only the mirror passes."""
+        account = await self._readable(user_id, account_id)
+        if account.user_id != user_id:
+            raise PaperReadOnly
         return account
 
     async def create_account(self, user_id: UUID, body: AccountCreate) -> AccountSummary:
@@ -303,10 +339,15 @@ class PaperService:
         return (await self._summaries([account]))[0]
 
     async def list_accounts(self, user_id: UUID) -> list[AccountSummary]:
-        return await self._summaries(await self.repo.list_paper_accounts(user_id))
+        """The user's accounts, then the site's (never first: clients default to the first)."""
+        accounts = await self.repo.list_paper_accounts(user_id)
+        if self.site_accounts:
+            site = await site_paper_accounts(self.repo)
+            accounts += [a for a in site if a.user_id != user_id]
+        return await self._summaries(accounts)
 
     async def get_account(self, user_id: UUID, account_id: UUID) -> AccountDetail:
-        account = await self._own(user_id, account_id)
+        account = await self._readable(user_id, account_id)
         now = self.clock()
         views = await self._market_for([account])
         valuation = await self._value(account, views, now)
@@ -507,6 +548,8 @@ class PaperService:
         return AccountSummary(
             id=account.id,
             name=account.name,
+            follow=AccountFollow.parse(account.follow),
+            read_only=account.is_site_account,
             initial_cash=initial,
             cash=valuation.cash,
             available_cash=valuation.cash - valuation.reserved,
@@ -855,7 +898,16 @@ class PaperService:
             warnings=result.warnings,
         )
 
-    async def place_order(self, user_id: UUID, account_id: UUID, request: OrderRequest) -> Order:
+    async def place_order(
+        self,
+        user_id: UUID,
+        account_id: UUID,
+        request: OrderRequest,
+        *,
+        source: OrderSource | None = None,
+    ) -> Order:
+        """``source`` is for trusted server callers only (the playbook mirror); requests from
+        users cannot carry it and are "manual", or "ai" when they accept a proposal."""
         self._check_shape(request)
         account = await self._own(user_id, account_id)
         await self.repo.lock_paper_account(account.id)  # serialise concurrent placements
@@ -880,7 +932,7 @@ class PaperService:
             shares=request.total_shares,
             unit=request.unit,
             status="rejected" if rejected else "working",
-            source="manual" if proposal is None else "ai",
+            source=source or ("manual" if proposal is None else "ai"),
             session_date=result.session_date,
             created_at=now,
             updated_at=now,
@@ -930,7 +982,7 @@ class PaperService:
         offset: int = 0,
         include_archived: bool = False,
     ) -> OrderList:
-        account = await self._own(user_id, account_id)
+        account = await self._readable(user_id, account_id)
         statuses = {"working": ["working"], "done": DONE_STATUSES, "all": None}[status]
         orders, total = await self.repo.list_paper_orders(
             account.id,
@@ -960,7 +1012,7 @@ class PaperService:
         offset: int = 0,
         include_archived: bool = False,
     ) -> FillList:
-        account = await self._own(user_id, account_id)
+        account = await self._readable(user_id, account_id)
         fills, realized = await self._fills_and_pnl(account)
         if not include_archived:
             fills = [f for f in fills if f.epoch == account.epoch]
@@ -980,7 +1032,7 @@ class PaperService:
         offset: int = 0,
         include_archived: bool = False,
     ) -> CorporateActionList:
-        account = await self._own(user_id, account_id)
+        account = await self._readable(user_id, account_id)
         return await list_corporate_actions(
             self.repo, account, limit=limit, offset=offset, include_archived=include_archived
         )
@@ -1038,7 +1090,7 @@ class PaperService:
     # --- equity curve --------------------------------------------------------------
 
     async def equity(self, user_id: UUID, account_id: UUID, days: int = 120) -> EquityCurve:
-        account = await self._own(user_id, account_id)
+        account = await self._readable(user_id, account_id)
         days = max(1, min(days, 3650))
         now = self.clock()
         today = local(now).date()
