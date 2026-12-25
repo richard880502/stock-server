@@ -74,6 +74,9 @@ export type MenuItem = {
   selected?: boolean;
 };
 
+/** A labelled divider inside the menu; not selectable. */
+export type MenuHeading = { key: string; heading: string };
+
 /** Button + popup list (ARIA menu button): arrows move, Escape closes and returns focus. */
 export function PaperMenu({
   label,
@@ -85,7 +88,7 @@ export function PaperMenu({
   /** Accessible name of the trigger. */
   label: string;
   trigger: ReactNode;
-  items: (MenuItem | "separator")[];
+  items: (MenuItem | MenuHeading | "separator")[];
   align?: "start" | "end";
   className?: string;
 }) {
@@ -139,6 +142,10 @@ export function PaperMenu({
           {items.map((item, index) =>
             item === "separator" ? (
               <hr key={`sep-${index}`} role="separator" />
+            ) : "heading" in item ? (
+              <p key={item.key} className="paper-menu-heading" role="presentation">
+                {item.heading}
+              </p>
             ) : (
               <button
                 key={item.key}

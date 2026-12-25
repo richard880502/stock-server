@@ -58,7 +58,7 @@ class PaperPerformance:
 
     async def report(self, user_id: UUID, account_id: UUID, window: str) -> PerformanceReport:
         service = self.service
-        account = await service._own(user_id, account_id)  # a stranger's id is a missing one
+        account = await service._readable(user_id, account_id)  # a stranger's id is 404
         today = local(service.clock()).date()
         since = window_start(window, today)
 
@@ -239,7 +239,7 @@ class PaperPerformance:
         return trade_history(fills, actions, realized_by_fill(fills, actions), sources)
 
 
-_ORIGINS = ("ai", "manual", "mixed")
+_ORIGINS = ("ai", "manual", "playbook", "mixed")
 
 
 def _window_notes(window: str, since: date | None) -> list[str]:

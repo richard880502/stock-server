@@ -100,14 +100,27 @@ export function ReviewView({ review }: { review: HoldingsReview }) {
  * 持股檢視: which holdings need attention today and why, from stored data (no live quotes).
  * It only informs; nothing here sells or places an order. Hidden when the account holds nothing.
  */
-export function HoldingsReviewBlock({ accountId, refreshToken = 0 }: { accountId: string; refreshToken?: number }) {
+export function HoldingsReviewBlock({
+  accountId,
+  refreshToken = 0,
+  readOnly = false,
+}: {
+  accountId: string;
+  refreshToken?: number;
+  /** A site account trades by its rules, so "nothing is sold automatically" would be wrong. */
+  readOnly?: boolean;
+}) {
   const state = usePolled(`review|${accountId}|${refreshToken}`, (signal) => getHoldingsReview(accountId, { signal }));
   const review = state.data && state.data.account_id === accountId ? state.data : null;
   if (review && review.positions.length === 0) return null;
   return (
     <Card
       title="持股檢視"
-      sub={review ? `依 ${shortDate(review.as_of)} 收盤資料；只提醒，不會自動賣出` : "依最近一個交易日的收盤資料"}
+      sub={
+        review
+          ? `依 ${shortDate(review.as_of)} 收盤資料；${readOnly ? "僅供參考，這個帳戶仍照站上規則買賣" : "只提醒，不會自動賣出"}`
+          : "依最近一個交易日的收盤資料"
+      }
       className={`paper-review${state.stale ? " is-refreshing" : ""}`}
     >
       {review ? (

@@ -9,6 +9,7 @@ serves both.
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal, Protocol
@@ -19,8 +20,11 @@ from quant_signal.domain.paper import (
     PaperAccountRecord,
     PaperFillRecord,
     PaperOrderRecord,
+    PaperPlaybookOrderRecord,
+    PlaybookOrderStatus,
     SnapshotRecord,
 )
+from quant_signal.domain.paper_actions import CorporateActionRecord
 from quant_signal.domain.tw_trading import DEFAULT_ODD_LOT_MIN_COMMISSION
 
 PaperOrderFinish = Literal["cancelled", "expired", "rejected"]
@@ -34,7 +38,8 @@ class PaperRepository(Protocol):
     async def create_paper_account(
         self, account: PaperAccountRecord, *, max_accounts: int
     ) -> Literal["created", "limit", "duplicate"]:
-        """Insert the account and its opening deposit, atomically per user."""
+        """Insert the account and its opening deposit, atomically per user. "duplicate" also
+        means another live account already has this ``follow`` key."""
         ...
 
     async def get_paper_account(self, account_id: UUID) -> PaperAccountRecord | None: ...
@@ -118,6 +123,10 @@ class PaperRepository(Protocol):
         """Oldest first; ``epoch=None`` returns every epoch."""
         ...
 
+    async def list_paper_corporate_actions(
+        self, account_id: UUID, *, epoch: int | None
+    ) -> list[CorporateActionRecord]: ...
+
     async def paper_cash(self, account_id: UUID, epoch: int) -> int: ...
 
     async def paper_cash_and_working(
@@ -126,8 +135,9 @@ class PaperRepository(Protocol):
         """Cash and the working orders of one account from a single consistent read."""
         ...
 
-    async def list_open_position_symbols(self) -> list[str]:
-        """Symbols some active account holds right now (current epoch, net shares > 0)."""
+    async def list_open_position_symbols(self) -> dict[str, bool]:
+        """Symbols some active account holds right now (current epoch, net shares > 0), each
+        with whether a user's account does: those first, then those only site accounts hold."""
         ...
 
     async def list_paper_ledger(self, account_id: UUID, epoch: int) -> list[LedgerEntry]: ...
@@ -137,3 +147,49 @@ class PaperRepository(Protocol):
     async def list_paper_snapshots(
         self, account_id: UUID, *, epoch: int, since: date | None = None
     ) -> list[SnapshotRecord]: ...
+
+    # --- 規則追蹤帳戶 (site accounts mirroring the playbook) ------------------------
+
+    async def ensure_system_user(self, *, google_sub: str, email: str, name: str) -> UUID:
+        """The id of the synthetic user, created inactive (it can never hold a session)."""
+        ...
+
+    async def get_system_user_id(self, google_sub: str) -> UUID | None: ...
+
+    async def list_site_paper_accounts(self) -> list[PaperAccountRecord]:
+        """Live accounts with a ``follow`` key, oldest first."""
+        ...
+
+    async def find_paper_order_by_note(
+        self, account_id: UUID, epoch: int, note: str
+    ) -> PaperOrderRecord | None: ...
+
+    async def list_paper_playbook_orders(
+        self, account_id: UUID, epoch: int
+    ) -> list[PaperPlaybookOrderRecord]:
+        """Oldest first."""
+        ...
+
+    async def add_paper_playbook_orders(self, rows: list[PaperPlaybookOrderRecord]) -> bool:
+        """Insert all or none; False when one of them already exists (same account, epoch,
+        trade, side, attempt and unit)."""
+        ...
+
+    async def update_paper_playbook_order(
+        self,
+        row_id: UUID,
+        *,
+        status: PlaybookOrderStatus,
+        order_id: UUID | None,
+        reason: str | None,
+    ) -> bool: ...
+
+    async def delete_paper_playbook_orders(self, row_ids: list[UUID]) -> None: ...
+
+    def playbook_mirror_lock(self) -> AbstractAsyncContextManager[bool]:
+        """Held for one run of the mirror, across processes; False when another run has it."""
+        ...
+
+    async def discard_paper_changes(self) -> None:
+        """Drop whatever a failed operation left uncommitted, so the next one can run."""
+        ...

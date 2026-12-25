@@ -1,6 +1,6 @@
 """REST route for the daily holdings review (每日持股檢視), added to the paper router.
 
-Owner only, like every paper route. Read only: it never places or changes an order.
+Readable by whoever may read the account. Read only: it never places or changes an order.
 """
 
 from datetime import date
@@ -23,6 +23,6 @@ def install_paper_review(router: APIRouter, user, service, user_id) -> None:
         svc: service,
         as_of: Annotated[date | None, Query()] = None,
     ):
-        return await PaperReviewService(svc.repo, clock=svc.clock).review(
-            user_id(principal), account_id, as_of
-        )
+        return await PaperReviewService(
+            svc.repo, clock=svc.clock, site_accounts=svc.site_accounts
+        ).review(user_id(principal), account_id, as_of)

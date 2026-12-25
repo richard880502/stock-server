@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from quant_signal.application import playbook_debate
 from quant_signal.domain import playbook as domain
+from quant_signal.domain import playbook_paper
 from quant_signal.domain.playbook import (
     Holding,
     Odds,
@@ -181,8 +182,8 @@ def test_a_slice_hides_win_rate_payoff_and_median_together() -> None:
 # --------------------------------------------------------------------------- the dashboard
 
 
-def _typescript_fields() -> dict[str, set[str]]:
-    source = (ROOT / "frontend/lib/api/playbook.ts").read_text(encoding="utf-8")
+def _typescript_fields(file: str = "playbook.ts") -> dict[str, set[str]]:
+    source = (ROOT / "frontend/lib/api" / file).read_text(encoding="utf-8")
     found: dict[str, set[str]] = {}
     bases: dict[str, str] = {}
     pattern = re.compile(r"^export type (\w+) = (?:(\w+) & )?\{\n(.*?)^\};", re.M | re.S)
@@ -211,6 +212,13 @@ def test_typescript_types_have_the_same_field_names() -> None:
     assert set(typescript) - {"RecordQuery"} == set(TYPESCRIPT_TYPES)
     for name in TYPESCRIPT_TYPES:
         assert typescript[name] == set(getattr(domain, name).model_fields), name
+
+
+def test_the_paper_accounts_types_have_the_same_field_names() -> None:
+    typescript = _typescript_fields("playbook-paper.ts")
+    assert set(typescript) == {"PlaybookPaper", "PlaybookPaperAccount"}
+    for name, fields in typescript.items():
+        assert fields == set(getattr(playbook_paper, name).model_fields), name
 
 
 # --------------------------------------------------------------------------- settings

@@ -25,6 +25,7 @@ export function PositionsTable({
   stale,
   onTrade,
   oddEnabled = false,
+  readOnlyEmpty,
 }: {
   positions: Position[] | null;
   loading: boolean;
@@ -32,7 +33,10 @@ export function PositionsTable({
   onTrade: (position: Position, side: OrderSide, unit?: OrderUnit) => void;
   /** The API announced odd lots (rules.odd_lot): offer the 零股 sell actions. */
   oddEnabled?: boolean;
+  /** Set for a read-only account: no action column, and this line as the empty state. */
+  readOnlyEmpty?: string;
 }) {
+  const readOnly = readOnlyEmpty !== undefined;
   return (
     <Card title="持股" sub={positions ? `${positions.length} 檔` : undefined} className="paper-positions">
       {positions === null && loading ? (
@@ -43,8 +47,8 @@ export function PositionsTable({
         </div>
       ) : !positions || positions.length === 0 ? (
         <div className="paper-empty">
-          <strong>還沒有持股</strong>
-          <p>用右側的下單區買進第一檔，或從「選股」、「自選股」挑一檔再來。</p>
+          <strong>{readOnly ? "目前沒有持股" : "還沒有持股"}</strong>
+          <p>{readOnlyEmpty ?? "用右側的下單區買進第一檔，或從「選股」、「自選股」挑一檔再來。"}</p>
         </div>
       ) : (
         <div className={`table-wrap paper-table-wrap${stale ? " is-refreshing" : ""}`} tabIndex={0} role="region" aria-label="持股明細（可橫向捲動）">
@@ -59,7 +63,7 @@ export function PositionsTable({
                 <th scope="col">市值</th>
                 <th scope="col">未實現損益</th>
                 <th scope="col">佔比</th>
-                <th scope="col"><span className="sr-only">操作</span></th>
+                {!readOnly && <th scope="col"><span className="sr-only">操作</span></th>}
               </tr>
             </thead>
             <tbody>
@@ -102,40 +106,42 @@ export function PositionsTable({
                     </span>
                     {formatPercent(position.weight_pct)}
                   </td>
-                  <td className="paper-row-actions">
-                    <button
-                      type="button"
-                      className="button small paper-buy"
-                      onClick={() => onTrade(position, "buy")}
-                      aria-label={`加碼 ${position.name}`}
-                    >
-                      加碼
-                    </button>
-                    <button
-                      type="button"
-                      className="button small paper-sell"
-                      onClick={() => onTrade(position, "sell", position.available_shares >= 1000 ? "lot" : "odd")}
-                      disabled={position.available_shares < 1000 && !(oddEnabled && oddAvailableShares(position) > 0)}
-                      aria-label={`賣出 ${position.name}`}
-                    >
-                      賣出
-                    </button>
-                    {oddEnabled && position.available_shares >= 1000 && sellableOddShares(position) > 0 && (
+                  {!readOnly && (
+                    <td className="paper-row-actions">
                       <button
                         type="button"
-                        className="paper-odd-sell button link"
-                        onClick={() => onTrade(position, "sell", "odd")}
-                        aria-label={`賣出 ${position.name} 零股`}
+                        className="button small paper-buy"
+                        onClick={() => onTrade(position, "buy")}
+                        aria-label={`加碼 ${position.name}`}
                       >
-                        賣零股 {sellableOddShares(position)} 股
+                        加碼
                       </button>
-                    )}
-                    {oddEnabled &&
-                      (position.available_shares < 1000 || position.shares % 1000 !== 0) &&
-                      oddSellBlockedReason(position) && (
-                        <small className="paper-sub paper-odd-locked">{oddSellBlockedReason(position)}</small>
+                      <button
+                        type="button"
+                        className="button small paper-sell"
+                        onClick={() => onTrade(position, "sell", position.available_shares >= 1000 ? "lot" : "odd")}
+                        disabled={position.available_shares < 1000 && !(oddEnabled && oddAvailableShares(position) > 0)}
+                        aria-label={`賣出 ${position.name}`}
+                      >
+                        賣出
+                      </button>
+                      {oddEnabled && position.available_shares >= 1000 && sellableOddShares(position) > 0 && (
+                        <button
+                          type="button"
+                          className="paper-odd-sell button link"
+                          onClick={() => onTrade(position, "sell", "odd")}
+                          aria-label={`賣出 ${position.name} 零股`}
+                        >
+                          賣零股 {sellableOddShares(position)} 股
+                        </button>
                       )}
-                  </td>
+                      {oddEnabled &&
+                        (position.available_shares < 1000 || position.shares % 1000 !== 0) &&
+                        oddSellBlockedReason(position) && (
+                          <small className="paper-sub paper-odd-locked">{oddSellBlockedReason(position)}</small>
+                        )}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

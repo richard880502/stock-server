@@ -1,6 +1,6 @@
 // Pure helpers for AI proposals (AI 提案): no React, no network.
 import type { AccountSummary, OrderSide, OrderUnit } from "@/lib/api/paper";
-import { formatQuantity } from "@/features/paper/paper-math";
+import { formatQuantity, ownAccounts } from "@/features/paper/paper-math";
 import type { CheckLevel, Proposal, ProposalCheck, ProposalStatus } from "@/lib/api/proposals";
 import { ApiError } from "@/lib/api/errors";
 import { formatSigned } from "@/lib/format";
@@ -62,12 +62,15 @@ export function acceptBlockedReason(proposal: Proposal): string | null {
   return "這份提案沒有可帶入的委託";
 }
 
-/** The account the rail should use: the one the paper page stored if it still exists, else the first. */
-export function chooseAccount<T extends Pick<AccountSummary, "id">>(
+/**
+ * The account the rail should use: the one the paper page stored if it still exists, else the
+ * first. Only the user's own: a read-only 規則追蹤 account takes no proposals.
+ */
+export function chooseAccount<T extends Pick<AccountSummary, "id" | "read_only">>(
   accounts: T[] | null | undefined,
   storedId: string | null | undefined,
 ): T | null {
-  const list = accounts ?? [];
+  const list = ownAccounts(accounts ?? []);
   return list.find((item) => item.id === storedId) ?? list[0] ?? null;
 }
 

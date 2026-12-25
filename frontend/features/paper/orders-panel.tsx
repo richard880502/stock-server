@@ -72,12 +72,16 @@ export function OrdersTable({
   mode,
   cancelling,
   onCancel,
+  readOnly = false,
 }: {
   orders: Order[];
   mode: "working" | "done";
   cancelling?: string | null;
   onCancel?: (order: Order) => void;
+  /** No 取消: the status is shown instead. */
+  readOnly?: boolean;
 }) {
+  const cancellable = mode === "working" && !readOnly;
   return (
     <div className="table-wrap paper-table-wrap" tabIndex={0} role="region" aria-label={mode === "working" ? "委託中" : "已完成委託"}>
       <table className="data-table paper-table paper-orders-table">
@@ -89,7 +93,7 @@ export function OrdersTable({
             <th scope="col">數量</th>
             <th scope="col">類型／價格</th>
             <th scope="col">有效日</th>
-            <th scope="col">{mode === "working" ? "操作" : "狀態"}</th>
+            <th scope="col">{cancellable ? "操作" : "狀態"}</th>
           </tr>
         </thead>
         <tbody>
@@ -103,6 +107,11 @@ export function OrdersTable({
                     AI
                   </span>
                 )}
+                {order.source === "playbook" && (
+                  <span className="paper-rule-badge" title="站上規則的訊號自動下的單">
+                    規則
+                  </span>
+                )}
                 {order.unit === "odd" && (
                   <span className="paper-odd-badge" title="盤中零股委託（1–999 股）">
                     零股
@@ -114,7 +123,7 @@ export function OrdersTable({
               <td className="num">{priceText(order)}</td>
               <td className="num">{formatSessionDate(order.session_date)}</td>
               <td className="paper-status-cell">
-                {mode === "working" ? (
+                {cancellable ? (
                   <button
                     type="button"
                     className="button small"
@@ -288,6 +297,7 @@ export function OrdersPanel({
   names,
   onWorkingChanged,
   onCancelled,
+  readOnlyEmpty,
 }: {
   accountId: string;
   /** `working_orders` from the account figures: picks the polling pace. */
@@ -296,7 +306,10 @@ export function OrdersPanel({
   names: ReadonlyMap<string, string>;
   onWorkingChanged: () => void;
   onCancelled: () => void;
+  /** Set for a read-only account: no 取消, and this line where the list of orders is empty. */
+  readOnlyEmpty?: string;
 }) {
+  const readOnly = readOnlyEmpty !== undefined;
   const [tab, setTab] = useState<Tab>("working");
   const [cancelling, setCancelling] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
@@ -407,7 +420,13 @@ export function OrdersPanel({
           </div>
         ) : tab === "working" ? (
           working.data && working.data.length > 0 ? (
-            <OrdersTable orders={working.data} mode="working" cancelling={cancelling} onCancel={cancel} />
+            <OrdersTable
+              orders={working.data}
+              mode="working"
+              cancelling={cancelling}
+              onCancel={cancel}
+              readOnly={readOnly}
+            />
           ) : (
             <p className="paper-empty">{EMPTY.working}</p>
           )
@@ -418,7 +437,7 @@ export function OrdersPanel({
               <LoadMore hasMore={done.hasMore} loading={done.loadingMore} onClick={done.loadMore} />
             </>
           ) : (
-            !error && <p className="paper-empty">{EMPTY.done}</p>
+            !error && <p className="paper-empty">{readOnlyEmpty ?? EMPTY.done}</p>
           )
         ) : tab === "fills" ? (
           fills.items.length > 0 ? (
@@ -427,7 +446,7 @@ export function OrdersPanel({
               <LoadMore hasMore={fills.hasMore} loading={fills.loadingMore} onClick={fills.loadMore} />
             </>
           ) : (
-            !error && <p className="paper-empty">{EMPTY.fills}</p>
+            !error && <p className="paper-empty">{readOnlyEmpty ?? EMPTY.fills}</p>
           )
         ) : tab === "actions" ? (
           actions.items.length > 0 ? (

@@ -327,7 +327,8 @@ async def test_sold_on_the_ex_date_still_gets_the_dividend_and_keeps_the_symbol_
     await PaperJobs().apply_corporate_actions(repo, at(MON, 8, 5))  # before the sale
     book = await load_book(repo, account.id, 0)
     assert book.held(SYMBOL) == 100  # 2,100 - 2,000 sold
-    assert await repo.list_open_position_symbols() == [SYMBOL]  # fills net 0, the bonus remains
+    # fills net 0, the bonus remains
+    assert await repo.list_open_position_symbols() == {SYMBOL: True}
     # a catch-up run AFTER the sale (e.g. the worker was down) reaches the same entitlement
     repo2, _, _, account2 = await seeded(sell_on_ex=True)
     report = await apply_due_corporate_actions(repo2, at(TUE, 8, 5))

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import and_, case, func, select, text, update
+from sqlalchemy import and_, case, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
@@ -17,6 +19,7 @@ from quant_signal.domain.paper import (
     PaperAccountRecord,
     PaperFillRecord,
     PaperOrderRecord,
+    PaperPlaybookOrderRecord,
     SnapshotRecord,
 )
 from quant_signal.domain.tw_trading import (
@@ -24,12 +27,14 @@ from quant_signal.domain.tw_trading import (
     TWCostConfig,
     commission,
 )
+from quant_signal.infrastructure.db.models import UserRow
 from quant_signal.infrastructure.db.paper_models import (
     PaperAccountRow,
     PaperCorporateActionRow,
     PaperFillRow,
     PaperLedgerRow,
     PaperOrderRow,
+    PaperPlaybookOrderRow,
     PaperSnapshotRow,
 )
 
@@ -46,6 +51,25 @@ def _account(row: PaperAccountRow) -> PaperAccountRecord:
         reset_at=row.reset_at,
         archived=row.archived,
         epoch=row.epoch,
+        follow=row.follow,
+    )
+
+
+def _playbook_order(row: PaperPlaybookOrderRow) -> PaperPlaybookOrderRecord:
+    return PaperPlaybookOrderRecord(
+        id=row.id,
+        account_id=row.account_id,
+        epoch=row.epoch,
+        trade_id=row.trade_id,
+        side=row.side,  # type: ignore[arg-type]
+        attempt=row.attempt,
+        unit=row.unit,  # type: ignore[arg-type]
+        shares=row.shares,
+        session_date=row.session_date,
+        order_id=row.order_id,
+        status=row.status,  # type: ignore[arg-type]
+        reason=row.reason,
+        created_at=row.created_at,
     )
 
 
@@ -156,9 +180,14 @@ class PaperRepositoryMixin:
                 allow_day_trade=account.allow_day_trade,
                 created_at=account.created_at,
                 epoch=account.epoch,
+                follow=account.follow,
             )
         )
-        await self.session.flush()
+        try:
+            await self.session.flush()
+        except IntegrityError:  # another process made the site account of this follow key
+            await self.session.rollback()
+            return "duplicate"
         self.session.add(
             PaperLedgerRow(
                 account_id=account.id,
@@ -475,16 +504,17 @@ class PaperRepositoryMixin:
         total = int(rows[0][0]) if rows else 0
         return total, [_order(order) for _, order in rows if order is not None]
 
-    async def list_open_position_symbols(self) -> list[str]:
+    async def list_open_position_symbols(self) -> dict[str, bool]:
         """One aggregate for the demand registration: net shares per account and symbol
         (fills plus the bonus shares of stock dividends)."""
         signed = case((PaperFillRow.side == "buy", PaperFillRow.shares), else_=-PaperFillRow.shares)
+        site = PaperAccountRow.follow.is_not(None).label("site")
         current = and_(
             PaperAccountRow.id == PaperFillRow.account_id,
             PaperAccountRow.epoch == PaperFillRow.epoch,
         )
         from_fills = (
-            select(PaperFillRow.account_id, PaperFillRow.symbol, signed.label("n"))
+            select(PaperFillRow.account_id, PaperFillRow.symbol, signed.label("n"), site)
             .join(PaperAccountRow, current)
             .where(PaperAccountRow.archived.is_(False))
         )
@@ -493,6 +523,7 @@ class PaperRepositoryMixin:
                 PaperCorporateActionRow.account_id,
                 PaperCorporateActionRow.symbol,
                 PaperCorporateActionRow.shares_added.label("n"),
+                site,
             )
             .join(
                 PaperAccountRow,
@@ -505,11 +536,14 @@ class PaperRepositoryMixin:
         )
         union = from_fills.union_all(from_actions).subquery()
         rows = await self.session.execute(
-            select(union.c.symbol)
-            .group_by(union.c.account_id, union.c.symbol)
+            select(union.c.symbol, union.c.site)
+            .group_by(union.c.account_id, union.c.symbol, union.c.site)
             .having(func.sum(union.c.n) > 0)
         )
-        return sorted({symbol for (symbol,) in rows})
+        held = rows.all()
+        own = {symbol for symbol, is_site in held if not is_site}
+        site_only = {symbol for symbol, _ in held} - own
+        return dict.fromkeys(sorted(own), True) | dict.fromkeys(sorted(site_only), False)
 
     async def list_paper_ledger(self, account_id: UUID, epoch: int) -> list[LedgerEntry]:
         rows = await self.session.scalars(
@@ -544,3 +578,110 @@ class PaperRepositoryMixin:
             statement = statement.where(PaperSnapshotRow.trading_date >= since)
         rows = await self.session.scalars(statement.order_by(PaperSnapshotRow.trading_date))
         return [_snapshot(row) for row in rows]
+
+    # --- 規則追蹤帳戶 ----------------------------------------------------------------
+
+    async def ensure_system_user(self, *, google_sub: str, email: str, name: str) -> UUID:
+        await self.session.execute(
+            insert(UserRow)
+            .values(google_sub=google_sub, email=email, name=name, is_active=False)
+            .on_conflict_do_nothing(constraint="uq_users_google_sub")
+        )
+        await self.session.commit()
+        found = await self.get_system_user_id(google_sub)
+        assert found is not None
+        return found
+
+    async def get_system_user_id(self, google_sub: str) -> UUID | None:
+        return await self.session.scalar(select(UserRow.id).where(UserRow.google_sub == google_sub))
+
+    async def list_site_paper_accounts(self) -> list[PaperAccountRecord]:
+        rows = await self.session.scalars(
+            select(PaperAccountRow)
+            .where(PaperAccountRow.follow.is_not(None), PaperAccountRow.archived.is_(False))
+            .order_by(PaperAccountRow.created_at, PaperAccountRow.follow)
+        )
+        return [_account(row) for row in rows]
+
+    async def find_paper_order_by_note(
+        self, account_id: UUID, epoch: int, note: str
+    ) -> PaperOrderRecord | None:
+        row = await self.session.scalar(
+            select(PaperOrderRow)
+            .where(
+                PaperOrderRow.account_id == account_id,
+                PaperOrderRow.epoch == epoch,
+                PaperOrderRow.note == note,
+            )
+            .limit(1)
+        )
+        return None if row is None else _order(row)
+
+    async def list_paper_playbook_orders(
+        self, account_id: UUID, epoch: int
+    ) -> list[PaperPlaybookOrderRecord]:
+        rows = await self.session.scalars(
+            select(PaperPlaybookOrderRow)
+            .where(
+                PaperPlaybookOrderRow.account_id == account_id,
+                PaperPlaybookOrderRow.epoch == epoch,
+            )
+            .order_by(
+                PaperPlaybookOrderRow.created_at,
+                PaperPlaybookOrderRow.attempt,
+                PaperPlaybookOrderRow.unit,
+                PaperPlaybookOrderRow.id,
+            )
+            .execution_options(populate_existing=True)
+        )
+        return [_playbook_order(row) for row in rows]
+
+    async def add_paper_playbook_orders(self, rows: list[PaperPlaybookOrderRecord]) -> bool:
+        try:
+            self.session.add_all(PaperPlaybookOrderRow(**row.model_dump()) for row in rows)
+            await self.session.commit()
+        except IntegrityError:
+            await self.session.rollback()
+            return False
+        return True
+
+    async def update_paper_playbook_order(
+        self,
+        row_id: UUID,
+        *,
+        status: str,
+        order_id: UUID | None,
+        reason: str | None,
+    ) -> bool:
+        result = await self.session.execute(
+            update(PaperPlaybookOrderRow)
+            .where(PaperPlaybookOrderRow.id == row_id)
+            .values(status=status, order_id=order_id, reason=reason)
+        )
+        await self.session.commit()
+        return bool(result.rowcount)
+
+    async def delete_paper_playbook_orders(self, row_ids: list[UUID]) -> None:
+        if row_ids:
+            await self.session.execute(
+                delete(PaperPlaybookOrderRow).where(PaperPlaybookOrderRow.id.in_(row_ids))
+            )
+        await self.session.commit()
+
+    @asynccontextmanager
+    async def playbook_mirror_lock(self) -> AsyncIterator[bool]:
+        """A session-level advisory lock on a connection of its own (as ``study_lock``): the
+        run commits after every step. Autocommit, so it keeps no transaction open."""
+        async with self.session.bind.connect() as connection:
+            await connection.execution_options(isolation_level="AUTOCOMMIT")
+            held = await connection.scalar(
+                text("SELECT pg_try_advisory_lock(hashtextextended(:key, 0))"),
+                {"key": "playbook-paper-mirror"},
+            )
+            try:
+                yield bool(held)
+            finally:
+                await connection.invalidate()  # closing the connection releases the lock
+
+    async def discard_paper_changes(self) -> None:
+        await self.session.rollback()

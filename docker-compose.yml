@@ -51,6 +51,7 @@ services:
       OFFICIAL_EVENTS_MATERIAL_MINUTES: ${OFFICIAL_EVENTS_MATERIAL_MINUTES:-30}
       # The daily playbook (進出場建議) and its record run in this service.
       PLAYBOOK_ENABLED: ${PLAYBOOK_ENABLED:-true}
+      PLAYBOOK_PAPER_ENABLED: ${PLAYBOOK_PAPER_ENABLED:-true}
       # News (消息面) job: headlines for watchlist + tracked symbols, twice a day.
       NEWS_SYNC_ENABLED: ${NEWS_SYNC_ENABLED:-true}
       NEWS_SYNC_TIME: "${NEWS_SYNC_TIME:-08:30,14:10}"
@@ -131,6 +132,7 @@ services:
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
       DASHBOARD_API_KEY: ${DASHBOARD_API_KEY:-}
       PLAYBOOK_ENABLED: ${PLAYBOOK_ENABLED:-true}
+      PLAYBOOK_PAPER_ENABLED: ${PLAYBOOK_PAPER_ENABLED:-true}
       PLAYBOOK_DEBATE_ENABLED: ${PLAYBOOK_DEBATE_ENABLED:-false}
       PLAYBOOK_DEBATE_DAILY_CAP: ${PLAYBOOK_DEBATE_DAILY_CAP:-150}
       SYNC_ENABLED: ${SYNC_ENABLED:-true}

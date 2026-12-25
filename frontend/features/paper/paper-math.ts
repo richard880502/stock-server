@@ -12,6 +12,7 @@ import type {
   Position,
   PriceSource,
   TickBand,
+  AccountSummary,
 } from "@/lib/api/paper";
 import { directionOf, formatSigned } from "@/lib/format";
 import { normalizeSymbolInput } from "@/lib/symbols";
@@ -521,3 +522,42 @@ export function discountLabel(discount: number): string {
 
 /** 500_000 -> "50 萬", 10_000_000 -> "1,000 萬". */
 export const wanLabel = (value: number) => `${(value / 10_000).toLocaleString("zh-TW")} 萬`;
+
+/* ---- 規則追蹤 (site-owned, read-only accounts) ------------------------------------------- */
+
+export const ownAccounts = <T extends Pick<AccountSummary, "read_only">>(accounts: T[]): T[] =>
+  accounts.filter((item) => !item.read_only);
+
+export const siteAccounts = <T extends Pick<AccountSummary, "read_only">>(accounts: T[]): T[] =>
+  accounts.filter((item) => item.read_only);
+
+/**
+ * The account the paper page shows: the one the address names, else the chosen (stored or just
+ * clicked) one, else the user's own first. A site account is never picked by default.
+ */
+export function selectAccount<T extends Pick<AccountSummary, "id" | "read_only">>(
+  accounts: T[],
+  linked: string | null,
+  chosen: string | null,
+): T | null {
+  return (
+    accounts.find((item) => item.id === linked) ??
+    accounts.find((item) => item.id === chosen) ??
+    ownAccounts(accounts)[0] ??
+    null
+  );
+}
+
+/**
+ * Empty states of a read-only account: nobody can place an order there. Site accounts have no
+ * transfers, so cash that differs from the opening amount means the rules have traded.
+ */
+export function ruleEmptyText(
+  account: Pick<AccountSummary, "follow" | "working_orders" | "cash" | "initial_cash">,
+): string {
+  if (account.working_orders > 0) return "規則已經下單，委託還在等成交。";
+  if (account.cash !== account.initial_cash) return "先前買進的都已賣出，等規則的下一個訊號。";
+  return account.follow?.mode === "ignore_gate"
+    ? "規則還沒有買進：還沒有新的名單，或買單沒有成交。"
+    : "規則還沒有買進：大盤規則目前空手、還沒有新的名單，或買單沒有成交。";
+}

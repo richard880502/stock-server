@@ -7,6 +7,7 @@ import {
   resolveColumn,
   toneOf as screenerToneOf,
 } from "@/features/screener/screener-model";
+import { ownAccounts } from "@/features/paper/paper-math";
 import type { AccountSummary } from "@/lib/api/paper";
 import type { InternationalLinkage, InternationalSeries } from "@/lib/api/international";
 import type { MarketDerivatives, MarketDerivativesDay } from "@/lib/api/profile";
@@ -394,14 +395,15 @@ export type PaperSummary = {
 const num = (value: number | null | undefined): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 
-/** The first account of the list as the summary the home card shows; null when there is none. */
+/** The user's own first account as the summary the home card shows; null when there is none. */
 export function paperSummary(accounts: AccountSummary[] | null | undefined): PaperSummary | null {
-  const first = accounts?.[0];
+  const own = ownAccounts(accounts ?? []);
+  const first = own[0];
   if (!first) return null;
   return {
     id: first.id,
     name: first.name,
-    accountCount: accounts?.length ?? 1,
+    accountCount: own.length,
     equity: num(first.equity),
     dayPnl: num(first.day_pnl),
     positions: num(first.positions_count),

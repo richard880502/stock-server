@@ -309,7 +309,7 @@ async def list_transfers(
     offset: int = 0,
     include_archived: bool = False,
 ) -> TransferList:
-    account = await svc._own(user_id, account_id)
+    account = await svc._readable(user_id, account_id)
     entries = await svc.repo.list_paper_transfer_entries(  # type: ignore[attr-defined]
         account.id, epoch=None if include_archived else account.epoch
     )

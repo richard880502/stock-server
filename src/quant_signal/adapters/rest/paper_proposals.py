@@ -42,6 +42,7 @@ def install_paper_proposals(app: FastAPI, settings: Settings, get_repository: Ca
             slippage_ticks=live.paper_slippage_ticks,
             max_accounts=live.paper_max_accounts,
             odd_min_commission=live.paper_odd_lot_min_commission,
+            site_accounts=live.playbook_paper_enabled,
         )
         return PaperProposalService(
             paper,
@@ -59,6 +60,10 @@ def install_paper_proposals(app: FastAPI, settings: Settings, get_repository: Ca
 
     Reader = Annotated[PaperProposalService, Depends(reader)]
 
+    async def writable(account_id: UUID, principal: User, svc: Reader) -> None:
+        """Refuses a read-only account before the quota dependency, like the check below."""
+        await svc.paper._own(_user_id(principal), account_id)
+
     async def creation_allowed(principal: User) -> None:
         """Runs before the quota dependency, so a refused request never uses a quota slot."""
         _user_id(principal)
@@ -75,7 +80,11 @@ def install_paper_proposals(app: FastAPI, settings: Settings, get_repository: Ca
         "/accounts/{account_id}/proposals",
         response_model=Proposal,
         status_code=201,
-        dependencies=[Depends(creation_allowed), Depends(enforce_quota("llm"))],
+        dependencies=[
+            Depends(writable),
+            Depends(creation_allowed),
+            Depends(enforce_quota("llm")),
+        ],
     )
     async def create_proposal(
         account_id: UUID,

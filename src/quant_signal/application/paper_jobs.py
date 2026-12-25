@@ -250,33 +250,50 @@ class PaperJobs:
         """Ask the shared, capped demand set for the symbols paper trading cares about.
 
         Working orders for today first, then open positions (one aggregate query, not a
-        replay of every account's fills). Each symbol is requested on its own through the
-        same all-or-nothing ``ADMIT`` script real viewers use, so a full set simply refuses
-        it (those symbols stay on 10-minute snapshots and minute bars and the API marks
-        them ``price_delayed``). Paper trading never asks for more than ``demand_max``
-        symbols.
+        replay of every account's fills), and last the working orders of the site's own
+        規則追蹤 accounts: a user's order must never lose its live quote to one of them (the
+        position query marks what only they hold for the same reason). Asking renews a
+        symbol's lease, so once a user's symbol is refused none of the site's are asked for:
+        their leases run out and make room for it.
+        Each symbol is requested on its own through the same all-or-nothing ``ADMIT`` script
+        real viewers use, so a full set simply refuses it (those symbols stay on 10-minute
+        snapshots and minute bars and the API marks them ``price_delayed``). Paper trading
+        never asks for more than ``demand_max`` symbols.
         """
         assert self.demand is not None
         today = local(now).date()
         wanted: list[str] = []
         seen: set[str] = set()
         breathe = _Breather()
+        site_orders: list[str] = []
         for order in working:
-            if order.session_date == today and order.symbol not in seen:
-                seen.add(order.symbol)
-                wanted.append(order.symbol)
+            if order.session_date == today:
+                if order.source == "playbook":
+                    site_orders.append(order.symbol)
+                elif order.symbol not in seen:
+                    seen.add(order.symbol)
+                    wanted.append(order.symbol)
             await breathe()
-        for symbol in await repo.list_open_position_symbols():
+        held = await repo.list_open_position_symbols()
+        for symbol in [s for s, by_user in held.items() if by_user]:
+            if symbol not in seen:
+                seen.add(symbol)
+                wanted.append(symbol)
+        users = len(wanted)
+        for symbol in [*held, *site_orders]:
             if symbol not in seen:
                 seen.add(symbol)
                 wanted.append(symbol)
         admitted: list[str] = []
-        for symbol in wanted:
-            if len(admitted) >= self.demand_max:
+        refused = False
+        for place, symbol in enumerate(wanted):
+            if len(admitted) >= self.demand_max or (refused and place >= users):
                 break
             try:
                 if await self.demand.admit(symbol):
                     admitted.append(symbol)
+                else:
+                    refused = True
             except Exception:
                 log.warning("Paper demand registration failed; will retry")
                 break

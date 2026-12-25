@@ -22,12 +22,14 @@ from quant_signal.adapters.rest.security import Principal, charge_quota, require
 from quant_signal.application.data_sync import TAIPEI
 from quant_signal.application.playbook import PlaybookService
 from quant_signal.application.playbook_ledger import MAX_RECORD_LIMIT, PlaybookLedger
+from quant_signal.application.playbook_paper_report import PlaybookPaperReport
 from quant_signal.application.playbook_ports import (
     DebateLimitReached,
     DebateService,
     DebateUnavailable,
 )
 from quant_signal.application.ports import QuantRepository
+from quant_signal.application.result_cache import ResultCache
 from quant_signal.application.stocks import StockNotFound, normalize_listed_symbol
 from quant_signal.application.user_auth import seconds_until_quota_reset, utcnow
 from quant_signal.domain.etf import is_etf_symbol
@@ -44,13 +46,22 @@ from quant_signal.domain.playbook import (
     RulesResponse,
     TradeState,
 )
+from quant_signal.domain.playbook_paper import PlaybookPaper
 from quant_signal.settings import get_settings
 
 DEBATE_MODULE = "quant_signal.application.playbook_debate"
 DEBATE_CLOSED = "辯論功能尚未開放"
 MAX_INT = 2**31 - 1  # Postgres INTEGER; a larger argument would fail in the query
 
+# The summary values both accounts from their whole history; the home page asks for it too.
+PAPER_CACHE_SECONDS = 60.0
+_paper_cache = ResultCache(max_entries=2, ttl_seconds=PAPER_CACHE_SECONDS)
+
 Symbol = Annotated[str, Path(min_length=1, max_length=32)]
+
+
+def clear_paper_cache() -> None:
+    _paper_cache.clear()
 
 
 def _require_enabled() -> None:
@@ -174,6 +185,15 @@ def install_playbook(app, get_repository: Callable) -> None:
             symbol=symbol or None,
             limit=limit,
             offset=offset,
+        )
+
+    @router.get("/paper", response_model=PlaybookPaper)
+    async def paper(repository: Repository) -> PlaybookPaper:
+        """How the 規則追蹤帳戶 are doing; totals only, the details are under /paper."""
+        settings = get_settings()
+        switches = (settings.playbook_paper_enabled, settings.paper_trading_enabled)
+        return await _paper_cache.get_or_compute(
+            switches, PlaybookPaperReport(repository, settings).report
         )
 
     @router.get("/holdings", response_model=HoldingsResponse)

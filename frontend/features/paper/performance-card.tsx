@@ -38,7 +38,16 @@ const STRATEGY = "var(--series-strategy)";
 const BASELINE = "var(--series-baseline)";
 
 /** 績效報表 of one paper account: loads the report for the chosen window. */
-export function PerformanceCard({ accountId, refreshToken }: { accountId: string; refreshToken: number }) {
+export function PerformanceCard({
+  accountId,
+  refreshToken,
+  readOnly = false,
+}: {
+  accountId: string;
+  refreshToken: number;
+  /** A site account: no comparison of who placed the orders. */
+  readOnly?: boolean;
+}) {
   const [window, setWindow] = useState<PerformanceWindow>("all");
   const report = usePolled(`perf|${accountId}|${window}|${refreshToken}`, (signal) =>
     getPerformance(accountId, window, { signal }),
@@ -47,7 +56,11 @@ export function PerformanceCard({ accountId, refreshToken }: { accountId: string
   return (
     <Card
       title="績效報表"
-      sub="用已經賣出的交易與每日權益，看你和 AI 提案的做法到底賺不賺錢；入金／出金不算損益"
+      sub={
+        readOnly
+          ? "用已經賣出的交易與每日權益，看站上規則的做法到底賺不賺錢"
+          : "用已經賣出的交易與每日權益，看你和 AI 提案的做法到底賺不賺錢；入金／出金不算損益"
+      }
       aside={<SegmentedControl label="報表區間" value={window} options={WINDOWS} onChange={setWindow} />}
       className="paper-performance"
     >
@@ -57,7 +70,7 @@ export function PerformanceCard({ accountId, refreshToken }: { accountId: string
       {!data && !report.error && <span className="skeleton block perf-skeleton" aria-label="載入中" />}
       {data && (
         <div className={report.stale || report.loading ? "is-refreshing" : undefined}>
-          <PerformanceView report={data} />
+          <PerformanceView report={data} readOnly={readOnly} />
         </div>
       )}
     </Card>
@@ -65,7 +78,7 @@ export function PerformanceCard({ accountId, refreshToken }: { accountId: string
 }
 
 /** Presentational body of the report: everything comes from `report`. */
-export function PerformanceView({ report }: { report: PerformanceReport }) {
+export function PerformanceView({ report, readOnly = false }: { report: PerformanceReport; readOnly?: boolean }) {
   const { sample, returns, trades } = report;
   return (
     <div className="perf">
@@ -143,10 +156,12 @@ export function PerformanceView({ report }: { report: PerformanceReport }) {
         </section>
       )}
 
-      <section aria-label="依來源">
-        <h3 className="perf-heading">AI 提案 vs 自己下單</h3>
-        <OriginTable report={report} />
-      </section>
+      {!readOnly && (
+        <section aria-label="依來源">
+          <h3 className="perf-heading">AI 提案 vs 自己下單</h3>
+          <OriginTable report={report} />
+        </section>
+      )}
 
       {report.notes.length > 0 && (
         <ul className="perf-notes note" aria-label="計算方式">
@@ -221,8 +236,9 @@ function StatsGrid({ stats, openPositions }: { stats: TradeStats; openPositions:
 }
 
 function OriginTable({ report }: { report: PerformanceReport }) {
-  const origins: TradeOrigin[] = ["ai", "manual", "mixed"];
-  const shown = origins.filter((o) => o !== "mixed" || report.by_origin.mixed.count > 0);
+  const origins: TradeOrigin[] = ["ai", "manual", "mixed", "playbook"];
+  // 混合 and 規則 only when there is something to show.
+  const shown = origins.filter((o) => o === "ai" || o === "manual" || (report.by_origin[o]?.count ?? 0) > 0);
   return (
     <div className="table-wrap paper-table-wrap">
       <table className="paper-table perf-origin-table">
@@ -238,7 +254,7 @@ function OriginTable({ report }: { report: PerformanceReport }) {
         </thead>
         <tbody>
           {shown.map((origin) => {
-            const s = report.by_origin[origin];
+            const s = report.by_origin[origin] as TradeStats;
             return (
               <tr key={origin}>
                 <th scope="row" className="paper-stock-cell">

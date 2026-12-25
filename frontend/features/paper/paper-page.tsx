@@ -42,13 +42,17 @@ import {
   maxSellLots,
   maxSellShares,
   oddLotEnabled,
+  ownAccounts,
   parseDeepLink,
   RANGE_DAYS,
+  ruleEmptyText,
+  selectAccount,
   sellableOddShares,
 } from "./paper-math";
 import { PaperDialog, SIM_DISCLAIMER, SimBadge } from "./paper-ui";
 import { PerformanceCard } from "./performance-card";
 import { PositionsTable } from "./positions-table";
+import { ReadOnlyBanner } from "./read-only-banner";
 import { ResetAmountField, TransferForm } from "./transfer-forms";
 import { parseInitialCash, resetInitialCash } from "./transfer-math";
 import { usePolled } from "./use-paper-data";
@@ -74,8 +78,17 @@ export function PaperPage() {
   const rules = usePolled("rules", (signal) => getRules({ signal }));
   const [chosen, setChosen] = useState<string | null>(() => readStorage(ACCOUNT_KEY));
   const list = accounts.data?.accounts ?? [];
-  const account = list.find((item) => item.id === chosen) ?? list[0] ?? null;
+  // `?account=<id>` (the links from the 成績 tab) wins until another account is chosen.
+  const linked = search.get("account");
+  const account = selectAccount(list, linked, chosen);
   const accountId = account?.id ?? null;
+  const readOnly = account?.read_only === true;
+  const own = ownAccounts(list);
+  // A linked account of the user's own is remembered like a chosen one; a site account never is.
+  const linkedOwn = linked !== null && own.some((item) => item.id === linked) ? linked : null;
+  useEffect(() => {
+    if (linkedOwn) writeStorage(ACCOUNT_KEY, linkedOwn);
+  }, [linkedOwn]);
 
   const detail = usePolled(accountId ? `detail|${accountId}` : null, (signal) => getAccount(accountId as string, { signal }), 10_000);
   const [range, setRange] = useState<EquityRange>("3m");
@@ -100,6 +113,7 @@ export function PaperPage() {
   const [formError, setFormError] = useState<string | null>(null);
 
   const detailData = detail.data && detail.data.id === accountId ? detail.data : null;
+  const emptyText = account && readOnly ? ruleEmptyText(detailData ?? account) : undefined;
   // Refetch the review and performance cards when holdings or realised P&L change (also on a
   // fill made by the matching engine), not only when this page places or cancels an order.
   const insightsToken = refreshKey(detailData, ordersToken);
@@ -143,7 +157,8 @@ export function PaperPage() {
 
   const choose = (id: string) => {
     setChosen(id);
-    writeStorage(ACCOUNT_KEY, id);
+    if (!list.some((item) => item.id === id && item.read_only)) writeStorage(ACCOUNT_KEY, id);
+    if (linked) router.replace("/paper");
   };
   const fillFromProposal = useCallback((proposal: Proposal) => {
     const fill = prefillFromProposal(proposal);
@@ -153,7 +168,8 @@ export function PaperPage() {
   }, []);
 
   // `?proposal=<id>`: switch to the account that owns it, then fill the ticket once.
-  const lookup = useProposalLookup(proposalParam, list.length ? list : null, accountId, (proposal) => {
+  // Proposals belong to the user's own accounts only.
+  const lookup = useProposalLookup(proposalParam, own.length ? own : null, readOnly ? null : accountId, (proposal) => {
     if (appliedProposal.current === proposal.id) return;
     appliedProposal.current = proposal.id;
     if (proposal.account_id && proposal.account_id !== accountId) choose(proposal.account_id);
@@ -311,6 +327,7 @@ export function PaperPage() {
           onTransfer: () => setDialog({ kind: "transfer" }),
         }}
       />
+      {readOnly && <ReadOnlyBanner account={account} />}
       {proposalNotice && (
         <div className="notice" role="status">
           <div className="notice-body">
@@ -325,7 +342,7 @@ export function PaperPage() {
       )}
       {detail.error && !live && <ErrorBanner message={detail.error.message} onDismiss={() => {}} onRetry={detail.reload} />}
 
-      <div className="paper-layout">
+      <div className={`paper-layout${readOnly ? " read-only" : ""}`}>
         <div className="paper-main">
           <EquityCard
             points={equity.data}
@@ -333,19 +350,21 @@ export function PaperPage() {
             stale={equity.stale}
             range={range}
             onRange={setRange}
+            readOnly={readOnly}
           />
           {equity.error && !equity.data && (
             <ErrorBanner message={equity.error.message} onDismiss={() => {}} onRetry={equity.reload} />
           )}
-          {accountId && <HoldingsReviewBlock accountId={accountId} refreshToken={insightsToken} />}
+          {accountId && <HoldingsReviewBlock accountId={accountId} refreshToken={insightsToken} readOnly={readOnly} />}
           <PositionsTable
             positions={live?.positions ?? null}
             loading={detail.loading}
             stale={detail.stale}
             onTrade={trade}
             oddEnabled={oddLotEnabled(rules.data)}
+            readOnlyEmpty={emptyText}
           />
-          {accountId && (
+          {accountId && !readOnly && (
             <ProposalsPanel accountId={accountId} refreshToken={proposalsToken} onUse={fillFromProposal} />
           )}
           <OrdersPanel
@@ -355,44 +374,51 @@ export function PaperPage() {
             names={names}
             onWorkingChanged={refreshMoney}
             onCancelled={afterOrderChange}
+            readOnlyEmpty={emptyText}
           />
-          <PerformanceCard accountId={account.id} refreshToken={insightsToken} />
+          <PerformanceCard accountId={account.id} refreshToken={insightsToken} readOnly={readOnly} />
         </div>
 
-        <aside
-          className="paper-ticket-col"
-          data-open={sheetOpen}
-          aria-label="下單區"
-        >
-          <div className="paper-sheet-bar">
-            <button type="button" className="button small" onClick={() => setSheetOpen(false)}>
-              收合
-            </button>
-          </div>
-          <OrderTicket
-            account={live ?? account}
-            positions={live?.positions ?? []}
-            rules={rules.data}
-            rulesLoading={rules.loading}
-            rulesError={rules.error?.message ?? null}
-            prefill={prefill}
-            quote={ticketSymbol ? quotes.get(ticketSymbol.toUpperCase()) : undefined}
-            recents={recentSymbols}
-            onSymbolChange={setTicketSymbol}
-            onPlaced={afterOrderChange}
-            onProposalSubmitted={(consumed) => {
-              setProposalsToken((n) => n + 1);
-              if (consumed) clearProposalParam();
-            }}
-            onViewProposal={() => setSheetOpen(false)}
-          />
-        </aside>
-        {sheetOpen && <div className="paper-scrim" onClick={() => setSheetOpen(false)} aria-hidden="true" />}
+        {!readOnly && (
+          <>
+            <aside
+              className="paper-ticket-col"
+              data-open={sheetOpen}
+              aria-label="下單區"
+            >
+              <div className="paper-sheet-bar">
+                <button type="button" className="button small" onClick={() => setSheetOpen(false)}>
+                  收合
+                </button>
+              </div>
+              <OrderTicket
+                account={live ?? account}
+                positions={live?.positions ?? []}
+                rules={rules.data}
+                rulesLoading={rules.loading}
+                rulesError={rules.error?.message ?? null}
+                prefill={prefill}
+                quote={ticketSymbol ? quotes.get(ticketSymbol.toUpperCase()) : undefined}
+                recents={recentSymbols}
+                onSymbolChange={setTicketSymbol}
+                onPlaced={afterOrderChange}
+                onProposalSubmitted={(consumed) => {
+                  setProposalsToken((n) => n + 1);
+                  if (consumed) clearProposalParam();
+                }}
+                onViewProposal={() => setSheetOpen(false)}
+              />
+            </aside>
+            {sheetOpen && <div className="paper-scrim" onClick={() => setSheetOpen(false)} aria-hidden="true" />}
+          </>
+        )}
       </div>
 
-      <button type="button" className="button primary paper-fab" onClick={openOrder} aria-expanded={sheetOpen}>
-        下單
-      </button>
+      {!readOnly && (
+        <button type="button" className="button primary paper-fab" onClick={openOrder} aria-expanded={sheetOpen}>
+          下單
+        </button>
+      )}
 
       <PaperDialog open={dialog?.kind === "new"} onClose={closeDialog} title="新增模擬帳戶">
         <NewAccountForm
@@ -403,106 +429,110 @@ export function PaperPage() {
         />
       </PaperDialog>
 
-      <PaperDialog open={dialog?.kind === "settings"} onClose={closeDialog} title="帳戶設定">
-        {dialog?.kind === "settings" && (
-          <AccountSettingsForm
-            account={account}
-            focus={dialog.focus}
-            busy={busy}
-            error={formError}
-            onSubmit={patch}
-            onCancel={closeDialog}
-          />
-        )}
-      </PaperDialog>
-
-      <PaperDialog
-        open={dialog?.kind === "reset"}
-        onClose={closeDialog}
-        title={dialog?.kind === "reset" && dialog.step === 2 ? "最後確認：重設帳戶" : "重設帳戶"}
-      >
-        {dialog?.kind === "reset" && (
-          <div className="paper-form">
-            {dialog.step === 1 ? (
-              <>
-                <p>重設「{account.name}」會：</p>
-                <ul className="paper-rule-list">
-                  <li>取消所有委託中的單</li>
-                  <li>清除目前持股，並把現金換成下方的初始資金（過去的入金與出金不再計入）</li>
-                  <li>權益曲線與損益從頭開始計算；舊的成交紀錄會封存，不再計入績效</li>
-                </ul>
-                <ResetAmountField
-                  value={dialog.cashText}
-                  current={account.initial_cash}
-                  onChange={(cashText) => setDialog({ ...dialog, cashText })}
-                />
-                <div className="paper-actions">
-                  <button type="button" className="button" onClick={closeDialog}>取消</button>
-                  <button
-                    type="button"
-                    className="button danger"
-                    disabled={parseInitialCash(dialog.cashText) === null}
-                    onClick={() => setDialog({ ...dialog, step: 2 })}
-                  >
-                    我了解，繼續
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p>
-                  這個動作無法復原。確定要重設「{account.name}」並以 NT${" "}
-                  {(parseInitialCash(dialog.cashText) ?? account.initial_cash).toLocaleString("zh-TW")}{" "}
-                  作為新的初始資金嗎？{SIM_DISCLAIMER}，重設只影響模擬資料。
-                </p>
-                {formError && <p className="inline-error" role="alert">{formError}</p>}
-                <div className="paper-actions">
-                  <button type="button" className="button" onClick={closeDialog} disabled={busy}>取消</button>
-                  <button
-                    type="button"
-                    className="button danger"
-                    onClick={() => reset(resetInitialCash(dialog.cashText, account.initial_cash))}
-                    disabled={busy}
-                    autoFocus
-                  >
-                    {busy ? "重設中…" : "確認重設"}
-                  </button>
-                </div>
-              </>
+      {!readOnly && (
+        <>
+          <PaperDialog open={dialog?.kind === "settings"} onClose={closeDialog} title="帳戶設定">
+            {dialog?.kind === "settings" && (
+              <AccountSettingsForm
+                account={account}
+                focus={dialog.focus}
+                busy={busy}
+                error={formError}
+                onSubmit={patch}
+                onCancel={closeDialog}
+              />
             )}
-          </div>
-        )}
-      </PaperDialog>
+          </PaperDialog>
 
-      <PaperDialog open={dialog?.kind === "transfer"} onClose={closeDialog} title="入金／出金">
-        {dialog?.kind === "transfer" && (
-          <TransferForm
-            account={live ?? account}
-            busy={busy}
-            error={formError}
-            onSubmit={transfer}
-            onCancel={closeDialog}
-          />
-        )}
-      </PaperDialog>
+          <PaperDialog
+            open={dialog?.kind === "reset"}
+            onClose={closeDialog}
+            title={dialog?.kind === "reset" && dialog.step === 2 ? "最後確認：重設帳戶" : "重設帳戶"}
+          >
+            {dialog?.kind === "reset" && (
+              <div className="paper-form">
+                {dialog.step === 1 ? (
+                  <>
+                    <p>重設「{account.name}」會：</p>
+                    <ul className="paper-rule-list">
+                      <li>取消所有委託中的單</li>
+                      <li>清除目前持股，並把現金換成下方的初始資金（過去的入金與出金不再計入）</li>
+                      <li>權益曲線與損益從頭開始計算；舊的成交紀錄會封存，不再計入績效</li>
+                    </ul>
+                    <ResetAmountField
+                      value={dialog.cashText}
+                      current={account.initial_cash}
+                      onChange={(cashText) => setDialog({ ...dialog, cashText })}
+                    />
+                    <div className="paper-actions">
+                      <button type="button" className="button" onClick={closeDialog}>取消</button>
+                      <button
+                        type="button"
+                        className="button danger"
+                        disabled={parseInitialCash(dialog.cashText) === null}
+                        onClick={() => setDialog({ ...dialog, step: 2 })}
+                      >
+                        我了解，繼續
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p>
+                      這個動作無法復原。確定要重設「{account.name}」並以 NT${" "}
+                      {(parseInitialCash(dialog.cashText) ?? account.initial_cash).toLocaleString("zh-TW")}{" "}
+                      作為新的初始資金嗎？{SIM_DISCLAIMER}，重設只影響模擬資料。
+                    </p>
+                    {formError && <p className="inline-error" role="alert">{formError}</p>}
+                    <div className="paper-actions">
+                      <button type="button" className="button" onClick={closeDialog} disabled={busy}>取消</button>
+                      <button
+                        type="button"
+                        className="button danger"
+                        onClick={() => reset(resetInitialCash(dialog.cashText, account.initial_cash))}
+                        disabled={busy}
+                        autoFocus
+                      >
+                        {busy ? "重設中…" : "確認重設"}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </PaperDialog>
 
-      <PaperDialog open={dialog?.kind === "archive"} onClose={closeDialog} title="封存帳戶">
-        <div className="paper-form">
-          <p>
-            封存「{account.name}」後，它會從帳戶清單消失，你就不能再對它下單。
-            {account.positions_count > 0 || account.working_orders > 0
-              ? "目前還有持股或委託中的單，它們會一併停止更新。"
-              : ""}
-          </p>
-          {formError && <p className="inline-error" role="alert">{formError}</p>}
-          <div className="paper-actions">
-            <button type="button" className="button" onClick={closeDialog} disabled={busy}>取消</button>
-            <button type="button" className="button danger" onClick={archive} disabled={busy}>
-              {busy ? "封存中…" : "確認封存"}
-            </button>
-          </div>
-        </div>
-      </PaperDialog>
+          <PaperDialog open={dialog?.kind === "transfer"} onClose={closeDialog} title="入金／出金">
+            {dialog?.kind === "transfer" && (
+              <TransferForm
+                account={live ?? account}
+                busy={busy}
+                error={formError}
+                onSubmit={transfer}
+                onCancel={closeDialog}
+              />
+            )}
+          </PaperDialog>
+
+          <PaperDialog open={dialog?.kind === "archive"} onClose={closeDialog} title="封存帳戶">
+            <div className="paper-form">
+              <p>
+                封存「{account.name}」後，它會從帳戶清單消失，你就不能再對它下單。
+                {account.positions_count > 0 || account.working_orders > 0
+                  ? "目前還有持股或委託中的單，它們會一併停止更新。"
+                  : ""}
+              </p>
+              {formError && <p className="inline-error" role="alert">{formError}</p>}
+              <div className="paper-actions">
+                <button type="button" className="button" onClick={closeDialog} disabled={busy}>取消</button>
+                <button type="button" className="button danger" onClick={archive} disabled={busy}>
+                  {busy ? "封存中…" : "確認封存"}
+                </button>
+              </div>
+            </div>
+          </PaperDialog>
+        </>
+      )}
     </div>
   );
 }

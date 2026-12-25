@@ -11,6 +11,7 @@ import { shortDate } from "@/lib/format";
 import { ListChanges } from "./list-changes";
 import { MarketLine } from "./market-line";
 import { MyStocks } from "./my-stocks";
+import { PaperLine } from "./paper-line";
 import "./today-action.css";
 
 function Shell({ aside, children }: { aside?: ReactNode; children: ReactNode }) {
@@ -22,7 +23,7 @@ function Shell({ aside, children }: { aside?: ReactNode; children: ReactNode }) 
 }
 
 /** Block 4: the live record, always followed by the historical odds of each list. */
-function Record({ today }: { today: PlaybookToday }) {
+function Record({ today, paper }: { today: PlaybookToday; paper: ReactNode }) {
   return (
     <section className="ta-block" aria-label="成績">
       <h3>成績</h3>
@@ -41,12 +42,21 @@ function Record({ today }: { today: PlaybookToday }) {
       <Link href="/playbook?tab=record" className="today-more">
         看每一筆紀錄 →
       </Link>
+      {paper}
     </section>
   );
 }
 
 /** 今日行動 (spec 1.1): market rule, held stocks, this week's list, record. */
-export function TodayActionView({ today, holdings = <MyStocks /> }: { today: PlaybookToday; holdings?: ReactNode }) {
+export function TodayActionView({
+  today,
+  holdings = <MyStocks />,
+  paper = <PaperLine />,
+}: {
+  today: PlaybookToday;
+  holdings?: ReactNode;
+  paper?: ReactNode;
+}) {
   const { market } = today;
   const note =
     today.data_note ??
@@ -65,7 +75,7 @@ export function TodayActionView({ today, holdings = <MyStocks /> }: { today: Pla
           refreshText={today.refresh_text}
         />
       )}
-      {today.as_of && <Record today={today} />}
+      {today.as_of && <Record today={today} paper={paper} />}
       <p className="note ta-disclaimer">{today.disclaimer}</p>
     </Shell>
   );

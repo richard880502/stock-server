@@ -167,6 +167,13 @@
   border-top: 1px solid var(--border);
 }
 
+.paper-menu-heading {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
 .paper-menu-list button {
   display: flex;
   width: 100%;
@@ -208,6 +215,11 @@
   grid-template-columns: minmax(0, 2fr) minmax(20rem, 1fr);
   gap: var(--space-4);
   align-items: start;
+}
+
+/* A read-only account has no order ticket: the main column takes the whole width. */
+.paper-layout.read-only {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .paper-main {
@@ -1093,6 +1105,7 @@
   line-height: 1.5;
 }
 
+.paper-rule-badge,
 .paper-odd-badge {
   margin-left: var(--space-1);
   padding: 0 0.35rem;

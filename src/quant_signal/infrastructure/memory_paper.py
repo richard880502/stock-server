@@ -6,17 +6,22 @@ matching the row locks the Postgres version takes.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from quant_signal.application.paper_ports import PaperInsufficientCash
+from quant_signal.domain.models import User
 from quant_signal.domain.paper import (
     LedgerEntry,
     PaperAccountRecord,
     PaperFillRecord,
     PaperOrderRecord,
+    PaperPlaybookOrderRecord,
+    PlaybookOrderStatus,
     SnapshotRecord,
 )
 from quant_signal.domain.tw_trading import (
@@ -51,6 +56,8 @@ class _PaperState:
         self.fill_by_order: dict[UUID, UUID] = {}
         self.ledger: list[LedgerEntry] = []
         self.equity_rows: dict[tuple[UUID, int, date], SnapshotRecord] = {}
+        self.playbook_orders: dict[UUID, PaperPlaybookOrderRecord] = {}
+        self.mirror_running = False
 
 
 class MemoryPaperMixin:
@@ -72,6 +79,10 @@ class MemoryPaperMixin:
         if len(live) >= max_accounts:
             return "limit"
         if any(a.name == account.name for a in live):
+            return "duplicate"
+        if account.follow is not None and any(
+            a.follow == account.follow and not a.archived for a in self.paper.accounts.values()
+        ):
             return "duplicate"
         self.paper.accounts[account.id] = account.model_copy()
         self.paper.ledger.append(
@@ -192,6 +203,12 @@ class MemoryPaperMixin:
 
     async def add_paper_order(self, order: PaperOrderRecord) -> None:
         check_order_unit(order)
+        if order.source == "playbook" and any(
+            o.source == "playbook"
+            and (o.account_id, o.epoch, o.note) == (order.account_id, order.epoch, order.note)
+            for o in self.paper.orders.values()
+        ):
+            raise ValueError("uq_paper_orders_playbook_note violated")
         self.paper.orders[order.id] = order.model_copy()
 
     async def get_paper_order(self, order_id: UUID) -> PaperOrderRecord | None:
@@ -306,7 +323,7 @@ class MemoryPaperMixin:
         working = await self.list_working_paper_orders(account_id)
         return await self.paper_cash(account_id, epoch), [o for o in working if o.epoch == epoch]
 
-    async def list_open_position_symbols(self) -> list[str]:
+    async def list_open_position_symbols(self) -> dict[str, bool]:
         net: dict[tuple[UUID, str], int] = {}
         for fill in self.paper.fills.values():
             account = self.paper.accounts.get(fill.account_id)
@@ -320,7 +337,10 @@ class MemoryPaperMixin:
                 continue
             key = (action.account_id, action.symbol)
             net[key] = net.get(key, 0) + action.shares_added
-        return sorted({symbol for (_, symbol), shares in net.items() if shares > 0})
+        held = [(a, s) for (a, s), shares in net.items() if shares > 0]
+        own = {s for a, s in held if self.paper.accounts[a].follow is None}
+        site_only = {s for _, s in held} - own
+        return dict.fromkeys(sorted(own), True) | dict.fromkeys(sorted(site_only), False)
 
     async def list_paper_ledger(self, account_id: UUID, epoch: int) -> list[LedgerEntry]:
         return [
@@ -342,3 +362,100 @@ class MemoryPaperMixin:
             if acct == account_id and snap_epoch == epoch and (since is None or day >= since)
         ]
         return sorted(found, key=lambda s: s.trading_date)
+
+    # --- 規則追蹤帳戶 ----------------------------------------------------------------
+
+    async def ensure_system_user(self, *, google_sub: str, email: str, name: str) -> UUID:
+        found = await self.get_system_user_id(google_sub)
+        if found is not None:
+            return found
+        user = User(
+            id=uuid4(),
+            google_sub=google_sub,
+            email=email,
+            name=name,
+            is_active=False,
+            created_at=datetime.now(UTC),
+        )
+        self.users[user.id] = user
+        return user.id
+
+    async def get_system_user_id(self, google_sub: str) -> UUID | None:
+        return next((u.id for u in self.users.values() if u.google_sub == google_sub), None)
+
+    async def list_site_paper_accounts(self) -> list[PaperAccountRecord]:
+        found = [
+            a.model_copy()
+            for a in self.paper.accounts.values()
+            if a.follow is not None and not a.archived
+        ]
+        return sorted(found, key=lambda a: (a.created_at, str(a.follow)))
+
+    async def find_paper_order_by_note(
+        self, account_id: UUID, epoch: int, note: str
+    ) -> PaperOrderRecord | None:
+        return next(
+            (
+                o.model_copy()
+                for o in self.paper.orders.values()
+                if o.account_id == account_id and o.epoch == epoch and o.note == note
+            ),
+            None,
+        )
+
+    async def list_paper_playbook_orders(
+        self, account_id: UUID, epoch: int
+    ) -> list[PaperPlaybookOrderRecord]:
+        found = [
+            r.model_copy()
+            for r in self.paper.playbook_orders.values()
+            if r.account_id == account_id and r.epoch == epoch
+        ]
+        return sorted(found, key=lambda r: (r.created_at, r.attempt, r.unit, str(r.id)))
+
+    async def add_paper_playbook_orders(self, rows: list[PaperPlaybookOrderRecord]) -> bool:
+        def key(r: PaperPlaybookOrderRecord) -> tuple:
+            return (r.account_id, r.epoch, r.trade_id, r.side, r.attempt, r.unit)
+
+        taken = {key(r) for r in self.paper.playbook_orders.values()}
+        if len({key(r) for r in rows} - taken) != len(rows):
+            return False
+        for row in rows:
+            self.paper.playbook_orders[row.id] = row.model_copy()
+        return True
+
+    async def update_paper_playbook_order(
+        self,
+        row_id: UUID,
+        *,
+        status: PlaybookOrderStatus,
+        order_id: UUID | None,
+        reason: str | None,
+    ) -> bool:
+        row = self.paper.playbook_orders.get(row_id)
+        if row is None:
+            return False
+        if order_id is not None and any(
+            r.order_id == order_id and r.id != row_id for r in self.paper.playbook_orders.values()
+        ):
+            raise ValueError("uq_paper_playbook_orders_order violated")
+        row.status, row.order_id, row.reason = status, order_id, reason
+        return True
+
+    async def delete_paper_playbook_orders(self, row_ids: list[UUID]) -> None:
+        for row_id in row_ids:
+            self.paper.playbook_orders.pop(row_id, None)
+
+    @asynccontextmanager
+    async def playbook_mirror_lock(self) -> AsyncIterator[bool]:
+        if self.paper.mirror_running:
+            yield False
+            return
+        self.paper.mirror_running = True
+        try:
+            yield True
+        finally:
+            self.paper.mirror_running = False
+
+    async def discard_paper_changes(self) -> None:
+        return None
