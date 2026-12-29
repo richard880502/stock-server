@@ -214,14 +214,23 @@ async def benchmark_closes(
     The market table can hold several rows per date (sources, revisions, and demo seed
     rows). The rows are chosen exactly as the engine does, ``select_latest_records``: real
     sources beat ``synthetic_demo``, then the highest revision. The whole history up to
-    ``end`` is read first because that rule looks at how many real dates exist.
+    ``end`` is read first because that rule looks at how many real dates exist. Days those
+    rows lack are taken from the stored index closes.
     """
     observations = await repo.list_market_observations("TW", end=end)
-    return {
+    closes = {
         item.trading_date: item.index_close
         for item in select_latest_records(observations)
         if item.trading_date >= start
     }
+    # The day's market observation is only written in the evening (it waits for the flows and
+    # the margin figures), hours after the exchange publishes the index close itself. That
+    # close is stored on its own in ``index_daily``; it fills the days the observations do not
+    # cover yet, and never replaces one they do.
+    for row in await repo.list_index_closes("TW", end=end or date.max):
+        if row.trading_date >= start:
+            closes.setdefault(row.trading_date, row.close)
+    return dict(sorted(closes.items()))
 
 
 def previous_snapshot(snapshots: list[SnapshotRecord], before: date) -> SnapshotRecord | None:

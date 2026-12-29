@@ -1107,10 +1107,13 @@ class PaperService:
         views = await self._market_for([account])
         valuation = await self._value(account, views, now)
         live_day = latest_session_day(now)
-        closes = await benchmark_closes(self.repo, live_day - timedelta(days=10))
-        newest = closes[max(closes)] if closes else None
         # The latest session day is the live point; its row (if already written) is not used.
         earlier = [s for s in snapshots if s.trading_date < live_day]
+        # A row written before the exchange published that day's index close holds none; the
+        # stored closes fill it in, so the comparison line has no holes.
+        first_day = min([s.trading_date for s in earlier] + [live_day])
+        closes = await benchmark_closes(self.repo, first_day - timedelta(days=10))
+        newest = closes[max(closes)] if closes else None
         flows = chain_flows([s.trading_date for s in earlier], transfers)
         points = [
             EquityPoint(
@@ -1118,7 +1121,11 @@ class PaperService:
                 equity=s.equity,
                 cash=s.cash,
                 market_value=s.market_value,
-                benchmark_close=s.benchmark_close,
+                benchmark_close=(
+                    s.benchmark_close
+                    if s.benchmark_close is not None
+                    else closes.get(s.trading_date)
+                ),
                 net_transfer=flow,
             )
             for s, flow in zip(earlier, flows, strict=True)

@@ -664,10 +664,12 @@ class PaperJobs:
 
         Runs from 14:45, retried every 15 minutes. A day is only *final* once every
         position is valued at the official close AND no order that could still back-date a
-        fill into it is working (reconciliation for that session has completed); until then
-        the row is provisional and is rewritten. Once final, accounts that appear later (a
-        reset starts a new epoch) still get their row at the next check. Safe to repeat:
-        it is an upsert.
+        fill into it is working (reconciliation for that session has completed) AND the
+        index close the row is compared with has arrived (the exchange publishes it after
+        the first run; waited for until midnight only, so a close that never comes cannot
+        keep the rows provisional forever); until then the row is provisional and is
+        rewritten. Once final, accounts that appear later (a reset starts a new epoch) still
+        get their row at the next check. Safe to repeat: it is an upsert.
         """
         stats = stats or TickStats()
         day = self._snapshot_day(now)
@@ -683,6 +685,7 @@ class PaperJobs:
         )
         self._snapshot_state[day] = fresh
         all_official = True
+        awaiting_index = False
         breathe = _Breather()
         for account in await repo.list_active_paper_accounts():
             if account_start_date(account) > day:
@@ -694,8 +697,10 @@ class PaperJobs:
             fresh.written.add((account.id, account.epoch))
             stats.equity_rows += 1
             all_official = all_official and official
+            awaiting_index = awaiting_index or snapshot.benchmark_close is None
             await breathe()
-        fresh.final = all_official and not pending
+        awaiting_index = awaiting_index and local(now).date() == day
+        fresh.final = all_official and not pending and not awaiting_index
         return stats
 
     async def snapshot_account(

@@ -23,6 +23,7 @@ from paper_support import (
     new_user,
     quote,
     stock_row,
+    taiex,
 )
 from pydantic import ValidationError
 
@@ -122,6 +123,7 @@ async def progress_during(work) -> int:
 
 async def _snapshot_scenario():
     repo, clock, service, user, acct = await setup(at(FRI, 10, 0))
+    repo.market_observations["TW"] = [taiex(FRI, 27_000.0)]  # the day's index close is in
     repo.quotes_latest["1101.TW"] = quote("1101.TW", 101, at(FRI, 9, 59))
     await service.place_order(user, acct, req(kind="limit", limit="99"))
     jobs = PaperJobs()
@@ -626,6 +628,7 @@ async def test_order_placed_while_a_reset_waits_on_the_lock_uses_the_new_epoch()
 
 async def test_reset_after_the_snapshot_still_gets_a_row_and_keeps_the_old_one() -> None:
     repo, clock, service, user, acct = await setup(at(FRI, 10, 0))
+    repo.market_observations["TW"] = [taiex(FRI, 27_000.0)]  # the day's index close is in
     repo.quotes_latest["1101.TW"] = quote("1101.TW", 100, at(FRI, 9, 59))
     await service.place_order(user, acct, req(lots=2))
     repo.quotes_latest["1101.TW"] = quote("1101.TW", 100, at(FRI, 10, 0, 5))
@@ -647,3 +650,57 @@ async def test_reset_after_the_snapshot_still_gets_a_row_and_keeps_the_old_one()
     again = PaperJobs()
     await again.tick(repo, at(FRI, 16, 30))
     assert (await repo.list_paper_snapshots(acct, epoch=0))[0] == old
+
+
+# --- the index close a snapshot is compared with ------------------------------------------
+
+
+def _index_close(day, close):
+    from quant_signal.domain.market_position import IndexClose
+
+    return IndexClose(
+        market="TW",
+        trading_date=day,
+        close=close,
+        source="twse_official",
+        available_at=at(day, 15, 0),
+    )
+
+
+async def test_benchmark_closes_fall_back_to_the_stored_index_close() -> None:
+    """The day's market observation is written in the evening; the index close is stored on
+    its own hours earlier. The later one never replaces what an observation says."""
+    from quant_signal.application.paper_market import benchmark_closes
+
+    repo = await market_repo()
+    repo.market_observations["TW"] = [taiex(THU, 27_000.0)]
+    await repo.save_index_closes([_index_close(THU, 1.0), _index_close(FRI, 27_500.0)])
+    assert await benchmark_closes(repo, THU) == {THU: 27_000.0, FRI: 27_500.0}
+    assert await benchmark_closes(repo, THU, THU) == {THU: 27_000.0}  # the window bound holds
+    assert await benchmark_closes(repo, FRI) == {FRI: 27_500.0}
+
+
+async def test_a_snapshot_waits_for_the_index_close_and_the_curve_fills_older_holes() -> None:
+    repo, clock, service, user, acct = await setup(at(THU, 10, 0))
+    jobs = PaperJobs()
+    await jobs.tick(repo, at(THU, 14, 50))  # before the exchange publishes the index
+    assert (await repo.list_paper_snapshots(acct, epoch=0))[0].benchmark_close is None
+    await jobs.tick(repo, at(THU, 14, 55))  # throttled
+    await repo.save_index_closes([_index_close(THU, 27_000.0)])
+    await jobs.tick(repo, at(THU, 15, 6))  # the retry picks the close up
+    assert (await repo.list_paper_snapshots(acct, epoch=0))[0].benchmark_close == 27_000.0
+    stats = await jobs.tick(repo, at(THU, 15, 30))
+    assert stats.equity_rows == 0  # final now: not rewritten again
+
+    # a day whose close never arrives stops being retried at midnight ...
+    await jobs.tick(repo, at(FRI, 14, 50))
+    await jobs.tick(repo, at(FRI, 23, 50))
+    await jobs.tick(repo, at(FRI + timedelta(days=1), 0, 10))  # the last rewrite
+    assert (await jobs.tick(repo, at(FRI + timedelta(days=1), 0, 30))).equity_rows == 0
+    assert (await repo.list_paper_snapshots(acct, epoch=0))[1].benchmark_close is None
+    # ... and when it is stored later, readers still get it
+    await repo.save_index_closes([_index_close(FRI, 27_500.0)])
+    clock.now = at(MON, 10, 0)
+    curve = await service.equity(user, acct)
+    by_day = {p.date: p.benchmark_close for p in curve.points}
+    assert by_day[THU] == 27_000.0 and by_day[FRI] == 27_500.0
