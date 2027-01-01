@@ -19,6 +19,7 @@ from quant_signal.application.international_data import refresh_international_da
 from quant_signal.application.market_history import backfill_market_history
 from quant_signal.application.market_industry import refresh_industries
 from quant_signal.application.official_events import refresh_official_data
+from quant_signal.application.options_history import refresh_options_history
 from quant_signal.application.ports import QuantRepository
 from quant_signal.application.screener import ScreenerSnapshotService, refresh_screener
 from quant_signal.application.short_data import refresh_short_data
@@ -30,6 +31,7 @@ from quant_signal.application.sync_jobs import (
     retry_delay_seconds,
 )
 from quant_signal.infrastructure.db import PostgresQuantRepository, session_factory
+from quant_signal.infrastructure.providers.finmind import FinMindClient
 from quant_signal.infrastructure.providers.international import InternationalClient
 from quant_signal.infrastructure.providers.taifex import TaifexClient
 from quant_signal.infrastructure.providers.tpex import TpexProvider
@@ -105,6 +107,7 @@ _short_data_attempts: dict[str, datetime] = {}
 _fundamentals_attempts: dict[str, datetime] = {}
 _derivatives_attempts: dict[str, datetime] = {}
 _derivatives_specs: dict[str, object] = {}
+_options_history_attempts: dict[str, datetime] = {}
 _international_attempts: dict[str, datetime] = {}
 _market_history_attempts: dict[str, datetime] = {}
 _index_history_attempts: dict[str, datetime] = {}
@@ -152,6 +155,7 @@ async def run_side_feeds(
     taifex: TaifexClient | None,
     now: datetime,
     international: InternationalClient | None = None,
+    finmind: FinMindClient | None = None,
 ) -> None:
     """The official-data side feeds, one after another, each within its own time budget."""
     settings = get_settings()
@@ -252,6 +256,22 @@ async def run_side_feeds(
                 retry_after=timedelta(minutes=settings.derivatives_retry_minutes),
             ),
         )
+    # After the official feed, which gets the first chance at every recent day.
+    if settings.options_history_enabled and finmind is not None:
+        await _run_feed(
+            "options history",
+            repository,
+            budget,
+            lambda: refresh_options_history(
+                repository,
+                finmind,
+                now=now,
+                attempts=_options_history_attempts,
+                history_start=settings.options_history_start,
+                request_budget=settings.options_history_requests_per_tick,
+                after_close=settings.derivatives_after_close,
+            ),
+        )
     if settings.international_enabled and taifex is not None and international is not None:
         await _run_feed(
             "international data",
@@ -316,6 +336,7 @@ async def tick(
     tpex: TpexProvider,
     taifex: TaifexClient | None = None,
     international: InternationalClient | None = None,
+    finmind: FinMindClient | None = None,
 ) -> bool | None:
     """One scheduling pass: recover stuck jobs, queue the daily refresh, run one job, then
     the side feeds.
@@ -376,7 +397,7 @@ async def tick(
                 await _rollback_quietly(repository)
         if not defer_feeds:
             _side_feeds_ran["at"] = side_now
-            await run_side_feeds(repository, twse, tpex, taifex, side_now, international)
+            await run_side_feeds(repository, twse, tpex, taifex, side_now, international, finmind)
         if job_error is not None:
             raise job_error
         quiet = not trading_session_open(now)
@@ -488,15 +509,17 @@ async def run_forever() -> None:
     international_client = InternationalClient(
         request_interval_seconds=settings.international_request_interval_seconds
     )
+    finmind_client = FinMindClient()
     async with (
         TwseProvider() as twse,
         TpexProvider() as tpex,
         taifex_client as taifex,
         international_client as international,
+        finmind_client as finmind,
     ):
         while True:
             try:
-                outcome = await tick(twse, tpex, taifex, international)
+                outcome = await tick(twse, tpex, taifex, international, finmind)
             except Exception:
                 logger.exception("sync worker tick failed")
                 outcome = False

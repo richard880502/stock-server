@@ -8,6 +8,7 @@ from uuid import UUID
 from quant_signal.domain.derivatives import (
     DerivativesRows,
     MarketDerivativesLatest,
+    OptionsInstitutionalDay,
     StockFuturesDay,
     StockFuturesMetrics,
 )
@@ -350,6 +351,12 @@ class QuantRepository(Protocol):
     ) -> dict[str, EarningsMetrics]: ...
     # TAIFEX derivatives (see ``infrastructure/derivatives_queries.py``).
     async def derivatives_rows(self, as_of: datetime, days: int) -> DerivativesRows: ...
+
+    async def options_institutional_dates(self, start: date, end: date) -> set[date]: ...
+
+    async def options_institutional_history(
+        self, investor: str, as_of: datetime
+    ) -> list[OptionsInstitutionalDay]: ...
 
     async def latest_market_derivatives(
         self, as_of: datetime

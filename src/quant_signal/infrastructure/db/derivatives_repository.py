@@ -68,6 +68,31 @@ class DerivativesRepositoryMixin(DerivativesQueryMixin):
     async def upsert_vix_daily(self, rows: list[VixDay]) -> int:
         return await self._drv_insert_rows(VixRow, rows) if rows else 0
 
+    async def options_institutional_dates(self, start: date, end: date) -> set[date]:
+        """Trading dates in ``[start, end]`` that have any options positioning row."""
+        cls = OptionsInstitutionalRow
+        statement = (
+            select(cls.trading_date)
+            .where(cls.trading_date >= start, cls.trading_date <= end)
+            .distinct()
+        )
+        return set((await self.session.execute(statement)).scalars())
+
+    async def options_institutional_history(
+        self, investor: str, as_of: datetime
+    ) -> list[OptionsInstitutionalDay]:
+        """Every TXO row of one investor class visible at ``as_of``, oldest first."""
+        cls = OptionsInstitutionalRow
+        statement = (
+            select(cls)
+            .where(cls.contract == "TXO", cls.investor == investor, cls.available_at <= as_of)
+            .order_by(cls.trading_date, cls.call_put)
+        )
+        return [
+            _convert(OptionsInstitutionalDay, row)
+            for row in (await self.session.execute(statement)).scalars()
+        ]
+
     async def _drv_newest(self, cls: Any, model: Any, as_of: datetime, days: int) -> list[Any]:
         """Rows of the newest ``days`` distinct trading dates visible at ``as_of``."""
         dates = (

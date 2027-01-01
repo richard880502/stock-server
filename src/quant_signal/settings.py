@@ -222,6 +222,12 @@ class Settings(BaseSettings):
     derivatives_request_interval_seconds: float = Field(default=6.0, ge=1.0)
     derivatives_requests_per_tick: int = Field(default=4, ge=1, le=50)
     derivatives_retry_minutes: float = Field(default=15.0, gt=0)
+    # Older TXO institutional options history (and recent days the official feed missed),
+    # from FinMind's keyless republication of the TAIFEX figures; behind the market-page
+    # 外資選擇權傾向 indicator.
+    options_history_enabled: bool = True
+    options_history_start: date = date(2019, 1, 2)
+    options_history_requests_per_tick: int = Field(default=1, ge=1, le=10)
     # Total wall-clock budget of each official-data side feed inside one worker tick; a feed
     # that is still running is cancelled (it commits what it finished and resumes from
     # fetch_coverage next tick) so a hanging exchange cannot delay the price sync.
