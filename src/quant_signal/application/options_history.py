@@ -164,6 +164,9 @@ async def refresh_options_history(
         if throttled(period):
             continue
         budget -= 1
+        # Remembered before the request: a cancelled tick or a failed coverage write must
+        # not make the next tick download the same period again.
+        tried[period] = moment
         result = await run(period, start, end)
         if result is None:
             if throttled(BLOCKED):
@@ -173,7 +176,6 @@ async def refresh_options_history(
         written += new
         expected = len(_sessions_between(start, end)) * 6
         if kept < expected * MIN_HISTORY_SHARE:
-            tried[period] = moment
             logger.warning(
                 "options history %s: %s of about %s rows; asking again later",
                 period,
@@ -194,4 +196,5 @@ async def refresh_options_history(
                 )
             ]
         )
+        tried.pop(period, None)
     return written

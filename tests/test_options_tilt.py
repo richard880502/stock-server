@@ -16,6 +16,7 @@ from quant_signal.application import options_history as history
 from quant_signal.application.data_sync import TAIPEI
 from quant_signal.application.derivatives_data import recent_sessions
 from quant_signal.application.options_tilt import OptionsTiltService
+from quant_signal.domain import options_tilt as tilt
 from quant_signal.domain.derivatives import OptionsInstitutionalDay
 from quant_signal.domain.market_position import IndexClose
 from quant_signal.domain.options_tilt import options_tilt, z_scores
@@ -285,6 +286,25 @@ async def test_older_holes_of_the_current_year_are_fetched_once() -> None:
     assert len(finmind.requests) == 1 and await covered(repo, ["2026-ytd"])
 
 
+async def test_a_failed_coverage_write_does_not_repeat_the_download_next_tick() -> None:
+    repo, attempts = await up_to_date_repo(), {}
+    finmind = FakeFinMind(sessions_of(date(2024, 6, 3), date(2025, 12, 31)))
+    record = repo.record_fetch_coverage
+
+    async def broken(_entries):
+        raise RuntimeError("database went away")
+
+    repo.record_fetch_coverage = broken
+    with pytest.raises(RuntimeError):  # the worker's feed wrapper logs it and rolls back
+        await refresh(repo, finmind, attempts=attempts)
+    repo.record_fetch_coverage = record
+    await refresh(repo, finmind, attempts=attempts, now=NOW + timedelta(seconds=5))
+    assert [start.year for start, _ in finmind.requests] == [2025, 2024]
+    await refresh(repo, finmind, attempts=attempts, now=NOW + timedelta(hours=2, minutes=1))
+    assert [start.year for start, _ in finmind.requests] == [2025, 2024, 2025]
+    assert set(await covered(repo, ["2025", "2024"])) == {"2025", "2024"}
+
+
 async def test_failures_back_off_and_never_raise() -> None:
     repo, finmind, attempts = MemoryQuantRepository(), FakeFinMind(fail=True), {}
     assert await refresh(repo, finmind, attempts=attempts, request_budget=5) == 0
@@ -392,6 +412,44 @@ def test_days_without_an_index_close_are_skipped_by_the_rule() -> None:
     result = options_tilt(POSITIONS, closes, window=3)
     assert result.as_of == DAYS[-1] and result.index_close is None and result.latest.z is not None
     assert result.comparison.end == DAYS[-2]
+
+
+def test_a_missing_close_in_the_middle_does_not_delay_the_signal() -> None:
+    states = [None if z is None else ("bullish" if z > 0 else "bearish") for z in z_scores(NETS, 3)]
+    closes = {day: c for day, c in zip(DAYS, CLOSES, strict=True) if day != DAYS[6]}
+    steps = {s.date: s for s in tilt._steps(tilt._sessions(POSITIONS, states, closes))}
+    assert DAYS[6] not in steps
+    # close[5] -> close[7] was entered at close[5], knowing the reading of day 4
+    assert steps[DAYS[7]].invested == (states[4] == "bullish")
+    assert steps[DAYS[7]].growth == CLOSES[7] / CLOSES[5]
+    # close[7] -> close[8] was entered at close[7]: the reading of day 6 was out by then
+    assert steps[DAYS[8]].invested == (states[6] == "bullish")
+    assert states[6] != states[5]  # the stale reading would have given the other position
+
+
+def test_a_day_without_a_reading_keeps_the_last_one() -> None:
+    states = [None if z is None else ("bullish" if z > 0 else "bearish") for z in z_scores(NETS, 3)]
+    kept = [i for i in range(12) if i != 6]
+    steps = {
+        s.date: s
+        for s in tilt._steps(
+            tilt._sessions(
+                [POSITIONS[i] for i in kept],
+                [states[i] for i in kept],
+                dict(zip(DAYS, CLOSES, strict=True)),
+            )
+        )
+    }
+    assert steps[DAYS[8]].invested == (states[5] == "bullish")
+    assert steps[DAYS[9]].invested == (states[7] == "bullish")
+
+
+def test_a_hole_in_the_history_is_not_bridged() -> None:
+    old = [(date(2026, 6, 1) + timedelta(days=i), 5 * (i % 3), 0) for i in range(10)]
+    result = options_tilt(old + POSITIONS, dict(zip(DAYS, CLOSES, strict=True)), window=3)
+    assert (result.sessions, result.history_start) == (12, DAYS[0])
+    assert result.series[0].date == DAYS[2]  # no reading borrows values from before the hole
+    assert options_tilt(old + POSITIONS[:2], {}, window=3).ready is False
 
 
 def test_not_ready_and_empty() -> None:

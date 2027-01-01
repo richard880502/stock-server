@@ -75,6 +75,9 @@ def parse_options_institutional(text: str) -> list[OptionsInstitutionalDay]:
     return [row for row in map(_row, data) if row is not None]
 
 
+REQUEST_TIMEOUT_SECONDS = 45.0
+
+
 class FinMindUnavailable(RuntimeError):
     """Non-200 (including the rate limit) or no answer: stop asking for this tick."""
 
@@ -125,8 +128,11 @@ class FinMindClient:
             "end_date": end.isoformat(),
         }
         try:
-            response = await self.client.get(FINMIND_URL, params=params)
-        except httpx.HTTPError as exc:
+            # httpx times each phase separately; this bounds the whole request so a
+            # trickling answer cannot eat the worker's budget for the feed.
+            async with asyncio.timeout(REQUEST_TIMEOUT_SECONDS):
+                response = await self.client.get(FINMIND_URL, params=params)
+        except (httpx.HTTPError, TimeoutError) as exc:
             raise FinMindUnavailable(f"FinMind request failed: {exc!r}") from exc
         if response.status_code != 200:
             raise FinMindUnavailable(f"FinMind answered {response.status_code}")

@@ -14,8 +14,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
-from statistics import fmean, stdev
+from datetime import date, timedelta
+from math import sqrt
 from typing import Literal
 
 from pydantic import BaseModel
@@ -28,6 +28,7 @@ SESSIONS_PER_YEAR = 250
 SERIES_SESSIONS = 250
 # The first session after this indicator went on the site: from here on it is out of sample.
 TRACKING_START = date(2027, 1, 4)
+MAX_GAP = timedelta(days=20)  # like ``market_position.MAX_GAP``: longer is a hole
 
 TiltState = Literal["bullish", "bearish"]
 
@@ -82,13 +83,26 @@ class OptionsTilt(BaseModel):
 
 
 def z_scores(values: Sequence[float], window: int = WINDOW) -> list[float | None]:
-    """``None`` before ``window`` values exist and where they are all the same."""
+    """``None`` before ``window`` values exist and where they are all the same.
+
+    Running sums, so the whole history costs one pass; the inputs are whole thousands of
+    NTD, for which the sums are exact."""
     out: list[float | None] = [None] * len(values)
-    for index in range(window - 1, len(values)):
-        sample = values[index - window + 1 : index + 1]
-        spread = stdev(sample)
-        if spread > 0:
-            out[index] = (values[index] - fmean(sample)) / spread
+    if window < 2:
+        return out
+    total = squares = 0
+    for index, value in enumerate(values):
+        total += value
+        squares += value * value
+        if index >= window:
+            old = values[index - window]
+            total -= old
+            squares -= old * old
+        if index >= window - 1:
+            spread_sq = window * squares - total * total  # variance x window x (window - 1)
+            if spread_sq > 1e-12 * max(1.0, window * squares):
+                spread = sqrt(spread_sq / (window * (window - 1)))
+                out[index] = (value - total / window) / spread
     return out
 
 
@@ -109,11 +123,13 @@ class _Step:
 
 
 def _steps(joined: Sequence[tuple[date, float, TiltState | None]]) -> list[_Step]:
-    """``joined`` is ``(date, index close, state)``, oldest first."""
+    """``joined`` is ``(date, index close, state published before that session)``, oldest
+    first. The position over close[i-1] -> close[i] was taken at close[i-1], with what was
+    known before that session."""
     steps: list[_Step] = []
     held: bool | None = None
-    for index in range(2, len(joined)):
-        signal = joined[index - 2][2]
+    for index in range(1, len(joined)):
+        signal = joined[index - 1][2]
         if signal is None:
             continue  # a flat window: the position is left as it was
         invested = signal == "bullish"
@@ -188,6 +204,39 @@ def _tracking(steps: Sequence[_Step], start: date) -> TiltTracking | None:
     )
 
 
+def _latest_run(positions: Sequence[tuple[date, int, int]]) -> Sequence[tuple[date, int, int]]:
+    """The newest stretch of days without a hole longer than ``MAX_GAP``: a missing stretch
+    of history must not be bridged as if the days on either side were neighbours."""
+    start = 0
+    for index in range(1, len(positions)):
+        if positions[index][0] - positions[index - 1][0] > MAX_GAP:
+            start = index
+    return positions[start:]
+
+
+def _sessions(
+    positions: Sequence[tuple[date, int, int]],
+    states: Sequence[TiltState | None],
+    closes: Mapping[date, float],
+) -> list[tuple[date, float, TiltState | None]]:
+    """``(date, index close, state published before that session)`` for every index session
+    from the first option day on: the newest reading of an earlier day. Counting this way
+    keeps the lag at one session to act, also across a day that lacks one of the two
+    figures."""
+    if not positions:
+        return []
+    out: list[tuple[date, float, TiltState | None]] = []
+    known: TiltState | None = None
+    cursor = 0
+    for on in sorted(day for day in closes if day >= positions[0][0]):
+        while cursor < len(positions) and positions[cursor][0] < on:
+            if states[cursor] is not None:
+                known = states[cursor]
+            cursor += 1
+        out.append((on, closes[on], known))
+    return out
+
+
 def options_tilt(
     positions: Sequence[tuple[date, int, int]],
     closes: Mapping[date, float],
@@ -197,6 +246,7 @@ def options_tilt(
 ) -> OptionsTilt:
     """``positions`` are ``(date, call net, put net)`` oldest first; ``closes`` the index
     closes by date."""
+    positions = _latest_run(positions)
     nets = [call - put for _, call, put in positions]
     scores = z_scores(nets, window)
     states = [_state(z) for z in scores]
@@ -240,11 +290,7 @@ def options_tilt(
         known = [state for state in states if state is not None][-(SESSIONS_PER_YEAR + 1) :]
         result.switches_past_year = sum(a != b for a, b in zip(known, known[1:], strict=False))
 
-    joined = [
-        (on, closes[on], state)
-        for (on, _, _), state in zip(positions, states, strict=True)
-        if on in closes
-    ]
+    joined = _sessions(positions, states, closes)
     steps = _steps(joined)
     result.comparison = _comparison(steps)
     result.tracking = _tracking(steps, tracking_start)
