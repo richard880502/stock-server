@@ -200,6 +200,10 @@ class Settings(BaseSettings):
     fundamentals_valuation_enabled: bool = True
     fundamentals_revenue_history_enabled: bool = True
     fundamentals_financials_enabled: bool = True
+    # The month still open for filing (days 1-13): polled so a company's revenue shows up
+    # soon after it files, stamped with the time first seen.
+    fundamentals_revenue_early_enabled: bool = True
+    fundamentals_revenue_early_interval_minutes: int = Field(default=120, ge=10, le=1440)
     # Trading days of valuation history to fill (0 = only the live window).
     valuation_backfill_sessions: int = Field(default=2000, ge=0, le=3000)
     # Back to 2018, so a year-over-year figure exists for every month the daily history

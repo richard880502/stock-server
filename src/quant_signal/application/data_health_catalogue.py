@@ -430,6 +430,10 @@ _SPECS: tuple[DatasetSpec, ...] = (
         "每月 10 日前（法定期限）",
         Measure("period", table="monthly_revenue", period_columns=("period",), distinct="symbol"),
         Schedule("monthly", deadline_day=10),
+        note=(
+            "各公司申報後陸續收到，時間記第一次看到的時刻；2027 年以前回補的歷史記法定期限。"
+            "每月 13 日前最新一期只有已申報的公司"
+        ),
     ),
     DatasetSpec(
         "quarterly_financials",
@@ -601,7 +605,12 @@ _FLAGS: dict[str, Callable[[Settings], bool]] = {
     "insider_holdings": lambda s: s.sync_enabled and s.short_data_insider_enabled,
     "dividends": lambda s: s.sync_enabled and s.short_data_dividend_enabled,
     "monthly_revenue": lambda s: (
-        s.sync_enabled and (s.fundamentals_revenue_history_enabled or s.official_events_enabled)
+        s.sync_enabled
+        and (
+            s.fundamentals_revenue_history_enabled
+            or s.fundamentals_revenue_early_enabled
+            or s.official_events_enabled
+        )
     ),
     "quarterly_financials": lambda s: s.sync_enabled and s.fundamentals_financials_enabled,
     "material_events": lambda s: s.sync_enabled and s.official_events_enabled,

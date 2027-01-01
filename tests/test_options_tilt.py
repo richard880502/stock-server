@@ -331,6 +331,7 @@ async def test_worker_runs_the_feed_only_with_a_client_and_the_flag(monkeypatch)
             "holders_foreign_enabled",
             "fundamentals_valuation_enabled",
             "fundamentals_revenue_history_enabled",
+            "fundamentals_revenue_early_enabled",
             "fundamentals_financials_enabled",
             "derivatives_enabled",
             "international_enabled",

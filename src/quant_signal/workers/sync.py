@@ -216,6 +216,7 @@ async def run_side_feeds(
     if (
         settings.fundamentals_valuation_enabled
         or settings.fundamentals_revenue_history_enabled
+        or settings.fundamentals_revenue_early_enabled
         or settings.fundamentals_financials_enabled
     ):
         await _run_feed(
@@ -232,6 +233,10 @@ async def run_side_feeds(
                 valuation_backfill_sessions=settings.valuation_backfill_sessions,
                 revenue_history_enabled=settings.fundamentals_revenue_history_enabled,
                 revenue_backfill_months=settings.revenue_backfill_months,
+                revenue_early_enabled=settings.fundamentals_revenue_early_enabled,
+                revenue_early_interval=timedelta(
+                    minutes=settings.fundamentals_revenue_early_interval_minutes
+                ),
                 financials_enabled=settings.fundamentals_financials_enabled,
                 financials_backfill_quarters=settings.financials_backfill_quarters,
                 backfill_per_tick=settings.fundamentals_backfill_per_tick,

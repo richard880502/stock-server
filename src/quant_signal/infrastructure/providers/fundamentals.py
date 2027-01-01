@@ -30,6 +30,10 @@ the 10th of the following month; general industries Q1 5/15, Q2 8/14, Q3 11/14, 
 That is an approximation: most companies file earlier, and MOPS shows the
 latest (possibly restated) figures, so history can differ slightly from what was known
 on the day. Point-in-time readers should treat backfilled availability as conservative.
+
+The month still open for filing is different: the same revenue page fills in as companies
+file, and it is polled through the 13th with each new row stamped with the time we first
+saw it (``_refresh_revenue_early``); a row first added by the history job gets the deadline.
 """
 
 from __future__ import annotations
@@ -55,7 +59,9 @@ TPEX_INCOME_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap06_O_{kind}"
 TPEX_BALANCE_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap07_O_{kind}"
 STATEMENT_KINDS = ("ci", "basi", "fh", "ins", "bd", "mim")
 
-MOPS_REVENUE_SOURCE = "mops_revenue_history"
+MOPS_REVENUE_SOURCE = "mops_revenue_history"  # stamped with the statutory deadline
+MOPS_REVENUE_EARLY_SOURCE = "mops_revenue_early"  # stamped with the time first seen
+MOPS_REVENUE_TITLE = "營業收入統計表"  # on every monthly page, even one nobody has filed on
 MOPS_FINANCIALS_SOURCE = "mops_financials"
 TWSE_FINANCIALS_SOURCE = "twse_financials"
 TPEX_FINANCIALS_SOURCE = "tpex_financials"
@@ -126,7 +132,12 @@ def decode_mops_revenue(content: bytes) -> str:
 
 
 def parse_mops_revenue_html(
-    text: str, *, period: str, suffix: str, available_at: datetime
+    text: str,
+    *,
+    period: str,
+    suffix: str,
+    available_at: datetime,
+    source: str = MOPS_REVENUE_SOURCE,
 ) -> list[MonthlyRevenue]:
     """One market-month page -> rows; subtotal rows (``合計``) and non-stock codes are dropped.
 
@@ -149,7 +160,7 @@ def parse_mops_revenue_html(
             yoy_pct=parse_number(cells[6]),
             cumulative_revenue=parse_number(cells[7]),
             cumulative_yoy_pct=parse_number(cells[9]),
-            source=MOPS_REVENUE_SOURCE,
+            source=source,
             available_at=available_at,
         )
     return list(rows.values())
