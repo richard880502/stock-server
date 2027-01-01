@@ -185,28 +185,49 @@ async def covered(repo, periods: list[str]) -> dict:
     return await repo.list_fetch_coverage(history.SOURCE, history.DATASET, "*", periods)
 
 
+def sessions_of(start: date, end: date) -> list[date]:
+    return history._sessions_between(start, end)
+
+
 async def test_history_goes_newest_year_first_within_the_budget_and_only_once() -> None:
     repo = await up_to_date_repo()
-    good, short = date(2025, 3, 3), date(2025, 3, 4)
-    finmind = FakeFinMind([good, short, date(2024, 7, 1)])
+    year_2025 = sessions_of(date(2025, 1, 1), date(2025, 12, 31))
+    short = year_2025[40]
+    finmind = FakeFinMind(year_2025 + sessions_of(date(2024, 6, 3), date(2024, 12, 31)))
     finmind.incomplete = {short}
-    assert await refresh(repo, finmind) == 6
+    kept = 6 * (len(year_2025) - 1)
+    assert await refresh(repo, finmind) == kept
     assert finmind.requests == [(date(2025, 1, 1), date(2025, 12, 31))]
-    stored = await repo.options_institutional_dates(date(2024, 1, 1), date(2025, 12, 31))
-    assert stored == {good}  # the five-row day is skipped
+    stored = await repo.options_institutional_dates(date(2025, 1, 1), date(2025, 12, 31))
+    assert stored == set(year_2025) - {short}  # the five-row day is skipped
     entry = (await covered(repo, ["2025"]))["2025"]
-    assert (entry.status, entry.row_count) == ("ok", 6)
-    assert await refresh(repo, finmind) == 6
+    assert (entry.status, entry.row_count) == ("ok", kept)
+    assert await refresh(repo, finmind) > 0
     assert finmind.requests[-1] == (date(2024, 6, 3), date(2024, 12, 31))
     assert await refresh(repo, finmind) == 0 and len(finmind.requests) == 2
 
 
 async def test_budget_of_two_fetches_two_years_in_one_tick() -> None:
-    finmind = FakeFinMind()
+    finmind = FakeFinMind(sessions_of(date(2024, 6, 3), date(2025, 12, 31)))
     repo = await up_to_date_repo()
     await refresh(repo, finmind, request_budget=2)
     assert [start.year for start, _ in finmind.requests] == [2025, 2024]
-    assert {e.status for e in (await covered(repo, ["2025", "2024"])).values()} == {"empty"}
+    assert {e.status for e in (await covered(repo, ["2025", "2024"])).values()} == {"ok"}
+
+
+async def test_a_short_or_empty_year_is_not_recorded_and_is_asked_again_later() -> None:
+    repo, attempts = await up_to_date_repo(), {}
+    year_2025 = sessions_of(date(2025, 1, 1), date(2025, 12, 31))
+    finmind = FakeFinMind(year_2025[:50] + sessions_of(date(2024, 6, 3), date(2024, 12, 31)))
+    assert await refresh(repo, finmind, attempts=attempts) == 300  # what came back is kept
+    assert not await covered(repo, ["2025"])
+    # half an hour later the short year is left alone and the next one is fetched
+    await refresh(repo, finmind, attempts=attempts, now=NOW + timedelta(minutes=30))
+    assert [start.year for start, _ in finmind.requests] == [2025, 2024]
+    assert list(await covered(repo, ["2025", "2024"])) == ["2024"]
+    finmind.days = year_2025
+    await refresh(repo, finmind, attempts=attempts, now=NOW + timedelta(hours=2, minutes=1))
+    assert finmind.requests[-1][0].year == 2025 and await covered(repo, ["2025"])
 
 
 async def test_official_rows_are_never_replaced() -> None:
@@ -257,7 +278,7 @@ async def test_older_holes_of_the_current_year_are_fetched_once() -> None:
     sessions = recent_sessions(date(2026, 11, 27), 30)
     repo = MemoryQuantRepository()
     await store_official(repo, sessions)
-    finmind = FakeFinMind()
+    finmind = FakeFinMind(sessions_of(date(2026, 1, 1), sessions[0] - timedelta(days=1)))
     await refresh(repo, finmind, history_start=date(2026, 1, 1))
     assert finmind.requests[0][0] == date(2026, 1, 1) and finmind.requests[0][1] < sessions[0]
     await refresh(repo, finmind, history_start=date(2026, 1, 1))

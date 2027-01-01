@@ -35,6 +35,9 @@ DATASET = "options_institutional"
 RECENT_SESSIONS = 30
 GRACE = timedelta(hours=3)  # how long after publication the official feed may still be late
 RETRY_AFTER = timedelta(hours=2)
+# A history period is only recorded as done when at least this share of its sessions came
+# back complete; a short or empty answer is asked for again after the retry delay.
+MIN_HISTORY_SHARE = 0.9
 BLOCKED = "finmind:blocked"  # keys of the retry-after map
 RECENT = "finmind:recent"
 
@@ -168,6 +171,16 @@ async def refresh_options_history(
             continue
         kept, new = result
         written += new
+        expected = len(_sessions_between(start, end)) * 6
+        if kept < expected * MIN_HISTORY_SHARE:
+            tried[period] = moment
+            logger.warning(
+                "options history %s: %s of about %s rows; asking again later",
+                period,
+                kept,
+                expected,
+            )
+            continue
         await repository.record_fetch_coverage(
             [
                 FetchCoverage(
@@ -175,7 +188,7 @@ async def refresh_options_history(
                     dataset=DATASET,
                     symbol="*",
                     period=period,
-                    status="ok" if kept else "empty",
+                    status="ok",
                     row_count=kept,
                     fetched_at=moment,
                 )
