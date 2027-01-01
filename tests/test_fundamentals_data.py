@@ -921,6 +921,18 @@ async def test_early_revenue_treats_a_page_without_the_title_as_a_failure() -> N
     assert await repo.monthly_revenue("1101.TW", FAR, 36) == []
 
 
+async def test_history_on_a_moved_deadline_does_not_backdate_a_new_filer(monkeypatch) -> None:
+    """The early poll missed it (off, failed or inside its interval): history sees it first."""
+    monkeypatch.setattr(sched, "MIN_REVENUE_ROWS", 1)
+    repo, pages, attempts = MemoryQuantRepository(), FilingPages("1101", "6488"), {}
+    monday = january(11, 15, 10)  # the 10th was a Sunday; after the close
+    written = await poll(repo, pages, monday, attempts, months=1, revenue_early_enabled=False)
+    assert written == {sched.REVENUE_HISTORY: 2}
+    rows = [r for r in repo.revenue_rows if r.period == "2026-12"]
+    assert {r.available_at for r in rows} == {monday}
+    assert {r.source for r in rows} == {fnd.MOPS_REVENUE_EARLY_SOURCE}
+
+
 async def test_a_company_filing_on_a_moved_deadline_keeps_its_real_time() -> None:
     repo, pages, attempts = MemoryQuantRepository(), FilingPages(), {}
     monday = january(11, 18)  # the 10th was a Sunday
@@ -941,7 +953,9 @@ async def test_early_revenue_interval_window_and_switch() -> None:
     await poll(repo, pages, january(4, 8, 59), attempts)
     assert len(pages.urls) == 2
     await poll(repo, pages, january(4, 9), attempts)
-    await poll(repo, pages, january(4, 23, 59), attempts)
+    await poll(repo, pages, january(4, 19, 59), attempts)
+    assert len(pages.urls) == 6
+    await poll(repo, pages, january(4, 22), attempts)  # the evening snapshot comes first
     assert len(pages.urls) == 6
 
 

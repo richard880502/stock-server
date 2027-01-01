@@ -180,7 +180,7 @@ fetch is logged and retried after 10 minutes without touching the price sync):
   weekly otherwise
 - monthly revenue of the month still open for filing (through the 13th, which covers a deadline moved by a holiday): the MOPS
   whole-market pages every `FUNDAMENTALS_REVENUE_EARLY_INTERVAL_MINUTES` (120) between 07:00
-  and midnight, so a company appears soon after it files, with `available_at` = the time first
+  and 20:00, so a company appears soon after it files, with `available_at` = the time first
   seen; turn off with `FUNDAMENTALS_REVENUE_EARLY_ENABLED=false`
 
 Tables (migration `0015_market_events`): `market_events` (material + ex-rights),

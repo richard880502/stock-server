@@ -16,7 +16,8 @@ price sync: a failure is logged, remembered in memory and retried after ``retry_
 - ``revenue_early``: the same two pages for the month still open for filing (the previous
   month, through the 13th: the deadline is the 10th, or the next business day when that
   is a holiday), so a company shows up soon after it files.
-  Polled every ``revenue_early_interval`` from 07:00 Taipei, trading hours included.
+  Polled every ``revenue_early_interval`` between 07:00 and 20:00 Taipei, trading hours
+  included.
   Stamped with the time first seen; never recorded in ``fetch_coverage``, so
   ``revenue_history`` still adds the rest after the deadline.
 - ``financials_forward``: the OpenAPI statements of the latest published quarter (all
@@ -66,7 +67,10 @@ REVENUE_HISTORY = "revenue_history"
 REVENUE_EARLY = "revenue_early"
 REVENUE_EARLY_POLLED = "revenue_early_polled"  # in-memory marker of the last poll
 REVENUE_EARLY_INTERVAL = timedelta(minutes=120)
-REVENUE_EARLY_FROM_HOUR = 7  # Taipei: no polling of the open month before this
+# Taipei hours in which the open month is polled. It stops at 20:00 so that a row's
+# ``available_at`` is always earlier than the evening's screener snapshot: a filing seen
+# later would be visible to a rebuild of that day but not to the snapshot made live.
+REVENUE_EARLY_HOURS = range(7, 20)
 # The deadline is the 10th, moved to the next business day when that is a holiday; the
 # official batch feed only catches up around the 12th-13th.
 REVENUE_EARLY_UNTIL_DAY = 13
@@ -469,6 +473,7 @@ async def _fetch_revenue_month(
     period: str,
     *,
     available_at: datetime,
+    source: str,
     min_rows: int,
     fetch_attempts: int,
     mops_interval: float,
@@ -491,7 +496,7 @@ async def _fetch_revenue_month(
         )
         text = fnd.decode_mops_revenue(content)
         parsed = fnd.parse_mops_revenue_html(
-            text, period=period, suffix=suffix, available_at=available_at
+            text, period=period, suffix=suffix, available_at=available_at, source=source
         )
         if len(parsed) < min_rows:
             raise RuntimeError(f"revenue {market} {period} looks incomplete: {len(parsed)}")
@@ -520,11 +525,15 @@ async def _refresh_revenue_history(
         return None
     total = 0
     for period in todo:
+        # While companies may still be filing (a deadline moved by a holiday), a row this
+        # step is first to see was not public at the nominal deadline: stamp it with now.
+        still_open = period == open_revenue_month(moment)
         try:
             rows = await _fetch_revenue_month(
                 twse.client,
                 period,
-                available_at=fnd.revenue_deadline(period),
+                available_at=moment if still_open else fnd.revenue_deadline(period),
+                source=fnd.MOPS_REVENUE_EARLY_SOURCE if still_open else fnd.MOPS_REVENUE_SOURCE,
                 min_rows=MIN_REVENUE_ROWS,
                 fetch_attempts=fetch_attempts,
                 mops_interval=mops_interval,
@@ -556,7 +565,7 @@ async def _refresh_revenue_early(
 ) -> int | None:
     """Add the companies that have filed the open month since the last poll."""
     period = open_revenue_month(moment)
-    if period is None or moment.astimezone(TAIPEI).hour < REVENUE_EARLY_FROM_HOUR:
+    if period is None or moment.astimezone(TAIPEI).hour not in REVENUE_EARLY_HOURS:
         return None
     polled = last_failure.get(REVENUE_EARLY_POLLED)
     if polled is not None and moment - polled < interval:
@@ -568,6 +577,7 @@ async def _refresh_revenue_early(
             twse.client,
             period,
             available_at=moment,
+            source=fnd.MOPS_REVENUE_EARLY_SOURCE,
             min_rows=0,  # hardly anyone has filed early in the month
             fetch_attempts=fetch_attempts,
             mops_interval=mops_interval,
