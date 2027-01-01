@@ -13,6 +13,11 @@ price sync: a failure is logged, remembered in memory and retried after ``retry_
 - ``revenue_history``: MOPS whole-market monthly revenue pages for the last
   ``revenue_backfill_months`` closed months, newest first, ``revenue_per_tick`` months
   (two requests each) per tick, off-session. Stamped with the statutory deadline.
+- ``revenue_early``: the same two pages for the month still open for filing (the previous
+  month, until its deadline on the 10th), so a company shows up soon after it files.
+  Polled every ``revenue_early_interval`` from 07:00 Taipei, trading hours included.
+  Stamped with the time first seen; never recorded in ``fetch_coverage``, so
+  ``revenue_history`` still adds the rest after the deadline.
 - ``financials_forward``: the OpenAPI statements of the latest published quarter (all
   statement kinds, both markets), once per slot (daily in the filing months, weekly
   otherwise); stamped with the fetch time.
@@ -47,7 +52,7 @@ from quant_signal.application.publication_time import (
     stamp_available_at,
 )
 from quant_signal.application.source_guard import Backoff, MissingSources, SourceBlocked, retrying
-from quant_signal.domain.models import FetchCoverage
+from quant_signal.domain.models import FetchCoverage, MonthlyRevenue
 from quant_signal.infrastructure.providers import fundamentals as fnd
 from quant_signal.infrastructure.providers import valuation as val
 
@@ -57,6 +62,10 @@ SOURCE = "fundamentals_data"
 VALUATION_DAILY = "valuation_daily"
 VALUATION_BACKFILL = "valuation_backfill"
 REVENUE_HISTORY = "revenue_history"
+REVENUE_EARLY = "revenue_early"
+REVENUE_EARLY_POLLED = "revenue_early_polled"  # in-memory marker of the last poll
+REVENUE_EARLY_INTERVAL = timedelta(minutes=120)
+REVENUE_EARLY_FROM_HOUR = 7  # Taipei: no polling of the open month before this
 FINANCIALS_FORWARD = "financials_forward"
 FINANCIALS_HISTORY = "financials_history"
 RETRY_AFTER = timedelta(minutes=10)
@@ -111,6 +120,14 @@ def closed_revenue_months(now: datetime, count: int) -> list[str]:
             months.append(period)
         index -= 1
     return months
+
+
+def open_revenue_month(now: datetime) -> str | None:
+    """The previous month (Taipei) while its statutory deadline has not passed, else None."""
+    local = now.astimezone(TAIPEI).date()
+    previous = local.replace(day=1) - timedelta(days=1)
+    period = f"{previous.year:04d}-{previous.month:02d}"
+    return period if now < fnd.revenue_deadline(period) else None
 
 
 def closed_quarters(now: datetime, count: int) -> list[tuple[int, int]]:
@@ -439,7 +456,40 @@ async def _refresh_valuation(
     return total if ran else None
 
 
-# --- monthly revenue history ----------------------------------------------------------------
+# --- monthly revenue ------------------------------------------------------------------------
+
+
+async def _fetch_revenue_month(
+    client: httpx.AsyncClient,
+    period: str,
+    *,
+    available_at: datetime,
+    min_rows: int,
+    fetch_attempts: int,
+    mops_interval: float,
+    backoff: Backoff | None = None,
+) -> list[MonthlyRevenue]:
+    """Both markets' MOPS pages of one month; raises if either fails or is too short."""
+    rows: list[MonthlyRevenue] = []
+    for index, (market, suffix) in enumerate((("sii", ".TW"), ("otc", ".TWO"))):
+        if index:
+            await asyncio.sleep(mops_interval)
+        content = await _get_bytes(
+            client,
+            fnd.mops_revenue_url(market, period),
+            attempts=fetch_attempts,
+            backoff=backoff,
+        )
+        parsed = fnd.parse_mops_revenue_html(
+            fnd.decode_mops_revenue(content),
+            period=period,
+            suffix=suffix,
+            available_at=available_at,
+        )
+        if len(parsed) < min_rows:
+            raise RuntimeError(f"revenue {market} {period} looks incomplete: {len(parsed)}")
+        rows.extend(parsed)
+    return rows
 
 
 async def _refresh_revenue_history(
@@ -461,27 +511,16 @@ async def _refresh_revenue_history(
         return None
     total = 0
     for period in todo:
-        stamped = fnd.revenue_deadline(period)
-        rows: list = []
         try:
-            for index, (market, suffix) in enumerate((("sii", ".TW"), ("otc", ".TWO"))):
-                if index:
-                    await asyncio.sleep(mops_interval)
-                content = await _get_bytes(
-                    twse.client,
-                    fnd.mops_revenue_url(market, period),
-                    attempts=fetch_attempts,
-                    backoff=backoff,
-                )
-                parsed = fnd.parse_mops_revenue_html(
-                    fnd.decode_mops_revenue(content),
-                    period=period,
-                    suffix=suffix,
-                    available_at=stamped,
-                )
-                if len(parsed) < MIN_REVENUE_ROWS:
-                    raise RuntimeError(f"revenue {market} {period} looks incomplete: {len(parsed)}")
-                rows.extend(parsed)
+            rows = await _fetch_revenue_month(
+                twse.client,
+                period,
+                available_at=fnd.revenue_deadline(period),
+                min_rows=MIN_REVENUE_ROWS,
+                fetch_attempts=fetch_attempts,
+                mops_interval=mops_interval,
+                backoff=backoff,
+            )
             new = await repository.insert_missing_monthly_revenue(rows)
         except Exception:
             last_failure[REVENUE_HISTORY] = moment
@@ -493,6 +532,47 @@ async def _refresh_revenue_history(
         logger.info("revenue history %s: %s rows, %s new", period, len(rows), new)
         await asyncio.sleep(mops_interval)
     return total
+
+
+async def _refresh_revenue_early(
+    repository: Any,
+    twse: _HasClient,
+    *,
+    moment: datetime,
+    interval: timedelta,
+    last_failure: dict[str, datetime],
+    fetch_attempts: int,
+    mops_interval: float,
+    backoff: Backoff | None = None,
+) -> int | None:
+    """Add the companies that have filed the open month since the last poll."""
+    period = open_revenue_month(moment)
+    if period is None or moment.astimezone(TAIPEI).hour < REVENUE_EARLY_FROM_HOUR:
+        return None
+    polled = last_failure.get(REVENUE_EARLY_POLLED)
+    if polled is not None and moment - polled < interval:
+        return None
+    # Set before the request: a tick cancelled mid-way must not be retried at once.
+    last_failure[REVENUE_EARLY_POLLED] = moment
+    try:
+        rows = await _fetch_revenue_month(
+            twse.client,
+            period,
+            available_at=moment,
+            min_rows=0,  # hardly anyone has filed early in the month
+            fetch_attempts=fetch_attempts,
+            mops_interval=mops_interval,
+            backoff=backoff,
+        )
+        new = await repository.insert_missing_monthly_revenue(rows)
+    except Exception:
+        last_failure[REVENUE_EARLY] = moment
+        del last_failure[REVENUE_EARLY_POLLED]  # a failure waits for the back-off instead
+        logger.exception("early revenue %s failed", period)
+        await _rollback(repository)
+        return 0
+    logger.info("early revenue %s: %s new", period, new)
+    return new
 
 
 # --- quarterly financials ----------------------------------------------------------------
@@ -735,6 +815,8 @@ async def refresh_fundamentals_data(
     valuation_backfill_sessions: int = 250,
     revenue_history_enabled: bool = True,
     revenue_backfill_months: int = 36,
+    revenue_early_enabled: bool = True,
+    revenue_early_interval: timedelta = REVENUE_EARLY_INTERVAL,
     financials_enabled: bool = True,
     financials_backfill_quarters: int = 12,
     backfill_per_tick: int = 3,
@@ -791,6 +873,20 @@ async def refresh_fundamentals_data(
         )
         if result is not None:
             written[FINANCIALS_FORWARD] = result
+
+    if revenue_early_enabled and not throttled(REVENUE_EARLY):
+        result = await _refresh_revenue_early(
+            repository,
+            twse,
+            moment=moment,
+            interval=revenue_early_interval,
+            last_failure=last_failure,
+            fetch_attempts=fetch_attempts,
+            mops_interval=mops_interval,
+            backoff=backoff,
+        )
+        if result is not None:
+            written[REVENUE_EARLY] = result
 
     if trading_session_open(moment):
         return written  # the MOPS backfills wait for the evening / weekend

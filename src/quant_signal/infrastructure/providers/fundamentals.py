@@ -30,6 +30,10 @@ the 10th of the following month; general industries Q1 5/15, Q2 8/14, Q3 11/14, 
 That is an approximation: most companies file earlier, and MOPS shows the
 latest (possibly restated) figures, so history can differ slightly from what was known
 on the day. Point-in-time readers should treat backfilled availability as conservative.
+
+The month still open for filing is different: the same revenue page fills in as companies
+file, and it is polled until the deadline with each new row stamped with the time we first
+saw it (``_refresh_revenue_early``); rows first added after the deadline get the deadline.
 """
 
 from __future__ import annotations

@@ -807,6 +807,121 @@ async def test_revenue_history_backfill_adds_only_missing_months_with_deadline_s
     assert during == {}
 
 
+def january(day: int, hour: int = 9, minute: int = 0) -> datetime:
+    return datetime(2027, 1, day, hour, minute, tzinfo=TAIPEI).astimezone(UTC)
+
+
+class FilingPages:
+    """MOPS revenue pages of an open month: only ``filed`` companies show a figure."""
+
+    def __init__(self, *filed: str) -> None:
+        self.filed = set(filed)
+        self.fail = False
+        self.urls: list[str] = []
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self._handle))
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        self.urls.append(str(request.url))
+        if self.fail:
+            return httpx.Response(500)
+        code = {"sii": "1101", "otc": "6488"}[request.url.path.split("/")[-2]]
+        figure = "1,000" if code in self.filed else "-"
+        cells = [code, "x", figure, "900", "800", "1.0", "2.0", "5,000", "4,000", "3.0"]
+        row = "".join(f"<td>{cell}</td>" for cell in cells)
+        return httpx.Response(200, content=f"<table><tr>{row}</tr></table>".encode("big5"))
+
+
+async def poll(repo, pages: FilingPages, now: datetime, attempts: dict, **kwargs) -> dict:
+    return await sched.refresh_fundamentals_data(
+        repo,
+        pages,
+        pages,
+        now=now,
+        attempts=attempts,
+        valuation_enabled=False,
+        financials_enabled=False,
+        revenue_backfill_months=kwargs.pop("months", 0),
+        mops_interval=0,
+        fetch_attempts=1,
+        **kwargs,
+    )
+
+
+def test_open_revenue_month_until_the_deadline() -> None:
+    assert sched.open_revenue_month(taipei(1, 0)) == "2026-10"
+    assert sched.open_revenue_month(taipei(10, 23, 58)) == "2026-10"
+    assert sched.open_revenue_month(taipei(10, 23, 59)) is None
+    assert sched.open_revenue_month(taipei(11, 0)) is None
+    assert sched.open_revenue_month(january(1, 0)) == "2026-12"  # still 2026 in UTC
+    assert sched.open_revenue_month(january(11)) is None
+
+
+async def test_early_revenue_keeps_the_time_first_seen_and_history_adds_the_rest() -> None:
+    repo, pages, attempts = MemoryQuantRepository(), FilingPages("1101"), {}
+    first, second = january(4), january(6)
+    assert await poll(repo, pages, first, attempts) == {sched.REVENUE_EARLY: 1}
+    assert [url.split("/nas/t21/")[1] for url in pages.urls] == [
+        "sii/t21sc03_115_12_0.html",
+        "otc/t21sc03_115_12_0.html",
+    ]
+    pages.filed.add("6488")
+    assert await poll(repo, pages, second, attempts) == {sched.REVENUE_EARLY: 1}
+    assert {r.symbol: r.available_at for r in repo.revenue_rows} == {
+        "1101.TW": first,
+        "6488.TWO": second,
+    }
+    assert not await repo.list_fetch_coverage(
+        sched.SOURCE, sched.REVENUE_HISTORY, "*", ["2026-12"]
+    )
+
+
+async def test_history_after_the_deadline_leaves_early_rows_alone() -> None:
+    repo, pages, attempts = MemoryQuantRepository(), FilingPages("1101"), {}
+    early = january(4)
+    await poll(repo, pages, early, attempts, months=1)
+    # the closed month before it is history's; the open month is not covered by the poll
+    assert not await repo.list_fetch_coverage(
+        sched.SOURCE, sched.REVENUE_HISTORY, "*", ["2026-12"]
+    )
+    repo.revenue_rows[:] = [r for r in repo.revenue_rows if r.period == "2026-12"]
+    pages.filed.add("6488")
+    written = await poll(repo, pages, january(11, 18), attempts, months=1)
+    assert written == {sched.REVENUE_HISTORY: 1}
+    assert {r.symbol: r.available_at for r in repo.revenue_rows} == {
+        "1101.TW": early,
+        "6488.TWO": fnd.revenue_deadline("2026-12"),
+    }
+    assert await repo.list_fetch_coverage(sched.SOURCE, sched.REVENUE_HISTORY, "*", ["2026-12"])
+
+
+async def test_early_revenue_empty_page_is_fine_and_failures_back_off() -> None:
+    repo, pages, attempts = MemoryQuantRepository(), FilingPages(), {}
+    assert await poll(repo, pages, january(2), attempts) == {sched.REVENUE_EARLY: 0}
+    assert sched.REVENUE_EARLY not in attempts and repo.revenue_rows == []
+    pages.filed.add("1101")
+    pages.fail = True
+    assert await poll(repo, pages, january(3), attempts) == {sched.REVENUE_EARLY: 0}
+    assert attempts[sched.REVENUE_EARLY] == january(3) and repo.revenue_rows == []
+    requests = len(pages.urls)
+    pages.fail = False
+    assert await poll(repo, pages, january(3, 9, 9), attempts) == {}
+    assert len(pages.urls) == requests
+    assert await poll(repo, pages, january(3, 9, 10), attempts) == {sched.REVENUE_EARLY: 1}
+
+
+async def test_early_revenue_interval_window_and_switch() -> None:
+    repo, pages, attempts = MemoryQuantRepository(), FilingPages(), {}
+    assert await poll(repo, pages, january(4, 6, 59), attempts) == {}
+    assert await poll(repo, pages, january(4), attempts, revenue_early_enabled=False) == {}
+    assert pages.urls == []
+    await poll(repo, pages, january(4, 7), attempts)  # Monday, trading hours included
+    await poll(repo, pages, january(4, 8, 59), attempts)
+    assert len(pages.urls) == 2
+    await poll(repo, pages, january(4, 9), attempts)
+    await poll(repo, pages, january(4, 23, 59), attempts)
+    assert len(pages.urls) == 6
+
+
 async def test_financials_forward_ingest_revisions_and_slots() -> None:
     repo, exchange, attempts = MemoryQuantRepository(), FakeExchanges(), {}
     common = dict(
