@@ -69,6 +69,25 @@ class MemoryDerivativesMixin(DerivativesQueryMixin):
     async def upsert_vix_daily(self, rows: list[VixDay]) -> int:
         return self._drv_put("vix", rows, lambda r: (r.trading_date,))
 
+    async def options_institutional_dates(self, start: date, end: date) -> set[date]:
+        return {
+            r.trading_date
+            for r in self._drv_store("opt").values()
+            if start <= r.trading_date <= end
+        }
+
+    async def options_institutional_history(
+        self, investor: str, as_of: datetime
+    ) -> list[OptionsInstitutionalDay]:
+        return sorted(
+            (
+                r
+                for r in self._drv_store("opt").values()
+                if r.investor == investor and r.available_at <= as_of
+            ),
+            key=lambda r: (r.trading_date, r.call_put),
+        )
+
     def _drv_newest(self, name: str, as_of: datetime, days: int) -> list[Any]:
         visible = [row for row in self._drv_store(name).values() if row.available_at <= as_of]
         keep = set(sorted({row.trading_date for row in visible})[-days:])

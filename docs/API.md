@@ -309,6 +309,24 @@ nothing is computed across a hole of more than 20 days in the stored closes.
 | `averages[]` | one entry each for `window` 20, 60, 120: `value` and the latest close's `distance_pct` from it |
 | `phase` | the running zigzag phase (a turn counts after 15% against the running high or low): `direction` `up`/`down`, `start_date`, `start_close`, `change_pct` since then. `null` when the history holds no turn |
 
+### `GET /api/v1/market/options-tilt`
+
+外資選擇權傾向, a tracked indicator that no rule uses. `net` is foreign investors' TXO (call net
+open-interest value) − (put net open-interest value), in thousands of NT$; `z` compares it with
+its trailing 250 sessions (the day included, sample standard deviation). `state` is `bullish`
+when `z > 0`, else `bearish`. The figures of day t come out after its close, so the rule that
+follows it trades at the close of t+1 and pays 0.1% per switch.
+
+| field | meaning |
+| --- | --- |
+| `as_of`, `ready`, `sessions`, `sessions_needed`, `history_start` | newest day with option data and whether 250 sessions exist |
+| `latest` | `net_value_ntd_k`, `call_net_value_ntd_k`, `put_net_value_ntd_k`, `z` |
+| `state`, `since`, `sessions_in_state`, `switches_past_year` | the current state; `null` while not ready |
+| `index_close` | TAIEX close on `as_of` |
+| `comparison` | `start`, `end`, `rule` and `buy_and_hold` (`annualized_pct` at 250 sessions a year, `max_drawdown_pct`, `in_market_pct`), price index only |
+| `tracking` | the same, counted only from 2027-01-04: `start`, `sessions`, `rule_return_pct`, `buy_and_hold_return_pct`, `in_market_pct`; `null` before the first such session |
+| `series[]` | `date`, `z`, `index_close` of the last 250 sessions with a `z` |
+
 ## Sector money flow by week (跨週族群資金流向)
 
 ### `GET /api/v1/market/sector-flows`

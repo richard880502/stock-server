@@ -894,3 +894,49 @@ export type MarketTiming = {
     buy_and_hold: TimingPerformance;
   } | null;
 };
+
+export type OptionsTiltPerformance = {
+  annualized_pct: number;
+  max_drawdown_pct: number;
+  in_market_pct: number;
+};
+
+/** GET /api/v1/market/options-tilt: foreign investors' TXO call-minus-put net value. */
+export type OptionsTilt = {
+  /** Latest day with option data (YYYY-MM-DD). */
+  as_of: string | null;
+  window: number;
+  cost_pct: number;
+  /** Enough history for a reading. */
+  ready: boolean;
+  sessions: number;
+  /** 0 when ready. */
+  sessions_needed: number;
+  history_start: string | null;
+  latest: {
+    net_value_ntd_k: number;
+    call_net_value_ntd_k: number;
+    put_net_value_ntd_k: number;
+    z: number | null;
+  } | null;
+  state: "bullish" | "bearish" | null;
+  /** First day of the current state. */
+  since: string | null;
+  sessions_in_state: number | null;
+  switches_past_year: number | null;
+  index_close: number | null;
+  comparison: {
+    start: string;
+    end: string;
+    rule: OptionsTiltPerformance;
+    buy_and_hold: OptionsTiltPerformance;
+  } | null;
+  tracking: {
+    start: string;
+    sessions: number;
+    rule_return_pct: number;
+    buy_and_hold_return_pct: number;
+    in_market_pct: number;
+  } | null;
+  series: { date: string; z: number; index_close: number | null }[];
+};
