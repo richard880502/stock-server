@@ -200,7 +200,7 @@ class Settings(BaseSettings):
     fundamentals_valuation_enabled: bool = True
     fundamentals_revenue_history_enabled: bool = True
     fundamentals_financials_enabled: bool = True
-    # The month still open for filing (days 1-10): polled so a company's revenue shows up
+    # The month still open for filing (days 1-13): polled so a company's revenue shows up
     # soon after it files, stamped with the time first seen.
     fundamentals_revenue_early_enabled: bool = True
     fundamentals_revenue_early_interval_minutes: int = Field(default=120, ge=10, le=1440)

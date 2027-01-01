@@ -32,8 +32,8 @@ latest (possibly restated) figures, so history can differ slightly from what was
 on the day. Point-in-time readers should treat backfilled availability as conservative.
 
 The month still open for filing is different: the same revenue page fills in as companies
-file, and it is polled until the deadline with each new row stamped with the time we first
-saw it (``_refresh_revenue_early``); rows first added after the deadline get the deadline.
+file, and it is polled through the 13th with each new row stamped with the time we first
+saw it (``_refresh_revenue_early``); a row first added by the history job gets the deadline.
 """
 
 from __future__ import annotations
@@ -60,6 +60,7 @@ TPEX_BALANCE_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap07_O_{kind}
 STATEMENT_KINDS = ("ci", "basi", "fh", "ins", "bd", "mim")
 
 MOPS_REVENUE_SOURCE = "mops_revenue_history"
+MOPS_REVENUE_TITLE = "營業收入統計表"  # on every monthly page, even one nobody has filed on
 MOPS_FINANCIALS_SOURCE = "mops_financials"
 TWSE_FINANCIALS_SOURCE = "twse_financials"
 TPEX_FINANCIALS_SOURCE = "tpex_financials"

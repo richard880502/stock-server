@@ -14,7 +14,8 @@ price sync: a failure is logged, remembered in memory and retried after ``retry_
   ``revenue_backfill_months`` closed months, newest first, ``revenue_per_tick`` months
   (two requests each) per tick, off-session. Stamped with the statutory deadline.
 - ``revenue_early``: the same two pages for the month still open for filing (the previous
-  month, until its deadline on the 10th), so a company shows up soon after it files.
+  month, through the 13th: the deadline is the 10th, or the next business day when that
+  is a holiday), so a company shows up soon after it files.
   Polled every ``revenue_early_interval`` from 07:00 Taipei, trading hours included.
   Stamped with the time first seen; never recorded in ``fetch_coverage``, so
   ``revenue_history`` still adds the rest after the deadline.
@@ -66,6 +67,9 @@ REVENUE_EARLY = "revenue_early"
 REVENUE_EARLY_POLLED = "revenue_early_polled"  # in-memory marker of the last poll
 REVENUE_EARLY_INTERVAL = timedelta(minutes=120)
 REVENUE_EARLY_FROM_HOUR = 7  # Taipei: no polling of the open month before this
+# The deadline is the 10th, moved to the next business day when that is a holiday; the
+# official batch feed only catches up around the 12th-13th.
+REVENUE_EARLY_UNTIL_DAY = 13
 FINANCIALS_FORWARD = "financials_forward"
 FINANCIALS_HISTORY = "financials_history"
 RETRY_AFTER = timedelta(minutes=10)
@@ -123,11 +127,12 @@ def closed_revenue_months(now: datetime, count: int) -> list[str]:
 
 
 def open_revenue_month(now: datetime) -> str | None:
-    """The previous month (Taipei) while its statutory deadline has not passed, else None."""
+    """The previous month (Taipei) while companies may still be filing it, else None."""
     local = now.astimezone(TAIPEI).date()
+    if local.day > REVENUE_EARLY_UNTIL_DAY:
+        return None
     previous = local.replace(day=1) - timedelta(days=1)
-    period = f"{previous.year:04d}-{previous.month:02d}"
-    return period if now < fnd.revenue_deadline(period) else None
+    return f"{previous.year:04d}-{previous.month:02d}"
 
 
 def closed_quarters(now: datetime, count: int) -> list[tuple[int, int]]:
@@ -469,7 +474,11 @@ async def _fetch_revenue_month(
     mops_interval: float,
     backoff: Backoff | None = None,
 ) -> list[MonthlyRevenue]:
-    """Both markets' MOPS pages of one month; raises if either fails or is too short."""
+    """Both markets' MOPS pages of one month; raises if either fails or is too short.
+
+    A page with no figures must at least carry the report title: an error or block page
+    served with HTTP 200 would otherwise read as "nobody has filed yet".
+    """
     rows: list[MonthlyRevenue] = []
     for index, (market, suffix) in enumerate((("sii", ".TW"), ("otc", ".TWO"))):
         if index:
@@ -480,14 +489,14 @@ async def _fetch_revenue_month(
             attempts=fetch_attempts,
             backoff=backoff,
         )
+        text = fnd.decode_mops_revenue(content)
         parsed = fnd.parse_mops_revenue_html(
-            fnd.decode_mops_revenue(content),
-            period=period,
-            suffix=suffix,
-            available_at=available_at,
+            text, period=period, suffix=suffix, available_at=available_at
         )
         if len(parsed) < min_rows:
             raise RuntimeError(f"revenue {market} {period} looks incomplete: {len(parsed)}")
+        if not parsed and fnd.MOPS_REVENUE_TITLE not in text:
+            raise RuntimeError(f"revenue {market} {period}: not the revenue page")
         rows.extend(parsed)
     return rows
 

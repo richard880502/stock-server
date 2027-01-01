@@ -432,7 +432,7 @@ _SPECS: tuple[DatasetSpec, ...] = (
         Schedule("monthly", deadline_day=10),
         note=(
             "各公司申報後陸續收到，時間記第一次看到的時刻；2027 年以前回補的歷史記法定期限。"
-            "期限前最新一期只有已申報的公司"
+            "每月 13 日前最新一期只有已申報的公司"
         ),
     ),
     DatasetSpec(

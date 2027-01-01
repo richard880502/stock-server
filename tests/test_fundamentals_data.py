@@ -817,6 +817,7 @@ class FilingPages:
     def __init__(self, *filed: str) -> None:
         self.filed = set(filed)
         self.fail = False
+        self.blocked = False  # an error page served with HTTP 200
         self.urls: list[str] = []
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self._handle))
 
@@ -828,7 +829,9 @@ class FilingPages:
         figure = "1,000" if code in self.filed else "-"
         cells = [code, "x", figure, "900", "800", "1.0", "2.0", "5,000", "4,000", "3.0"]
         row = "".join(f"<td>{cell}</td>" for cell in cells)
-        return httpx.Response(200, content=f"<table><tr>{row}</tr></table>".encode("big5"))
+        title = "" if self.blocked else "上市公司115年12月份(累計與當月)營業收入統計表"
+        page = f"{title}<table><tr>{row}</tr></table>"
+        return httpx.Response(200, content=page.encode("big5"))
 
 
 async def poll(repo, pages: FilingPages, now: datetime, attempts: dict, **kwargs) -> dict:
@@ -847,13 +850,14 @@ async def poll(repo, pages: FilingPages, now: datetime, attempts: dict, **kwargs
     )
 
 
-def test_open_revenue_month_until_the_deadline() -> None:
+def test_open_revenue_month_covers_a_deadline_moved_by_a_holiday() -> None:
     assert sched.open_revenue_month(taipei(1, 0)) == "2026-10"
-    assert sched.open_revenue_month(taipei(10, 23, 58)) == "2026-10"
-    assert sched.open_revenue_month(taipei(10, 23, 59)) is None
-    assert sched.open_revenue_month(taipei(11, 0)) is None
+    assert sched.open_revenue_month(taipei(10, 23, 59)) == "2026-10"
+    # 2027-01-10 is a Sunday, so the deadline is Monday the 11th: still open
+    assert sched.open_revenue_month(january(11, 18)) == "2026-12"
+    assert sched.open_revenue_month(january(13, 23, 59)) == "2026-12"
+    assert sched.open_revenue_month(january(14, 0)) is None
     assert sched.open_revenue_month(january(1, 0)) == "2026-12"  # still 2026 in UTC
-    assert sched.open_revenue_month(january(11)) is None
 
 
 async def test_early_revenue_keeps_the_time_first_seen_and_history_adds_the_rest() -> None:
@@ -885,7 +889,7 @@ async def test_history_after_the_deadline_leaves_early_rows_alone() -> None:
     )
     repo.revenue_rows[:] = [r for r in repo.revenue_rows if r.period == "2026-12"]
     pages.filed.add("6488")
-    written = await poll(repo, pages, january(11, 18), attempts, months=1)
+    written = await poll(repo, pages, january(14, 18), attempts, months=1)
     assert written == {sched.REVENUE_HISTORY: 1}
     assert {r.symbol: r.available_at for r in repo.revenue_rows} == {
         "1101.TW": early,
@@ -907,6 +911,25 @@ async def test_early_revenue_empty_page_is_fine_and_failures_back_off() -> None:
     assert await poll(repo, pages, january(3, 9, 9), attempts) == {}
     assert len(pages.urls) == requests
     assert await poll(repo, pages, january(3, 9, 10), attempts) == {sched.REVENUE_EARLY: 1}
+
+
+async def test_early_revenue_treats_a_page_without_the_title_as_a_failure() -> None:
+    repo, pages, attempts = MemoryQuantRepository(), FilingPages(), {}
+    pages.blocked = True
+    assert await poll(repo, pages, january(5), attempts) == {sched.REVENUE_EARLY: 0}
+    assert attempts[sched.REVENUE_EARLY] == january(5)
+    assert await repo.monthly_revenue("1101.TW", FAR, 36) == []
+
+
+async def test_a_company_filing_on_a_moved_deadline_keeps_its_real_time() -> None:
+    repo, pages, attempts = MemoryQuantRepository(), FilingPages(), {}
+    monday = january(11, 18)  # the 10th was a Sunday
+    pages.filed.add("1101")
+    written = await poll(repo, pages, monday, attempts, months=1)
+    assert written[sched.REVENUE_EARLY] == 1
+    assert {r.symbol: r.available_at for r in repo.revenue_rows if r.period == "2026-12"} == {
+        "1101.TW": monday
+    }
 
 
 async def test_early_revenue_interval_window_and_switch() -> None:
