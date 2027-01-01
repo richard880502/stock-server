@@ -17,6 +17,7 @@ import { METRICS } from "./metrics";
 import { RankingBoard } from "./ranking-board";
 import { SectorFlowSection } from "../sector-flow/sector-flow-section";
 import { SectorSection } from "./sector-section";
+import { OptionsTiltCard } from "./options-tilt-card";
 import { TimingCard } from "./timing-card";
 import { useCommittedAsOf } from "./use-committed-as-of";
 import { useMarketParams } from "./use-market-params";
@@ -70,6 +71,8 @@ export function MarketView() {
       </div>
 
       <TimingCard />
+
+      <OptionsTiltCard />
 
       <MarketControls
         market={params.market}

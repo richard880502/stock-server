@@ -24,6 +24,7 @@ import type {
   MarketRankings,
   MarketScope,
   MarketTiming,
+  OptionsTilt,
   PriceSeries,
   ScreenerMeta,
   ScreenerResponse,
@@ -285,6 +286,9 @@ export const getMarketDataStatus = (init?: Init) =>
 
 export const getMarketTiming = (market: MarketCode, init?: Init) =>
   fetchJson<MarketTiming>(apiUrl(`/api/v1/market/timing?market=${market}`), init);
+
+export const getOptionsTilt = (init?: Init) =>
+  fetchJson<OptionsTilt>(apiUrl("/api/v1/market/options-tilt"), init);
 
 /** Whole-market backfill progress, one item per exchange (TW 上市, TWO 上櫃). */
 export const getBackfillStatus = (init?: Init) =>
